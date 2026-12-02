@@ -157,9 +157,9 @@ pytest-asyncio==1.5.0 \
     --hash=sha256:557f255ee03cc84f84a8d5f438bc9c6e0f714bf86970ae743c7ecb5a38d7e07d \
     --hash=sha256:92c8fa83ca419fd0d4bd6a34df6520dae435841d3733c319343249492adf37f7
     # via slim-m (pyproject.toml)
-types-protobuf==7.35.1.20260906 \
-    --hash=sha256:5155e48569e0dabff303fdf578db96cd31ea9a4a63b18018a4ceac6b0ae17462 \
-    --hash=sha256:efd1a3862d4c967dad5512ef8d56b1530ac84f182c41735b94004756518c4998
+types-protobuf==7.35.1.20261122 \
+    --hash=sha256:705644f0c8618252eacf878047dc649b875eb8f4b7518df336513173334a1976 \
+    --hash=sha256:b4e002599d9d7e8e377dd0faa5e70d133081148a0e370ba920f93c402526ed90
     # via livekit
 typing-extensions==4.16.0 \
     --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8 \
