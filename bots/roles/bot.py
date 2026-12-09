@@ -51,7 +51,17 @@ def listing_message_id():
 
 def _remember_listing_id(conn, channel_id, message_id):
     STATE.set(conn, f"listing-message:{channel_id}", message_id)
+    STATE.set(conn, f"listing-dismissed:{channel_id}", "")
     conn.commit()
+
+
+def _dismiss_listing(conn, channel_id):
+    STATE.set(conn, f"listing-dismissed:{channel_id}", "1")
+    conn.commit()
+
+
+def _listing_state(conn, channel_id):
+    return STATE.get(conn, f"listing-message:{channel_id}"), bool(STATE.get(conn, f"listing-dismissed:{channel_id}"))
 
 
 def listing_text():
@@ -65,18 +75,28 @@ def listing_text():
 
 
 async def post_listing():
-    """Publishes the role listing at startup, editing the previous one in place; when it is gone, posts a new one under a fresh stored id.
-    A deleted message keeps its id on the server, so reposting under that id would replay the tombstone."""
+    """Keeps the role listing current on every connect by editing it in place; only a channel that never had one gets a new message.
+    A listing someone deleted stays gone until `roles post`, or every reconnect would put it back."""
     store = await bot.open_store(migrate=menu_store.init_db)
-    message_id = await store.run(lambda conn: STATE.get(conn, f"listing-message:{bot.channel}")) or listing_message_id()
+    stored, dismissed = await store.run(_listing_state, bot.channel)
+    if dismissed:
+        return
     try:
-        await bot.client.edit_message(bot.channel, message_id, listing_text())
+        await bot.client.edit_message(bot.channel, stored or listing_message_id(), listing_text())
     except ApiError as err:
         if not is_not_found(err):
             raise
-        message_id = str(uuid.uuid4())
-        await store.run(_remember_listing_id, bot.channel, message_id)
-        await bot.client.send(bot.channel, listing_text(), message_id=message_id)
+        if stored:
+            await store.run(_dismiss_listing, bot.channel)
+            return
+        await send_fresh_listing(store)
+
+
+async def send_fresh_listing(store):
+    """A deleted message keeps its id on the server, so reposting under that id would replay the tombstone."""
+    message_id = str(uuid.uuid4())
+    await store.run(_remember_listing_id, bot.channel, message_id)
+    await bot.client.send(bot.channel, listing_text(), message_id=message_id)
 
 
 async def my_permissions():
@@ -195,10 +215,16 @@ async def show_status(ctx):
     await ctx.reply("\n".join(lines))
 
 
-@bot.command(name="roles", help="List self-service roles, or `status` to diagnose what's grantable", usage="[status]")
+@bot.command(name="roles", help="List self-service roles, `status` to diagnose what's grantable, or `post` to put the listing back", usage="[status | post]")
 async def roles_cmd(ctx, sub: str = None):
     if sub and sub.lower() == "status":
         await show_status(ctx)
+        return
+    if sub and sub.lower() == "post":
+        if not await ctx.author_can(Permissions.MANAGE_ROLES):
+            await ctx.reply("only someone with Manage Roles can post the listing.")
+            return
+        await send_fresh_listing(await bot.open_store(migrate=menu_store.init_db))
         return
     await ctx.reply(listing_text())
 
