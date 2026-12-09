@@ -237,18 +237,52 @@ def test_the_listing_is_posted_when_the_old_one_is_gone_and_other_errors_propaga
         raise AssertionError("a non-404 edit failure must propagate")
 
 
-def test_a_deleted_listing_is_posted_again_under_a_fresh_id_that_a_restart_finds():
-    client = setup()
+def post_first_listing(client):
     client.respond("PATCH", f"/channels/c1/messages/{roles.listing_message_id()}", ApiError(404, {"error": "not found"}))
     asyncio.run(roles.post_listing())
-    first_id = client.sent[-1]["id"]
+    return client.sent[-1]["id"]
+
+
+def test_a_deleted_listing_stays_gone_on_every_later_connect():
+    client = setup_menu()
+    first_id = post_first_listing(client)
+    assert first_id != roles.listing_message_id()
+    client.respond("PATCH", f"/channels/c1/messages/{first_id}", ApiError(404, {"error": "not found"}))
+    for _ in range(3):
+        asyncio.run(roles.post_listing())
+    assert len(client.sent) == 1, "a listing someone deleted must not come back on reconnect"
+    patches = [path for method, path, *_ in client.calls if method == "PATCH" and path.endswith(first_id)]
+    assert len(patches) == 1, "once dismissed, a reconnect does not even try the edit"
+
+
+def test_a_live_listing_is_edited_in_place_on_reconnect():
+    client = setup_menu()
+    first_id = post_first_listing(client)
+    client.respond("PATCH", f"/channels/c1/messages/{first_id}", None)
+    asyncio.run(roles.post_listing())
+    assert len(client.sent) == 1 and client.calls[-1][1].endswith(first_id)
+
+
+def test_roles_post_puts_a_dismissed_listing_back_under_a_fresh_id():
+    client = setup_menu()
+    first_id = post_first_listing(client)
     client.respond("PATCH", f"/channels/c1/messages/{first_id}", ApiError(404, {"error": "not found"}))
     asyncio.run(roles.post_listing())
+    client.respond("GET", "/members/u1/permissions", {"user_id": "u1", "channel_id": "c1", "permissions": int(Permissions.MANAGE_ROLES)})
+    process(client, message("u1", "!roles post"))
     second_id = client.sent[-1]["id"]
-    assert len(client.sent) == 2 and second_id not in (first_id, roles.listing_message_id())
+    assert len(client.sent) == 2 and second_id != first_id and "Self-service roles" in client.sent[-1]["content"]
     client.respond("PATCH", f"/channels/c1/messages/{second_id}", None)
     asyncio.run(roles.post_listing())
     assert len(client.sent) == 2 and client.calls[-1][1].endswith(second_id)
+
+
+def test_roles_post_needs_manage_roles():
+    client = setup_menu(manager=False)
+    client.respond("GET", "/members/u1/permissions", {"user_id": "u1", "channel_id": "c1", "permissions": int(Permissions.SEND_MESSAGES)})
+    process(client, message("u1", "!roles post"))
+    assert len(client.sent) == 1 and "Manage Roles" in client.sent[-1]["content"]
+    assert "Self-service roles" not in client.sent[-1]["content"]
 
 
 def test_another_bot_is_ignored_by_default():
@@ -403,6 +437,46 @@ def test_a_role_the_bot_cannot_manage_explains_why():
     client.respond("PUT", "/members/u1/roles/r-helper", ApiError(403))
     press(client, menu_id, "r-helper")
     assert "MANAGE_MESSAGES" in client.ephemerals[-1]["content"]
+
+
+HIERARCHY = {"error": "you can only act on members below your highest role", "code": "role_hierarchy"}
+
+
+def assert_ladder_refusal(text):
+    assert "Space owner" in text and "Settings > Members" in text, text
+    assert "hold everything" not in text and "MANAGE_ROLES" not in text, text
+
+
+def test_a_role_ladder_refusal_on_grant_points_to_settings_members():
+    client = setup(my_permissions=32)
+    client.respond("PUT", "/members/u1/roles/r-member", ApiError(403, HIERARCHY))
+    process(client, message("u1", "!role member"))
+    assert_ladder_refusal(client.sent[-1]["content"])
+
+
+def test_a_role_ladder_refusal_on_remove_points_to_settings_members():
+    client = setup(my_permissions=32)
+    client.respond("DELETE", "/members/u1/roles/r-member", ApiError(403, HIERARCHY))
+    process(client, message("u1", "!role remove member"))
+    assert_ladder_refusal(client.sent[-1]["content"])
+
+
+def test_a_role_ladder_refusal_on_a_menu_press_points_to_settings_members():
+    client = setup_menu()
+    menu_id = make_menu(client)
+    client.respond("PUT", "/members/u1/roles/r-member", ApiError(403, HIERARCHY))
+    press(client, menu_id, "r-member")
+    assert_ladder_refusal(client.ephemerals[-1]["content"])
+
+
+def test_a_403_without_the_ladder_code_keeps_the_escalation_text():
+    client = setup(my_permissions=32)
+    client.respond("PUT", "/members/u1/roles/r-member", ApiError(403, {"error": "forbidden", "code": "missing_permission"}))
+    process(client, message("u1", "!role member"))
+    assert "granting `member` was refused, but I hold everything it carries" in client.sent[-1]["content"]
+    client.respond("PUT", "/members/u1/roles/r-member", ApiError(403, {"error": "forbidden"}))
+    process(client, message("u1", "!role member", "m2"))
+    assert "I hold everything it carries" in client.sent[-1]["content"]
 
 
 def test_menus_survive_a_restart_of_the_store():

@@ -3,8 +3,11 @@
 A slim-m bot: `!role <name>` to grab a self-service role, `!role remove
 <name>` to drop it, `!role mine` to see what you hold, `!roles` to see
 what is on offer, `!roles status` to diagnose what this bot can currently
-grant. At startup it also posts (or updates) that same listing in its
-channel.
+grant. At startup it also posts that same listing in its channel, and on
+every later connect it edits that message in place.
+
+A listing someone deletes stays gone: the bot does not put it back on the
+next reconnect. `!roles post` (Manage Roles) posts a fresh one.
 
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 `@bot.command` replaces the old regex trigger wall, role
@@ -114,8 +117,8 @@ skipping that check would have it react to its own listing message forever.
   acted on immediately, and if the bot is offline when it arrives, the
   member's cost is typing it again once `Bot`'s own cursor catches the
   command up on reconnect - see `../../docs/framework.md`. The listing
-  message's id is derived deterministically from the channel id (a
-  UUIDv5), so even that needs nothing bot-specific persisted.
+  message's id and whether it was dismissed live in the bot's own `state`
+  table, next to the role menus.
 - **Re-granting a role a moderator took away by hand.** This bot only ever
   touches a member's roles in direct response to a `!role`/`!role remove`
   command. There is no background pass that walks members and reconciles
