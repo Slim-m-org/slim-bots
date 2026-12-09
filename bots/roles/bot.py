@@ -122,6 +122,17 @@ async def escalation_explanation(role_name, role_id):
     )
 
 
+async def refusal_text(err, role_name, role_id):
+    """The reply for a 403 on a role change: the role ladder's own refusal, else the permission-gap diagnosis."""
+    body = err.body if isinstance(err.body, dict) else {}
+    if body.get("code") == "role_hierarchy":
+        return (
+            "I can't change roles for the Space owner or for members who rank at or above me. "
+            "Use Settings > Members to change theirs."
+        )
+    return await escalation_explanation(role_name, role_id)
+
+
 async def grant(ctx, typed):
     found = find_role(typed)
     if found is None:
@@ -132,7 +143,7 @@ async def grant(ctx, typed):
         await bot.space.grant_role(ctx.author, role_id)
     except ApiError as err:
         if is_forbidden(err):
-            await ctx.reply(await escalation_explanation(role_name, role_id))
+            await ctx.reply(await refusal_text(err, role_name, role_id))
             return
         if is_not_found(err):
             await ctx.reply(f"`{role_name}` is misconfigured on my end - ask an admin to check it.")
@@ -151,7 +162,7 @@ async def revoke(ctx, typed):
         await bot.space.revoke_role(ctx.author, role_id)
     except ApiError as err:
         if is_forbidden(err):
-            await ctx.reply(await escalation_explanation(role_name, role_id))
+            await ctx.reply(await refusal_text(err, role_name, role_id))
             return
         raise
     await ctx.reply(f"removed `{role_name}`.")
@@ -400,7 +411,7 @@ async def on_menu_press(interaction):
         text = await toggle_role(interaction, member, menu, role_id)
     except ApiError as err:
         if is_forbidden(err):
-            text = await escalation_explanation(name_of(role_id), role_id)
+            text = await refusal_text(err, name_of(role_id), role_id)
         elif is_not_found(err):
             text = f"`{name_of(role_id)}` no longer exists in this space - ask an admin to take it off the menu."
         else:

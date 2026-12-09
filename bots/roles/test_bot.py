@@ -405,6 +405,46 @@ def test_a_role_the_bot_cannot_manage_explains_why():
     assert "MANAGE_MESSAGES" in client.ephemerals[-1]["content"]
 
 
+HIERARCHY = {"error": "you can only act on members below your highest role", "code": "role_hierarchy"}
+
+
+def assert_ladder_refusal(text):
+    assert "Space owner" in text and "Settings > Members" in text, text
+    assert "hold everything" not in text and "MANAGE_ROLES" not in text, text
+
+
+def test_a_role_ladder_refusal_on_grant_points_to_settings_members():
+    client = setup(my_permissions=32)
+    client.respond("PUT", "/members/u1/roles/r-member", ApiError(403, HIERARCHY))
+    process(client, message("u1", "!role member"))
+    assert_ladder_refusal(client.sent[-1]["content"])
+
+
+def test_a_role_ladder_refusal_on_remove_points_to_settings_members():
+    client = setup(my_permissions=32)
+    client.respond("DELETE", "/members/u1/roles/r-member", ApiError(403, HIERARCHY))
+    process(client, message("u1", "!role remove member"))
+    assert_ladder_refusal(client.sent[-1]["content"])
+
+
+def test_a_role_ladder_refusal_on_a_menu_press_points_to_settings_members():
+    client = setup_menu()
+    menu_id = make_menu(client)
+    client.respond("PUT", "/members/u1/roles/r-member", ApiError(403, HIERARCHY))
+    press(client, menu_id, "r-member")
+    assert_ladder_refusal(client.ephemerals[-1]["content"])
+
+
+def test_a_403_without_the_ladder_code_keeps_the_escalation_text():
+    client = setup(my_permissions=32)
+    client.respond("PUT", "/members/u1/roles/r-member", ApiError(403, {"error": "forbidden", "code": "missing_permission"}))
+    process(client, message("u1", "!role member"))
+    assert "granting `member` was refused, but I hold everything it carries" in client.sent[-1]["content"]
+    client.respond("PUT", "/members/u1/roles/r-member", ApiError(403, {"error": "forbidden"}))
+    process(client, message("u1", "!role member", "m2"))
+    assert "I hold everything it carries" in client.sent[-1]["content"]
+
+
 def test_menus_survive_a_restart_of_the_store():
     client = setup_menu()
     menu_id = make_menu(client)
