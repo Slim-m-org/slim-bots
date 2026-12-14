@@ -9,6 +9,7 @@ os.environ.setdefault("JELLYFIN_URL", "https://fake-jellyfin.invalid")
 os.environ.setdefault("JELLYFIN_API_KEY", "fake-key")
 
 import jellyfin_core  # noqa: E402
+import track_prefs  # noqa: E402
 from slimbots.testing import run_module_tests  # noqa: E402
 
 
@@ -45,6 +46,14 @@ def test_init_db_on_a_carried_over_database_adds_the_media_table_and_keeps_worki
     jellyfin_core.mark_posted(conn, ["e1"], items=[{"Type": "Episode", "SeriesId": "s", "ParentIndexNumber": 1, "IndexNumber": 2}])
     assert conn.execute("SELECT media_key FROM posted_media").fetchall() == [("episode:s:1:2",)]
     assert jellyfin_core.already_posted(conn, "m1")
+
+
+def test_init_db_on_a_carried_over_database_adds_the_track_preferences_table():
+    conn = a_0_2_0_database()
+    jellyfin_core.init_db(conn)
+    assert track_prefs.get(conn, "u1") == (None, None)
+    track_prefs.remember(conn, "u1", audio="jpn")
+    assert track_prefs.get(conn, "u1") == ("jpn", None)
 
 
 def test_init_db_twice_is_harmless():

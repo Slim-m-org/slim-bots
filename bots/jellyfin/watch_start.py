@@ -14,6 +14,7 @@ import panel
 import picker
 import playback_progress
 import session_registry
+import track_prefs
 from stream_session import StreamError, WatchSession
 
 PLAYABLE = ("Movie", "Episode")
@@ -116,7 +117,10 @@ async def _join_and_start(ctx, full_item, start_seconds, voice_channel_id):
     voice_channel_name = ctx.bot.space.channel_label(voice_channel_id)
     try:
         voice_session = await join_to_speak(ctx.bot.voice, voice_channel_id, label=voice_channel_name, to="stream video/audio")
-        session = WatchSession(ctx.bot, ctx.channel_id, voice_channel_id, full_item, ctx.author.id, voice_session)
+        audio, captions = track_prefs.usable(full_item, *await track_prefs.load(ctx.bot, ctx.author.id))
+        session = WatchSession(
+            ctx.bot, ctx.channel_id, voice_channel_id, full_item, ctx.author.id, voice_session, audio_choice=audio, caption_choice=captions,
+        )
         await start_or_leave(voice_session, session.start(start_seconds), doing="streaming", expected=(StreamError,))
     except VoiceError as err:
         await answers.tell(ctx, str(err))

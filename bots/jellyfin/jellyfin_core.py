@@ -14,6 +14,7 @@ from slimbots.limits import Cooldown
 from slimbots.migrations import ensure_columns
 
 import languages
+import track_prefs
 import tracks
 
 MAX_ITEMS_PER_POLL = 500
@@ -201,6 +202,7 @@ def init_db(conn):
     )
     STATE.create(conn)
     POSTED_ITEMS.create(conn)
+    track_prefs.init(conn)
     ensure_columns(conn, "user_links", {"verified": "INTEGER NOT NULL DEFAULT 0"})
     # Before the unique index, a jellyfin user claimed twice keeps only its oldest claim.
     conn.execute(

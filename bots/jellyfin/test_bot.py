@@ -600,7 +600,7 @@ def test_playback_commands_answer_privately_and_clear_the_command():
         self._seek_base = seconds
         self._segment_started_at = stream_session.time.monotonic()
 
-    async def fake_set_subtitle(self, index, label):
+    async def fake_set_subtitle(self, index, label, remember_for=None):
         self.subtitle_label = label
 
     original_seek, original_subs = stream_session.WatchSession.seek, stream_session.WatchSession.set_subtitle

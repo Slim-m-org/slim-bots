@@ -74,19 +74,19 @@ def _default_subtitle(session):
     return tracks.default_subtitle(session.item, chosen, jellyfin_core.SUBTITLE_LANGUAGE)
 
 
-async def show_subtitle(session, track):
-    """Shows `track`, or no subtitles for None."""
-    await session.set_subtitle(None if track is None else track["Index"], None if track is None else tracks.label(track))
+async def show_subtitle(session, track, remember_for=None):
+    """Shows `track`, or no subtitles for None, and remembers the choice for `remember_for`."""
+    await session.set_subtitle(None if track is None else track["Index"], None if track is None else tracks.label(track), remember_for)
 
 
-async def _apply_track_choice(session, action):
+async def _apply_track_choice(session, action, user_id):
     plan = _plan(session, action)
     if plan.problem:
         return plan.problem
     if action.startswith("cc:"):
-        await show_subtitle(session, plan.track)
+        await show_subtitle(session, plan.track, user_id)
     else:
-        await session.set_audio(plan.track["Index"])
+        await session.set_audio(plan.track["Index"], user_id)
     return None
 
 
@@ -103,7 +103,7 @@ async def _play_next(session):
     return None
 
 
-async def apply(session, action, who="a member"):
+async def apply(session, action, who="a member", user_id=None):
     """Runs one control against a party; a sentence for the member when it cannot, else None."""
     if action == "toggle":
         if session.paused:
@@ -119,9 +119,9 @@ async def apply(session, action, who="a member"):
     elif action.startswith("q:"):
         await session.set_quality(quality.PRESETS[action[2:]])
     elif action == "subs":
-        await show_subtitle(session, None if session.subtitle_stream_index is not None else _default_subtitle(session))
+        await show_subtitle(session, None if session.subtitle_stream_index is not None else _default_subtitle(session), user_id)
     elif action.startswith(("cc:", "au:")):
-        return await _apply_track_choice(session, action)
+        return await _apply_track_choice(session, action, user_id)
     elif action == "next":
         return await _play_next(session)
     return None
@@ -151,7 +151,7 @@ async def run_control(interaction, session, action):
         if session.finished:
             return
         try:
-            problem = await apply(session, action, interaction.user_display_name or "a member")
+            problem = await apply(session, action, interaction.user_display_name or "a member", interaction.user_id)
         except (StreamError, VoiceError) as err:
             problem = f"that did not work: {err}"
         if problem:
