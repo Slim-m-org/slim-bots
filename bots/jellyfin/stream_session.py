@@ -19,6 +19,7 @@ from slimbots.voice import watch_empty
 import dock_state
 import jellyfin_core
 import playback_progress
+import track_prefs
 import tracks
 import transcode_feed
 from direct_play import DirectPlayHost
@@ -72,12 +73,12 @@ def frame_byte_size(width, height):
 class WatchSession:
     """One `!watch` playback: owns the ffmpeg pipeline, the LiveKit publish, and its own position/pause state."""
 
-    def __init__(self, bot, text_channel_id, voice_channel_id, item, started_by_id, voice_session):
+    def __init__(self, bot, text_channel_id, voice_channel_id, item, started_by_id, voice_session, *, audio_choice=None, caption_choice=None):
         self.bot = bot
         self.text_channel_id = text_channel_id
         self.voice_channel_id = voice_channel_id
-        self.audio_choice = None
-        self.caption_choice = None
+        self.audio_choice = audio_choice
+        self.caption_choice = caption_choice
         self._set_item(item)
         self.started_by_id = started_by_id
         self.voice_session = voice_session
@@ -443,19 +444,23 @@ class WatchSession:
             await self.panel.refresh(self)
         await dock_state.sync(self.bot)
 
-    async def set_subtitle(self, stream_index, label):
+    async def set_subtitle(self, stream_index, label, remember_for=None):
         position = self.position_seconds
         self.caption_choice = tracks.caption_choice_for(self.item, stream_index)
+        if remember_for is not None and self.caption_choice is not None:
+            await track_prefs.save(self.bot, remember_for, captions=self.caption_choice)
         changed = stream_index != self.subtitle_stream_index
         self.subtitle_stream_index = stream_index
         self.subtitle_label = label
         if changed:
             await self.seek(position)
 
-    async def set_audio(self, stream_index):
+    async def set_audio(self, stream_index, remember_for=None):
         """Plays another audio track from here; captions the bot chose for the old track are chosen again for the new one."""
         position = self.position_seconds
         self.audio_choice = tracks.audio_choice_for(self.item, stream_index)
+        if remember_for is not None and self.audio_choice is not None:
+            await track_prefs.save(self.bot, remember_for, audio=self.audio_choice)
         heard = tracks.playing_audio(self.item, self.audio_stream_index)
         before = None if heard is None else heard.get("Index"), self.subtitle_stream_index
         self.audio_stream_index = stream_index

@@ -120,7 +120,7 @@ async def run_subs(ctx, language):
         if session.finished:
             await answers.tell(ctx, ENDED)
             return
-        await controls.show_subtitle(session, track)
+        await controls.show_subtitle(session, track, ctx.author.id)
     await answers.tell(ctx, "subtitles off." if track is None else f"subtitles set to {session.subtitle_label}.")
     await answers.tidy(ctx)
     await session.refresh_panel()
@@ -159,7 +159,7 @@ async def run_audio(ctx, language):
         if session.finished:
             await answers.tell(ctx, ENDED)
             return
-        await session.set_audio(track["Index"])
+        await session.set_audio(track["Index"], ctx.author.id)
     await answers.tell(ctx, f"audio set to {tracks.label(track)}.")
     await answers.tidy(ctx)
     await session.refresh_panel()
