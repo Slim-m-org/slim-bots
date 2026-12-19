@@ -567,6 +567,8 @@ def build_stream_url(
         "AudioChannels": STREAM_AUDIO_CHANNELS, "AudioBitrate": STREAM_AUDIO_BITRATE,
         "MaxWidth": max_width or JELLYFIN_STREAM_WIDTH, "VideoBitrate": video_bitrate or JELLYFIN_STREAM_MAX_BITRATE,
         "StartTimeTicks": int(start_seconds * 10_000_000),
+        # A title under VideoBitrate would be copied from the keyframe before the seek, seconds ahead of its own sound.
+        "AllowVideoStreamCopy": "false",
     }
     if play_session_id is not None:
         params["PlaySessionId"] = play_session_id

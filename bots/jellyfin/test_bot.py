@@ -405,6 +405,12 @@ def test_build_stream_url_asks_jellyfin_for_stereo_audio():
     assert "AudioBitrate=256000" in url
 
 
+def test_build_stream_url_never_lets_jellyfin_copy_the_video():
+    """A copied picture starts at the keyframe before the seek while the sound starts on it: 0.25 to 5.3 s apart on three real films."""
+    jellyfin.jellyfin_core.JELLYFIN_URL = "https://fake-jellyfin.invalid"
+    assert "AllowVideoStreamCopy=false" in jellyfin.jellyfin_core.build_stream_url("item-1", start_seconds=90)
+
+
 def test_find_subtitle_stream_matches_language_or_display_title():
     item = {"MediaStreams": [
         {"Type": "Subtitle", "Index": 3, "Language": "eng", "DisplayTitle": "English"},
