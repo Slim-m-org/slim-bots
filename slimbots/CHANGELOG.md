@@ -5,6 +5,11 @@ This project does not yet follow strict semantic versioning - it is pre-1.0, and
 
 ## Unreleased
 
+## 0.28.0
+
+- `client.set_watch_session(player=...)` states what the call's player shows for the title now playing: `seek_control_id` gives it a seek bar, `choices` replaces a control's options with this title's own (with `selected_id` marking the current one), and `hidden_control_ids` leaves out controls the player draws itself. An older server ignores it.
+- `@bot.seek_control("id")` handles that seek bar. The place arrives as `interaction.option_id` in milliseconds. It is not registered as a button.
+
 ## 0.27.0
 
 - `Channel` reads the server's two new flags, `canvas_enabled` (the channel has a board now) and `voice_enabled` (the channel has a call), and `parent_message_id`. A server that does not send them leaves each `None`.

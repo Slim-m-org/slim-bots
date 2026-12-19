@@ -9,6 +9,8 @@ import logging
 from slimbots import ApiError
 from slimbots.hidden_chars import is_hidden_char
 
+import player_state
+
 log = logging.getLogger("jellyfin.watch_sync")
 
 TICK_SECONDS = 5.0
@@ -35,6 +37,7 @@ class WatchSync:
         self.direct_play = None
         self._task = None
         self.gave_up = False
+        self._offer_player = True
 
     def start(self):
         self._task = self.session.bot.background(self._run(), name=f"jellyfin-watch-sync-{self.session.voice_channel_id}")
@@ -106,8 +109,11 @@ class WatchSync:
         await session.bot.client.set_watch_session(
             channel_id, item_id=session.item_id, title=wire_title(session.title), playing=playing, position_ms=position_ms,
             duration_ms=int(session.duration_seconds * 1000) or None, seeked=seeked, controller_user_id=self._controller,
-            direct_play=self.direct_play,
+            direct_play=self.direct_play, player=self._player(),
         )
+
+    def _player(self):
+        return player_state.player(self.session) if self._offer_player else None
 
     async def _tick(self):
         channel_id, playing, position_ms = self._sample()
@@ -119,6 +125,11 @@ class WatchSync:
         if err.status == 400 and self._controller is not None:
             log.warning("the server refused controller_user_id in %s (%s); stating the session without one", channel_id, err.reason)
             self._controller = None
+            self._retry(seeked_was)
+        elif err.status in (400, 413) and self._offer_player:
+            # An older server caps this write at 4 KB, which a film with many tracks passes.
+            log.warning("the server refused the player in %s (%s); stating the session without it", channel_id, err.reason)
+            self._offer_player = False
             self._retry(seeked_was)
         elif err.status in (400, 409):
             log.warning("not syncing the watch position in %s: %s", channel_id, err.reason or err)

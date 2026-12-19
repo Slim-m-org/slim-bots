@@ -254,16 +254,26 @@ def use_control(client, session, control_id, *, user_id="u1", channel_id="v1", o
     asyncio.run(deliver())
 
 
-def test_the_call_dock_registers_play_pause_skips_stop_choices_for_quality_jump_captions_and_audio():
+def test_the_call_dock_registers_play_pause_skips_stop_choices_for_quality_captions_and_audio():
     asyncio.run(jellyfin.bot.update_call_control("jf-playpause", icon="pause", label="Pause"))
     entries = [entry.to_wire() for entry, _ in jellyfin.bot._ui.controls.values()]
     assert [(e["id"], e["icon"]) for e in entries] == [
         ("jf-playpause", "pause"), ("jf-back", "skip_previous"), ("jf-forward", "skip_next"), ("jf-stop", "stop"),
-        ("jf-quality", "settings"), ("jf-jump", "list"), ("jf-captions", "captions"), ("jf-audio", "volume"),
+        ("jf-quality", "settings"), ("jf-captions", "captions"), ("jf-audio", "volume"),
     ]
     assert entries[4]["options"] == [
         {"id": "low", "label": "Low 480p"}, {"id": "medium", "label": "Medium 720p"}, {"id": "high", "label": "High 1080p"},
     ]
+
+
+def test_the_seek_bar_is_heard_but_never_listed_as_a_button():
+    client = client_in_call()
+    session = started_session(client)
+    assert "jf-seek" not in {e["id"] for e in jellyfin.bot._ui.body()["call_controls"]}
+    use_control(client, session, "jf-seek", option_id="90000")
+    assert round(session.position_seconds) == 90
+    use_control(client, session, "jf-seek", option_id="soon")
+    assert client.ephemerals[-1]["content"] == "that position does not exist."
 
 
 def test_the_dock_quality_choice_switches_the_preset():

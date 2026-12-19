@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from slimbots.http import ApiError, AsyncClient
+from slimbots.ui import UiRoutes
 
 
 def client_seeing(seen, status=204, body=None):
@@ -40,6 +41,26 @@ async def test_a_youtube_session_names_its_provider():
     seen = []
     await client_seeing(seen).set_watch_session("c1", item_id="dQw4w9WgXcQ", title="Clip", playing=True, position_ms=0, provider="youtube")
     assert seen[0][2]["provider"] == "youtube"
+
+
+async def test_the_player_goes_out_as_given():
+    seen = []
+    player = {"seek_control_id": "seek", "choices": []}
+    await client_seeing(seen).set_watch_session("c1", item_id="i1", title="Film", playing=True, position_ms=0, player=player)
+    assert seen[0][2]["player"] == player
+
+
+def test_a_seek_control_is_heard_but_never_registered():
+    routes = UiRoutes()
+
+    async def handler(_interaction):
+        return None
+
+    routes.add_seek("seek", handler)
+    assert routes.handler("call_control", "seek") is handler and routes.handler("message_menu", "seek") is None
+    assert routes.body()["call_controls"] == []
+    with pytest.raises(ValueError):
+        routes.add_seek("seek", handler)
 
 
 async def test_a_tick_posts_playing_and_position():

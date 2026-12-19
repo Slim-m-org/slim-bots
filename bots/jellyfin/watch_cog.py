@@ -11,6 +11,7 @@ import controls
 import jellyfin_core
 import panel
 import picker
+import player_state
 import quality
 import session_registry
 import tracks
@@ -237,16 +238,14 @@ def setup(bot):
     for control_id, label, icon, action in controls.CALL_CONTROLS:
         bot.call_control(control_id, label, icon=icon)(controls.call_control_handler(action))
     bot.call_control(
-        controls.QUALITY_CONTROL_ID, "Quality", icon="settings", options=controls.quality_options(),
+        player_state.QUALITY_CONTROL_ID, "Quality", icon="settings", options=quality.options(),
     )(controls.on_quality_control)
+    bot.seek_control(player_state.SEEK_CONTROL_ID)(controls.on_seek_control)
     bot.call_control(
-        controls.JUMP_CONTROL_ID, "Jump to", icon="list", options=controls.jump_options(),
-    )(controls.on_jump_control)
-    bot.call_control(
-        controls.CAPTIONS_CONTROL_ID, "Captions", icon="captions", options=controls.captions_options(),
+        player_state.CAPTIONS_CONTROL_ID, "Captions", icon="captions", options=controls.captions_options(),
     )(controls.on_captions_control)
     bot.call_control(
-        controls.AUDIO_CONTROL_ID, "Audio", icon="volume", options=controls.audio_options(),
+        player_state.AUDIO_CONTROL_ID, "Audio", icon="volume", options=controls.audio_options(),
     )(controls.on_audio_control)
 
     @bot.event

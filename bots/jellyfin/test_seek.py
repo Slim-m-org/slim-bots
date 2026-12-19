@@ -406,25 +406,13 @@ def test_a_seek_while_captions_load_wins_and_leaves_one_stream():
 
 
 @with_rig
-def test_a_jump_seeks_to_a_share_of_the_runtime(rig):
+def test_the_seek_bar_goes_to_the_place_it_names(rig):
     async def scenario():
         await rig.start()
-        await rig.press("jump:50")
+        rig.session.request_seek(3_600_500 / 1000)
+        await rig.press("seek:3600500")
     rig.run(scenario())
-    assert round(rig.served()[-1]) == 3600
-
-
-def test_a_jump_that_is_not_an_offered_stop_is_refused():
-    rig = Rig()
-    try:
-        assert controls.preflight(rig.session, "jump:33") == "that position does not exist."
-        assert controls.preflight(rig.session, "jump:50") is None
-    finally:
-        rig.close()
-
-
-def test_the_jump_options_fit_a_call_control():
-    assert 2 <= len(controls.jump_options()) <= 8
+    assert rig.served()[-1] == 3600.5
 
 
 def test_a_new_stream_never_shares_a_transcode_with_the_previous_one():

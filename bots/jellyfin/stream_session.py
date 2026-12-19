@@ -413,6 +413,7 @@ class WatchSession:
             self.quality = quality
             await self._publish()
             await self._start_pipeline(position)
+            self.sync_changed()
         except BaseException:
             await self._restore_quality(previous, position)
             raise

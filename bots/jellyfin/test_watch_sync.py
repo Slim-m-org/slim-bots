@@ -57,6 +57,37 @@ def scenario(body, *, stub=None):
     return client
 
 
+def test_the_session_carries_the_players_tracks_and_seek_bar():
+    async def body(client, session):
+        await settle(TICK)
+        player = writes(client)[0][2]["player"]
+        assert player["seek_control_id"] == "jf-seek"
+        assert [c["control_id"] for c in player["choices"]] == ["jf-quality"], "this film lists no tracks to choose from"
+        assert {"jf-captions", "jf-audio", "jf-back", "jf-forward"} == set(player["hidden_control_ids"])
+
+    scenario(body)
+
+
+def test_a_server_that_refuses_the_player_still_gets_the_position():
+    def stub(client):
+        real = client.call
+
+        async def call(method, path, body=None, **kwargs):
+            result = await real(method, path, body, **kwargs)
+            if method == "PUT" and path.endswith("/watch-session") and "player" in (body or {}):
+                raise ApiError(413, "length limit exceeded")
+            return result
+        client.call = call
+
+    async def body(client, session):
+        await settle(TICK * 12)
+        sent = writes(client, "PUT")
+        assert "player" in sent[0][2] and "player" not in sent[-1][2] and sent[-1][2]["controller_user_id"] == "u1"
+        assert not session.sync.gave_up and writes(client, "POST"), "the position stopped being told"
+
+    scenario(body, stub=stub)
+
+
 def test_starting_states_the_session_with_title_duration_and_position():
     async def body(client, session):
         await settle(TICK)

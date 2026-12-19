@@ -28,28 +28,9 @@ def preflight(session, action):
         return plan.problem
     if action.startswith("q:") and quality.find_preset(action[2:]) is None:
         return "that quality does not exist."
-    if action.startswith("jump:") and jump_fraction(action) is None:
+    if action.startswith("seek:") and not action[5:].isdecimal():
         return "that position does not exist."
-    if action.startswith("jump:") and not session.duration_seconds:
-        return "this title has no known length to jump within."
     return None
-
-
-JUMP_PERCENTS = (0, 10, 25, 40, 50, 60, 75, 90)
-JUMP_CONTROL_ID = "jf-jump"
-
-
-def jump_fraction(action):
-    """The share of the runtime a `jump:<percent>` action names, or None when it is not one of the offered stops."""
-    try:
-        percent = int(action[len("jump:"):])
-    except ValueError:
-        return None
-    return percent / 100 if percent in JUMP_PERCENTS else None
-
-
-def jump_options():
-    return [(str(percent), "Start" if percent == 0 else f"{percent}% in") for percent in JUMP_PERCENTS]
 
 
 SKIP_STEPS = {"back": -SKIP_SECONDS, "fwd": SKIP_SECONDS}
@@ -110,10 +91,8 @@ async def apply(session, action, who="a member", user_id=None):
             session.resume()
         else:
             session.pause()
-    elif action in ("back", "fwd"):
+    elif action in ("back", "fwd") or action.startswith("seek:"):
         await session.flush_skips()
-    elif action.startswith("jump:"):
-        await session.seek(session.duration_seconds * jump_fraction(action))
     elif action == "stop":
         await session.stop(reason=f"stopped by {who}")
     elif action.startswith("q:"):
@@ -147,6 +126,8 @@ async def run_control(interaction, session, action):
     await interaction.ack()
     if action in SKIP_STEPS:
         session.request_skip(SKIP_STEPS[action])
+    elif action.startswith("seek:"):
+        session.request_seek(int(action[5:]) / 1000)
     async with session.control_lock:
         if session.finished:
             return
@@ -176,13 +157,8 @@ CALL_CONTROLS = (
 )
 
 
-QUALITY_CONTROL_ID = "jf-quality"
-CAPTIONS_CONTROL_ID = "jf-captions"
-AUDIO_CONTROL_ID = "jf-audio"
-
-
 def captions_options():
-    """The dock's Captions choice: the options cannot follow a title, so each one names a rule the title is checked against."""
+    """The Captions choice an app without the player shows: these cannot follow a title, so each names a rule the title is checked against."""
     preferred = jellyfin_core.SUBTITLE_LANGUAGE
     named = [("preferred", languages.language_name(preferred))] if preferred else []
     return [(tracks.OFF, "Off"), *named, ("audio", "Audio language"), ("next", "Next track")]
@@ -192,11 +168,6 @@ def audio_options():
     preferred = jellyfin_core.SUBTITLE_LANGUAGE
     named = [("preferred", languages.language_name(preferred))] if preferred else []
     return [("original", "Original language"), *named, ("next", "Next track")]
-
-
-def quality_options():
-    """The dock's Quality choice, one per preset, labelled the way the panel's quality row reads."""
-    return [(name, f"{name.capitalize()} {preset.height}p") for name, preset in quality.PRESETS.items()]
 
 
 async def _session_for(interaction):
@@ -234,7 +205,7 @@ def option_control_handler(prefix, noun):
     return handler
 
 
-on_jump_control = option_control_handler("jump", "a position")
+on_seek_control = option_control_handler("seek", "a position")
 on_quality_control = option_control_handler("q", "a quality")
 on_captions_control = option_control_handler("cc", "a captions choice")
 on_audio_control = option_control_handler("au", "an audio track")

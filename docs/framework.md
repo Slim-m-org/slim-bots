@@ -465,7 +465,9 @@ The set is registered with `PUT /bots/ui` on every connect, only when the bot de
 
 ## Sharing a watch position
 
-`client.set_watch_session(channel_id, item_id=..., title=..., playing=..., position_ms=..., duration_ms=None, seeked=False, controller_user_id=None)`, `client.tick_watch_session(channel_id, playing=..., position_ms=...)`, `client.end_watch_session(channel_id)` and `client.get_watch_session(channel_id)` are the routes of slim-m decision 0050.
+`client.set_watch_session(channel_id, item_id=..., title=..., playing=..., position_ms=..., duration_ms=None, seeked=False, controller_user_id=None, player=None)`, `client.tick_watch_session(channel_id, playing=..., position_ms=...)`, `client.end_watch_session(channel_id)` and `client.get_watch_session(channel_id)` are the routes of slim-m decision 0050.
+`player` is what the call shows for the title now playing: `{"seek_control_id": "seek", "hidden_control_ids": [...], "choices": [{"control_id", "selected_id", "options": [{"id", "label"}]}]}`, where a choice replaces that control's registered options for as long as the session lasts.
+`@bot.seek_control("seek")` handles the seek bar, with the place in milliseconds as `interaction.option_id`.
 The writes need the bot on the call (join with `bot.voice.join` first), a tick about every 5 seconds is the session's heartbeat, and `seeked=True` moves the epoch so viewers re-read; the server's contract is in its `docs/bots/building-bots.md`.
 None of the three retries on its own, because a retried write only deepens a 429 (the server allows a burst of 4, then one per 2 seconds); a 409 means another bot holds the channel.
 `FakeAsyncClient` accepts all three writes and records them in `client.calls`.
