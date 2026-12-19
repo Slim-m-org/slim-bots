@@ -159,6 +159,10 @@ posted publicly instead, so an error is never lost.
   and a title whose audio is in another language than `JELLYFIN_SUBTITLE_LANGUAGE` starts with that language's dialogue track burned in until someone turns it off.
   A title whose only track in the language is signs or forced stays without captions rather than showing a track that is not the dialogue.
 - `!audio [language|next]` - alone, lists the audio tracks and which one plays; with a language or `next` it restarts the transcode on that track (`AudioStreamIndex`).
+- When Jellyfin refuses to start a stream with a subtitle track, the title goes on without subtitles and the bot says so in the channel.
+  One known cause: a file mixing text and picture (PGS) subtitles, in a library whose "Allow embedded subtitles" is not "Allow all".
+  Jellyfin 12.4 then skips the hidden tracks when it counts, tries to save a picture track as text, and no subtitle in that file works.
+  Setting it to "Allow all" and rescanning the library should avoid that; it has not been tried here.
 - Each member's last audio and subtitle language (and `!subs off`) is remembered by their slim-m user id in `jellyfin_watch.db` (`user_track_prefs`) and applied when they next start a stream. A language the new title lacks is ignored, so the media default plays.
   The track picked carries to the next episode by language. Hearing a dub in the preferred language drops captions the bot turned on by itself, and the original brings them back.
   `Original language` in the dock means the first track in the file that is not commentary, since Jellyfin does not say which language a title was made in.

@@ -306,6 +306,9 @@ class WatchSession:
         if not self._frames_seen and self._start_retries < START_RETRIES:
             await self._retry_start(process)
             return
+        if not self._frames_seen and self.subtitle_stream_index is not None:
+            await self._play_without_subtitles(process)
+            return
         await self._end_after_drop()
 
     async def _retry_start(self, failed):
@@ -320,6 +323,25 @@ class WatchSession:
                 await self._start_pipeline(self._seek_base)
             except (StreamError, OSError):
                 await self._end_after_drop()
+
+    async def _play_without_subtitles(self, failed):
+        """Jellyfin refuses the whole transcode when it cannot burn a track in; the title goes on without it instead of ending."""
+        async with self.control_lock:
+            if self.finished or failed is not self._video_process:
+                return
+            label, self.subtitle_stream_index, self.subtitle_label = self.subtitle_label, None, None
+            self._start_retries = 0
+            print(f"jellyfin could not burn in {label!r} for {self.title!r}, playing without subtitles", file=sys.stderr)
+            try:
+                await self._start_pipeline(self._seek_base)
+            except (StreamError, OSError):
+                await self._end_after_drop()
+                return
+        with contextlib.suppress(Exception):
+            await self.bot.client.send(
+                self.text_channel_id, f"jellyfin could not show the {label} subtitles for **{self.title}**, so it is playing without them.",
+            )
+        await self.refresh_panel()
 
     async def _exit_code(self, process):
         try:
