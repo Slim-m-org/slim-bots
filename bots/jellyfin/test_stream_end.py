@@ -147,6 +147,54 @@ def test_a_transcode_that_recovers_on_the_second_launch_keeps_the_party_alive():
     assert launches == [120.0, 120.0]
 
 
+def play_with_refused_captions(works_without):
+    """Turns captions on over a Jellyfin that refuses every burned-in subtitle, as 12.4 does for a file whose picture subtitles the library hides."""
+    rig = Rig("endless")
+    session = rig.session
+    real = session._launch_pipeline
+    launches = []
+
+    async def refuses_captions(start_seconds):
+        captioned = session.subtitle_stream_index is not None
+        launches.append((start_seconds, captioned))
+        os.environ["STAND_IN_MODE"] = "endless" if works_without and not captioned else "dead"
+        return await real(start_seconds)
+
+    async def scenario():
+        await session._publish()
+        session.subtitle_label = "English"
+        session.subtitle_stream_index = 2
+        await session._start_pipeline(75.0)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not session.finished and not session._frames_seen:
+            await asyncio.sleep(0.05)
+        alive = not session.finished
+        await session._teardown_pipeline()
+        return alive
+
+    session._launch_pipeline = refuses_captions
+    try:
+        alive = asyncio.run(scenario())
+    finally:
+        rig.close()
+    return rig, launches, alive
+
+
+def test_captions_jellyfin_cannot_burn_in_are_dropped_and_the_title_keeps_playing():
+    rig, launches, alive = play_with_refused_captions(works_without=True)
+    assert alive, "captions that would not start ended the party"
+    assert launches == [(75.0, True)] * (1 + stream_session.START_RETRIES) + [(75.0, False)], launches
+    assert rig.session.subtitle_stream_index is None and rig.session.subtitle_label is None
+    told = [text for text in rig.said() if "English" in text]
+    assert len(told) == 1 and "without" in told[0], rig.said()
+
+
+def test_a_title_that_fails_without_captions_too_still_ends():
+    rig, launches, alive = play_with_refused_captions(works_without=False)
+    assert not alive
+    assert [captioned for _, captioned in launches].count(False) == 1 + stream_session.START_RETRIES, launches
+
+
 def test_failed_starts_do_not_pin_the_default_executor():
     rigs = [Rig("dead"), Rig("dead")]
 
