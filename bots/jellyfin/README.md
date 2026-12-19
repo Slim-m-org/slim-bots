@@ -446,6 +446,21 @@ It ran on an RTX 5080, so an older card will land a little lower.
 - Without a working GPU the same settings fall back to software H.264 (OpenH264), which dropped a fifth of the frames and scored 89.6. Check the encoder after any change to the container, and go back to VP8 on a host with no GPU.
 - To run it this way: `JELLYFIN_STREAM_VIDEO_CODEC=h264`, `JELLYFIN_STREAM_VIDEO_ENCODER=nvenc`, and the GPU in the container (see the settings table). To start at 1080p: `JELLYFIN_STREAM_WIDTH=1920`, `JELLYFIN_STREAM_HEIGHT=1080`, `JELLYFIN_STREAM_MAX_BITRATE=30000000`, `JELLYFIN_STREAM_WEBRTC_MAX_BITRATE=12000000`.
 
+### The same on a GTX 1660 with real films
+
+Twelve seconds each of three 1080p Blu-ray rips (a bright scene, a grainy one and a dark handheld one) went through the live Jellyfin, the bot's own decode and publish, and a throwaway LiveKit server, scored against the original file.
+
+| Path | Bright | Grainy | Dark |
+| --- | --- | --- | --- |
+| Jellyfin's 1080p transcode at 30 Mbps, not sent on | 97.1 | 99.2 | 99.7 |
+| What a viewer gets at 12 Mbps (the setting) | 95.3 | 97.9 | 97.9 |
+| What a viewer gets at 16 Mbps | 95.5 | 98.1 | 98.2 |
+| What a viewer gets at 20 Mbps | 95.7 | 98.2 | 98.3 |
+
+- Past 12 Mbps the score barely moves, while each viewer costs more upload. What is lost is mostly fine film grain.
+- One frame of 288 went missing in each run, and the bot process used under a fifth of a core.
+- Jellyfin is told never to copy the video (`AllowVideoStreamCopy=false`). A film under the asked bitrate was sent as it is, which starts at the keyframe before the seek while the sound starts on it: 0.25, 3.3 and 5.3 seconds apart on these three films.
+
 ## What this deliberately does not do
 
 - **Push instead of poll.** Jellyfin has no first-class webhook in core -
