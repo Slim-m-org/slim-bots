@@ -13,6 +13,7 @@ import httpx
 import jellyfin_core
 import quality
 import session_registry
+import pipeline
 import stream_session
 import transcode_feed
 from slimbots.testing import FakeVoiceSession, run_module_tests
@@ -58,6 +59,36 @@ class Body(httpx.AsyncByteStream):
     async def __aiter__(self):
         for chunk in self.chunks:
             yield chunk
+
+
+def test_a_pause_loads_ahead_up_to_the_cap_and_no_further():
+    sent = []
+
+    class Endless(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            while True:
+                sent.append(1)
+                yield b"x" * 1024
+
+    async def scenario():
+        stdin = FakeStdin(hold_drain=True, keep=False)
+        saved, transcode_feed.AHEAD_BYTES = transcode_feed.AHEAD_BYTES, 64 * 1024
+        try:
+            task = transcode_feed.start("https://fake-jellyfin.invalid/v", stdin)
+            await asyncio.sleep(0.2)
+            held = len(sent)
+            await asyncio.sleep(0.2)
+            assert 60 <= held == len(sent) <= 70, f"{held} then {len(sent)} KiB read while paused"
+            stdin.release()
+            await asyncio.sleep(0.1)
+            assert len(sent) > held, "the download never went on after the pause"
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        finally:
+            transcode_feed.AHEAD_BYTES = saved
+
+    with served(lambda _request: httpx.Response(200, stream=Endless())):
+        asyncio.run(scenario())
 
 
 def served(handler):
@@ -116,34 +147,6 @@ def test_a_cut_connection_mid_body_ends_the_input_after_what_arrived():
 
     stdin = run_feed(lambda request: httpx.Response(200, stream=Cut()))
     assert stdin.written == [b"first"] and stdin.closed
-
-
-def test_ffmpeg_not_reading_holds_the_download_back_instead_of_buffering_it():
-    pulled = []
-
-    chunk = b"x" * 1024
-
-    class Endless(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            while True:
-                pulled.append(1)
-                yield chunk
-
-    async def scenario():
-        stdin = FakeStdin(hold_drain=True, keep=False)
-        with served(lambda request: httpx.Response(200, stream=Endless())):
-            task = transcode_feed.start("https://fake-jellyfin.invalid/x", stdin)
-            await asyncio.sleep(0.2)
-            while_blocked = len(pulled)
-            stdin.release()
-            await asyncio.sleep(0.2)
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        return while_blocked, stdin
-
-    while_blocked, stdin = asyncio.run(scenario())
-    assert while_blocked <= 2, "a paused party must stop pulling from Jellyfin"
-    assert len(pulled) > while_blocked and stdin.closed
 
 
 def test_cancelling_the_feed_closes_the_input_even_in_the_middle_of_a_body():
@@ -222,10 +225,10 @@ def test_a_real_ffmpeg_plays_the_transcode_off_stdin_with_no_key_on_its_command_
         session_registry.add(session)
         await session._publish()
         await session._start_pipeline(0.0)
-        process = session._video_process
+        process = session._pipeline.process
         with open(f"/proc/{process.pid}/cmdline", "rb") as handle:
             argv = handle.read().decode(errors="replace")
-        frame = stream_session.frame_byte_size(16, 16)
+        frame = pipeline.frame_byte_size(16, 16)
         frames = 0
         try:
             while True:
@@ -262,10 +265,10 @@ def test_a_real_ffmpeg_given_a_refused_request_ends_instead_of_hanging():
         session.quality = quality.Quality("tiny", 16, 16, 100_000)
         await session._publish()
         await session._start_pipeline(0.0)
-        process = session._video_process
+        process = session._pipeline.process
         frames = 0
         try:
-            await asyncio.wait_for(process.stdout.readexactly(stream_session.frame_byte_size(16, 16)), timeout=20)
+            await asyncio.wait_for(process.stdout.readexactly(pipeline.frame_byte_size(16, 16)), timeout=20)
             frames = 1
         except asyncio.IncompleteReadError:
             pass

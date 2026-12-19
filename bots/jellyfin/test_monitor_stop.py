@@ -5,6 +5,7 @@ import asyncio
 
 import playback_progress
 import stream_session
+from pipeline import Pipeline
 from slimbots.testing import FakeVoiceSession, run_module_tests
 from test_bot import jellyfin, movie_for_watch, setup_with_voice, asynced
 
@@ -41,7 +42,7 @@ def test_an_empty_call_while_waiting_for_next_leaves_the_room_without_cancelling
         session._video_task = asyncio.create_task(noop())
         session._audio_task = asyncio.create_task(noop())
         await asyncio.sleep(0)
-        session._video_process = session._audio_process = Exited()
+        session._pipeline = Pipeline(Exited(), None, asyncio.ensure_future(noop()), "play", 1)
         session.waiting_next = {"Id": "e2", "Name": "next"}
         session.paused = True
         session._monitor_task = asyncio.create_task(monitor_then_report())

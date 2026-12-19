@@ -5,6 +5,7 @@ from fractions import Fraction
 
 import jellyfin_core
 import quality
+import pipeline
 import stream_session
 import session_registry
 import watch_cog
@@ -170,11 +171,11 @@ def test_the_stream_url_and_np_embed_follow_the_preset():
 
 def _args_without_ffmpeg(**kwargs):
     """CI has no ffmpeg on PATH; the arguments do not need one."""
-    saved, stream_session.ffmpeg_binary = stream_session.ffmpeg_binary, lambda: "ffmpeg"
+    saved, pipeline.ffmpeg_binary = pipeline.ffmpeg_binary, lambda: "ffmpeg"
     try:
-        return stream_session.build_args(**kwargs)
+        return pipeline.build_args(**kwargs)
     finally:
-        stream_session.ffmpeg_binary = saved
+        pipeline.ffmpeg_binary = saved
 
 
 def _with_rate(rate):
@@ -202,7 +203,7 @@ def test_a_film_is_decoded_and_paced_at_its_own_rate():
 def test_the_video_decode_runs_on_a_fixed_small_thread_count():
     args = _args_without_ffmpeg(width=1920, height=1072, fps=24)
     assert args.index("-threads") < args.index("-i"), "a -threads after -i sets the encoder, not the decoder"
-    assert args[args.index("-threads") + 1] == str(stream_session.DECODE_THREADS)
+    assert args[args.index("-threads") + 1] == str(pipeline.DECODE_THREADS)
 
 
 def test_an_h264_stream_keeps_the_full_1080_and_asks_livekit_for_the_codec():

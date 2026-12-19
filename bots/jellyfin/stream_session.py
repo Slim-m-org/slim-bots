@@ -4,70 +4,35 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
 import sys
 import time
-import uuid
 
 from slimbots import media, style
 from slimbots.media import PCM_CHANNELS as AUDIO_CHANNELS
 from slimbots.media import PCM_CHUNK_MS as AUDIO_CHUNK_MS
 from slimbots.media import PCM_SAMPLE_RATE as AUDIO_SAMPLE_RATE
-from slimbots.media import format_hms, reap
+from slimbots.media import format_hms
 from slimbots.voice import watch_empty
 
 import dock_state
 import jellyfin_core
+import pipeline
 import playback_progress
 import track_prefs
+import track_switch
 import tracks
-import transcode_feed
 from direct_play import DirectPlayHost
-from pump_sync import AudioPipe, MediaClock, StartLine, wait_for_frame
+from pipeline import StreamError
+from pump_sync import MediaClock, StartLine, wait_for_frame
 from quality import Quality, configured_default, playback_fps
 from watch_sync import WatchSync
 
 AUDIO_QUEUE_MS = 100  # what still plays after a seek or pause; livekit's 1000 ms default left audio a second off the picture
-SKIP_DEBOUNCE_SECONDS = 0.4  # presses inside this window of the first one fold into a single restart of the transcode
+SKIP_DEBOUNCE_SECONDS = 0.4  # a seek goes out once no press has come for this long, so a burst is one restart of the transcode
 START_RETRIES = 2  # fresh launches of a transcode that never produced a frame, before the stream counts as dropped
 END_TOLERANCE_SECONDS = 15  # how far short of the runtime a clean ffmpeg exit may land and still count as the title ending
 EXIT_WAIT_SECONDS = 5
-DECODE_THREADS = 2  # ffmpeg's one-thread-per-core default held 291 MB at 1080p for the same CPU as two threads at 173 MB
-
-
-class StreamError(media.MediaError):
-    """Raised when the ffmpeg pipeline cannot be started - a missing binary, most often."""
-
-
-def ffmpeg_binary():
-    return media.ffmpeg_binary(StreamError)
-
-
-def build_args(*, width, height, fps, audio_fd=None):
-    """One ffmpeg for both tracks: letterboxed WxH I420 on stdout, and s16le PCM on `audio_fd` when the title has audio.
-    Two processes read and demuxed the same transcode twice over HTTPS, for one extra process's memory and nothing else."""
-    # The transcode arrives on stdin (transcode_feed.py), so the API key is never in this command line.
-    filters = f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps={fps}"
-    args = [
-        ffmpeg_binary(), "-hide_banner", "-loglevel", "error", "-filter_threads", "1", "-threads", str(DECODE_THREADS),
-        "-i", "pipe:0", "-map", "0:v:0", "-an", "-vf", filters, "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1",
-    ]
-    if audio_fd is not None:
-        args += [
-            "-map", "0:a:0", "-vn", "-ac", str(AUDIO_CHANNELS), "-ar", str(AUDIO_SAMPLE_RATE), "-f", "s16le", f"pipe:{audio_fd}",
-        ]
-    return args
-
-
-def has_audio(item):
-    """False only when Jellyfin lists the title's streams and none is audio; ffmpeg fails outright on a missing mapped stream."""
-    streams = item.get("MediaStreams")
-    return not streams or any(s.get("Type") == "Audio" for s in streams)
-
-
-def frame_byte_size(width, height):
-    """I420: a full-resolution Y plane plus two quarter-resolution chroma planes."""
-    return width * height + 2 * ((width + 1) // 2) * ((height + 1) // 2)
+STILL_SECONDS = 0.5  # how often a paused picture is sent again, so whoever joins during the pause sees it and the encoder stays awake
 
 
 class WatchSession:
@@ -97,17 +62,18 @@ class WatchSession:
         self._last_reported_at = time.monotonic()
         self._seek_base = 0.0
         self._pending_skip_target = None
+        self._skip_presses = 0
         self._seeking_to = None
+        self.tracks_shown = None
         self._frames_seen = False
         self._start_retries = 0
         self._segment_started_at = time.monotonic()
         self._video_source = None
         self._audio_source = None
-        self._video_process = None
-        self._audio_pipe = None
+        self._pipeline = None
+        self._switch = track_switch.TrackSwitch(self)
         self._video_task = None
         self._audio_task = None
-        self._feed_task = None
         self._monitor_task = None
         self._start_line = StartLine()
         self._media_clock = MediaClock(None)
@@ -187,34 +153,20 @@ class WatchSession:
         self.sync.start()
         self.direct_host.start()
 
-    def _sync_changed(self, *, seeked=False):
+    def sync_changed(self, *, seeked=False):
         if self.sync is not None:
             self.sync.changed(seeked=seeked)
 
+    @property
+    def has_picture(self):
+        """Whether a transcode is running and has shown a frame."""
+        return self._pipeline is not None and self._frames_seen
+
     async def _launch_pipeline(self, start_seconds):
-        """Starts the ffmpeg on a fresh transcode without touching the running pipeline; raises if it cannot."""
-        url = jellyfin_core.build_stream_url(
-            self.item_id, start_seconds=start_seconds, audio_stream_index=self.audio_stream_index,
-            subtitle_stream_index=self.subtitle_stream_index, max_width=self.quality.width,
-            video_bitrate=self.quality.video_bitrate, play_session_id=uuid.uuid4().hex,
+        """Starts a fresh transcode without touching the running one; raises if it cannot."""
+        return await pipeline.launch(
+            self, start_seconds, subtitle_index=self.subtitle_stream_index, audio_index=self.audio_stream_index,
         )
-        width, height = self.quality.frame_size
-        read_fd, write_fd = os.pipe() if has_audio(self.item) else (None, None)
-        try:
-            args = build_args(width=width, height=height, fps=self.fps, audio_fd=write_fd)
-            process = await asyncio.create_subprocess_exec(
-                *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-                pass_fds=() if write_fd is None else (write_fd,),
-            )
-        except BaseException:
-            if read_fd is not None:
-                os.close(read_fd)
-            raise
-        finally:
-            if write_fd is not None:
-                os.close(write_fd)
-        audio_pipe = None if read_fd is None else await AudioPipe.open(read_fd)
-        return process, audio_pipe, transcode_feed.start(url, process.stdin)
 
     async def _start_pipeline(self, start_seconds):
         """Replaces the running pipeline only once the new one has launched, so a failed launch leaves playback alone."""
@@ -223,36 +175,57 @@ class WatchSession:
             self._seek_base = start_seconds
             self._segment_started_at = time.monotonic()
             return
-        process, audio_pipe, feed_task = await self._launch_pipeline(start_seconds)
+        await self.adopt_pipeline(await self._launch_pipeline(start_seconds), start_seconds)
+
+    async def adopt_pipeline(self, launched, start_seconds):
+        """Plays `launched`, which starts at `start_seconds`, in place of whatever is running."""
         await self._teardown_pipeline()
-        self._video_process, self._audio_pipe, self._feed_task = process, audio_pipe, feed_task
+        self._pipeline = launched
+        self.tracks_shown = self.audio_stream_index, self.subtitle_stream_index
         self._seek_base = start_seconds
         self._segment_started_at = time.monotonic()
         self._frames_seen = False
         self._start_line = StartLine()
         self._media_clock = MediaClock(self._audio_source, now=time.monotonic)
-        self._video_task = asyncio.create_task(self._pump_video(self._video_process), name="jellyfin-video-pump")
-        self._audio_task = asyncio.create_task(self._pump_audio(self._audio_pipe), name="jellyfin-audio-pump")
+        self._video_task = asyncio.create_task(self._pump_video(launched), name="jellyfin-video-pump")
+        self._audio_task = asyncio.create_task(self._pump_audio(launched.audio_pipe), name="jellyfin-audio-pump")
 
-    async def _pump_video(self, process):
+    def _show(self, frame):
+        self._video_source.capture_frame(frame, timestamp_us=int(time.monotonic() * 1_000_000))
+
+    async def _hold_still(self, launched, frame):
+        """Keeps `frame` on screen through a pause. A seek made while paused has no frame yet, so the new place is read and shown."""
+        if frame is None:
+            if launched.first_frame is None and not await launched.ready():
+                return None
+            width, height = self.quality.frame_size
+            frame = self.voice_session.rtc.VideoFrame(width, height, self.voice_session.rtc.VideoBufferType.I420, launched.first_frame)
+        self._show(frame)
+        until = time.monotonic() + STILL_SECONDS
+        while self.paused and time.monotonic() < until:
+            await asyncio.sleep(0.1)
+        return frame
+
+    async def _pump_video(self, launched):
         """Reads fixed-size I420 frames and sends each once the sound has played up to it; pausing just stops reading the pipe,
         so ffmpeg blocks on its own full pipe buffer instead of needing a separate pause signal."""
         rtc = self.voice_session.rtc
         width, height = self.quality.frame_size
-        frame_size = frame_byte_size(width, height)
         frame_interval = 1.0 / float(self.fps)
         clock, start_line = self._media_clock, self._start_line
         origin = self._seek_base
         frame_index = 0
+        shown = None
         while True:
-            if self.paused:
-                await asyncio.sleep(0.1)
-                continue
             try:
-                chunk = await process.stdout.readexactly(frame_size)
+                if self.paused:
+                    shown = await self._hold_still(launched, shown)
+                    if shown is not None:
+                        continue
+                chunk = await launched.next_frame()
             except asyncio.IncompleteReadError:
                 start_line.video_gone()
-                self.bot.background(self._video_ended(process), name=f"jellyfin-video-ended-{self.voice_channel_id}")
+                self.bot.background(self._video_ended(launched), name=f"jellyfin-video-ended-{self.voice_channel_id}")
                 return
             if frame_index == 0:
                 await start_line.video_ready()
@@ -263,8 +236,8 @@ class WatchSession:
             due = frame_index * frame_interval
             frame_index += 1
             if await wait_for_frame(clock, due, stop=lambda: self.paused):
-                frame = rtc.VideoFrame(width, height, rtc.VideoBufferType.I420, chunk)
-                self._video_source.capture_frame(frame, timestamp_us=int(time.monotonic() * 1_000_000))
+                shown = rtc.VideoFrame(width, height, rtc.VideoBufferType.I420, chunk)
+                self._show(shown)
                 self._seek_base, self._segment_started_at = origin + due, time.monotonic()
 
     async def _pump_audio(self, pipe):
@@ -296,18 +269,18 @@ class WatchSession:
             clock.push(chunk_seconds)
             await self._audio_source.capture_frame(frame)
 
-    async def _video_ended(self, process):
+    async def _video_ended(self, ended):
         """The video pipe closing is the title ending only if ffmpeg exited cleanly near the runtime; anything else dropped."""
-        if self.finished or process is not self._video_process:
+        if self.finished or ended is not self._pipeline:
             return
-        if await self._exit_code(process) == 0 and self._near_the_end():
+        if await self._exit_code(ended.process) == 0 and self._near_the_end():
             await self._handle_finished()
             return
         if not self._frames_seen and self._start_retries < START_RETRIES:
-            await self._retry_start(process)
+            await self._retry_start(ended)
             return
         if not self._frames_seen and self.subtitle_stream_index is not None:
-            await self._play_without_subtitles(process)
+            await self._play_without_subtitles(ended)
             return
         await self._end_after_drop()
 
@@ -315,7 +288,7 @@ class WatchSession:
         """A transcode that died before its first frame (Jellyfin refusing or cancelling it, as a burst of seeks does) is
         launched again from where it was meant to start; only a title that keeps failing ends the party."""
         async with self.control_lock:
-            if self.finished or failed is not self._video_process:
+            if self.finished or failed is not self._pipeline:
                 return
             self._start_retries += 1
             print(f"jellyfin stream for {self.title!r} died before its first frame, retrying", file=sys.stderr)
@@ -327,7 +300,7 @@ class WatchSession:
     async def _play_without_subtitles(self, failed):
         """Jellyfin refuses the whole transcode when it cannot burn a track in; the title goes on without it instead of ending."""
         async with self.control_lock:
-            if self.finished or failed is not self._video_process:
+            if self.finished or failed is not self._pipeline:
                 return
             label, self.subtitle_stream_index, self.subtitle_label = self.subtitle_label, None, None
             self._start_retries = 0
@@ -359,6 +332,7 @@ class WatchSession:
         await self.stop(reason="the stream dropped")
 
     async def _teardown_pipeline(self):
+        self._switch.cancel()
         for task in (self._video_task, self._audio_task):
             if task is not None:
                 task.cancel()
@@ -366,25 +340,19 @@ class WatchSession:
             if task is not None:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
-        if self._feed_task is not None:
-            self._feed_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._feed_task
-        if self._video_process is not None:
-            await reap(self._video_process)
-        if self._audio_pipe is not None:
-            self._audio_pipe.close()
+        ended, self._pipeline = self._pipeline, None
+        if ended is not None:
+            await ended.close(self.bot.background)
         if self._audio_source is not None:
             self._audio_source.clear_queue()
-        self._video_task = self._audio_task = self._feed_task = None
-        self._video_process = self._audio_pipe = None
+        self._video_task = self._audio_task = None
 
     def pause(self):
         if self.paused or self.finished:
             return False
         self._seek_base = self.position_seconds
         self.paused = True
-        self._sync_changed()
+        self.sync_changed()
         return True
 
     def resume(self):
@@ -393,19 +361,27 @@ class WatchSession:
         self.paused = False
         self._segment_started_at = time.monotonic()
         self._media_clock.resume()
-        self._sync_changed()
+        self.sync_changed()
         return True
 
     def request_skip(self, step):
         """Moves the pending skip target by `step` without waiting for the control lock, so a burst of presses folds into one seek."""
         base = next((t for t in (self._pending_skip_target, self._seeking_to) if t is not None), self.position_seconds)
-        self._pending_skip_target = max(0.0, base + step)
+        self.request_seek(base + step)
+
+    def request_seek(self, seconds):
+        """Moves the pending target to `seconds`; `flush_skips` goes there once the presses stop."""
+        self._pending_skip_target = max(0.0, seconds)
+        self._skip_presses += 1
 
     async def flush_skips(self):
-        """Waits out the burst, then seeks once to where the queued skips add up to; a press whose skips an earlier press applied does nothing."""
+        """Waits until the presses stop, then seeks once to where they led; a press that an earlier one already applied does nothing."""
         if self._pending_skip_target is None:
             return
-        await asyncio.sleep(SKIP_DEBOUNCE_SECONDS)
+        seen = None
+        while seen != self._skip_presses:
+            seen = self._skip_presses
+            await asyncio.sleep(SKIP_DEBOUNCE_SECONDS)
         target, self._pending_skip_target = self._pending_skip_target, None
         if target is not None:
             await self.seek(target)
@@ -422,7 +398,7 @@ class WatchSession:
             await self._start_pipeline(seconds)
         finally:
             self._seeking_to = None
-        self._sync_changed(seeked=True)
+        self.sync_changed(seeked=True)
 
     async def set_quality(self, quality: Quality):
         """Republishes at the new size and ceilings, then resumes the transcode from the current position."""
@@ -459,7 +435,7 @@ class WatchSession:
         self.ended_naturally = False
         self.paused = False
         await self._start_pipeline(start_seconds)
-        self._sync_changed()
+        self.sync_changed()
 
     async def refresh_panel(self):
         if self.panel is not None:
@@ -475,7 +451,7 @@ class WatchSession:
         self.subtitle_stream_index = stream_index
         self.subtitle_label = label
         if changed:
-            await self.seek(position)
+            await self._switch.begin(position)
 
     async def set_audio(self, stream_index, remember_for=None):
         """Plays another audio track from here; captions the bot chose for the old track are chosen again for the new one."""
@@ -489,7 +465,7 @@ class WatchSession:
         if self.caption_choice is None:
             self._pick_subtitle()
         if before != (stream_index, self.subtitle_stream_index):
-            await self.seek(position)
+            await self._switch.begin(position)
 
     def _cancel_next_timer(self):
         timer, self._next_timer = self._next_timer, None
@@ -513,7 +489,7 @@ class WatchSession:
         self.waiting_next = upcoming
         self.paused = True
         self._seek_base = self.duration_seconds
-        self._sync_changed()
+        self.sync_changed()
         self._next_timer = self.bot.background(self._leave_after_wait(), name=f"jellyfin-next-{self.voice_channel_id}")
         await self.refresh_panel()
         with contextlib.suppress(Exception):
