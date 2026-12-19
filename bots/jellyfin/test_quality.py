@@ -3,6 +3,7 @@
 
 from fractions import Fraction
 
+import jellyfin_core
 import quality
 import stream_session
 import session_registry
@@ -105,6 +106,21 @@ def test_a_1080p_preset_warns_about_the_cpu_cost():
     assert quality.HEAVY_WARNING in client.ephemerals[-1]["content"]
 
 
+def test_a_1080p_preset_on_the_gpu_does_not_warn_about_the_cpu():
+    original = jellyfin_core.JELLYFIN_STREAM_VIDEO_ENCODER
+    try:
+        jellyfin_core.JELLYFIN_STREAM_VIDEO_ENCODER = "nvenc"
+        assert not quality.PRESETS["high"].is_heavy
+    finally:
+        jellyfin_core.JELLYFIN_STREAM_VIDEO_ENCODER = original
+    assert quality.PRESETS["high"].is_heavy
+
+
+def test_jellyfin_is_asked_for_far_more_than_viewers_are_sent():
+    for preset in quality.PRESETS.values():
+        assert preset.video_bitrate >= 2 * preset.publish_bitrate, preset.name
+
+
 def test_the_high_preset_publishes_just_under_the_vp8_eight_thread_cutoff():
     client = setup_with_voice()
     voice_session = FakeVoiceSession("c1")
@@ -147,7 +163,7 @@ def test_the_stream_url_and_np_embed_follow_the_preset():
     try:
         session.quality = quality.PRESETS["medium"]
         fields = {f["name"]: f["value"] for f in session.now_playing_embed().to_wire()["fields"]}
-        assert fields["quality"] == "medium (1280x720, up to 4000 kbps)"
+        assert fields["quality"] == "medium (1280x720, up to 5000 kbps)"
     finally:
         session_registry.clear()
 
