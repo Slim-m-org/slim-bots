@@ -37,6 +37,7 @@ class Quality:
     name: str
     width: int
     height: int
+    # What Jellyfin is asked for: well above what viewers get, as the picture is encoded again and the first loss stays in it.
     video_bitrate: int
     webrtc_bitrate: int | None = None
 
@@ -45,11 +46,11 @@ class Quality:
         return self.webrtc_bitrate or self.video_bitrate
 
     def describe(self):
-        return f"{self.name} ({self.width}x{self.height}, up to {self.video_bitrate // 1000} kbps)"
+        return f"{self.name} ({self.width}x{self.height}, up to {self.publish_bitrate // 1000} kbps)"
 
     @property
     def is_heavy(self):
-        return self.width >= HEAVY_WIDTH
+        return self.width >= HEAVY_WIDTH and jellyfin_core.JELLYFIN_STREAM_VIDEO_ENCODER in (None, "software")
 
     @property
     def frame_size(self):
@@ -58,9 +59,9 @@ class Quality:
 
 
 PRESETS = {
-    "low": Quality("low", 854, 480, 1_500_000),
-    "medium": Quality("medium", 1280, 720, 4_000_000),
-    "high": Quality("high", 1920, 1080, 8_000_000),
+    "low": Quality("low", 854, 480, 6_000_000, 1_500_000),
+    "medium": Quality("medium", 1280, 720, 15_000_000, 5_000_000),
+    "high": Quality("high", 1920, 1080, 30_000_000, 12_000_000),
 }
 
 HEAVY_WARNING = "1080p costs the bot's host about twice the CPU of 720p - see the README's Stream quality section."

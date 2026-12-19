@@ -167,7 +167,7 @@ posted publicly instead, so an error is never lost.
   The track picked carries to the next episode by language. Hearing a dub in the preferred language drops captions the bot turned on by itself, and the original brings them back.
   `Original language` in the dock means the first track in the file that is not commentary, since Jellyfin does not say which language a title was made in.
 - `!quality [low|medium|high]` - alone, reports the current quality.
-  With a preset (480p at 1.5 Mbps, 720p at 4 Mbps, 1080p at 8 Mbps) it
+  With a preset (480p at 1.5 Mbps, 720p at 5 Mbps, 1080p at 12 Mbps) it
   restarts the transcode and republishes the share at that size from the
   current position. A stream starts at whatever the `JELLYFIN_STREAM_*`
   settings below say, reported as `default`. `high` warns about the
@@ -423,6 +423,28 @@ Percentages are of one core.
   A 1.85:1 film is 1920x1040 out of Jellyfin, so it is only letterboxed by a few rows less.
 - Jellyfin itself already transcodes on the GPU (`h264_nvenc` from a CUDA decode), so its share is a short burst while it runs ahead of playback, not a steady cost.
 - Publishing through NVENC instead (`video_codec=H264`, encoder backend NVENC, the GPU passed into the container) measured 15% in the bot process at 1080p, idle or loaded, but needs a compose change and every client to decode H.264.
+
+## 1080p picture quality, measured (2026-12-19)
+
+Twelve seconds of an uncompressed 1080p25 camera clip (`pedestrian_area`) went through Jellyfin's own encode (`h264_nvenc -preset p1`), this bot's publish and a local LiveKit server, and what a second participant received was scored against the original with VMAF.
+100 is identical, and a difference of a few points is about where people start to see one.
+It ran on an RTX 5080, so an older card will land a little lower.
+
+| Path | Mean | Worst 5% of frames | Bot CPU (one core) |
+| --- | --- | --- | --- |
+| Jellyfin alone at 8 Mbps | 99.1 | 97.3 | - |
+| Jellyfin alone at 12 Mbps | 99.7 | 98.5 | - |
+| Jellyfin alone at 20 Mbps | 99.9 | 99.4 | - |
+| Old `high`: 8 Mbps in, VP8 8 Mbps out, 1920x1072 | 96.4 | 94.5 | 85% |
+| NVENC, 8 Mbps in, 12 Mbps out | 98.4 | 96.4 | 26% |
+| NVENC, 30 Mbps in, 8 Mbps out | 98.7 | 96.4 | 28% |
+| NVENC, 30 Mbps in, 12 Mbps out (new `high`) | 99.4 | 97.5 | 24% |
+| NVENC, 30 Mbps in, 16 Mbps out | 99.6 | 98.0 | 25% |
+
+- The picture is encoded twice, so whatever the first encode throws away is gone. Asking Jellyfin for 30 Mbps costs only traffic between it and the bot.
+- 12 Mbps is sent once per viewer by the LiveKit host, so five viewers need about 60 Mbps of upload.
+- Without a working GPU the same settings fall back to software H.264 (OpenH264), which dropped a fifth of the frames and scored 89.6. Check the encoder after any change to the container, and go back to VP8 on a host with no GPU.
+- To run it this way: `JELLYFIN_STREAM_VIDEO_CODEC=h264`, `JELLYFIN_STREAM_VIDEO_ENCODER=nvenc`, and the GPU in the container (see the settings table). To start at 1080p: `JELLYFIN_STREAM_WIDTH=1920`, `JELLYFIN_STREAM_HEIGHT=1080`, `JELLYFIN_STREAM_MAX_BITRATE=30000000`, `JELLYFIN_STREAM_WEBRTC_MAX_BITRATE=12000000`.
 
 ## What this deliberately does not do
 
