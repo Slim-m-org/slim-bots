@@ -11,6 +11,7 @@ os.environ.setdefault("JELLYFIN_API_KEY", "fake-key")
 import bot as jellyfin
 import picker
 import playback_progress
+import pipeline
 import stream_session
 import session_registry
 import watch_cog
@@ -387,7 +388,7 @@ def test_parse_hms_rejects_garbage():
 
 
 def test_frame_byte_size_is_the_i420_layout():
-    assert stream_session.frame_byte_size(1280, 720) == 1280 * 720 * 3 // 2
+    assert pipeline.frame_byte_size(1280, 720) == 1280 * 720 * 3 // 2
 
 
 def test_build_stream_url_carries_seek_and_subtitle_params():

@@ -9,7 +9,9 @@ import jellyfin_core
 import playback_progress
 import quality
 import session_registry
+import pipeline
 import stream_session
+import track_switch
 from slimbots.testing import FakeVoiceSession, run_module_tests
 from slimbots.voice import VoiceError
 from test_bot import jellyfin, movie_for_watch, setup_with_voice, asynced
@@ -60,6 +62,18 @@ class FakeJellyfin:
         return asyncio.ensure_future(asyncio.sleep(0))
 
 
+class FrameProcess(FakeProcess):
+    """An ffmpeg whose frames come when the test says so: `show` hands over one."""
+
+    def __init__(self, frame_bytes):
+        super().__init__()
+        self.stdout = asyncio.StreamReader(limit=frame_bytes * 4)
+        self.frame_bytes = frame_bytes
+
+    def show(self):
+        self.stdout.feed_data(b"\0" * self.frame_bytes)
+
+
 async def _idle(self, _fifo_path):
     await asyncio.Event().wait()
 
@@ -69,14 +83,14 @@ class Rig:
         setup_with_voice()
         self.jf = FakeJellyfin()
         self.originals = (
-            stream_session.ffmpeg_binary, stream_session.asyncio.create_subprocess_exec,
+            pipeline.ffmpeg_binary, pipeline.asyncio.create_subprocess_exec,
             stream_session.WatchSession._pump_video, stream_session.WatchSession._pump_audio,
             playback_progress.report_position, playback_progress.resolve_user_id, jellyfin_core.next_episode,
-            stream_session.transcode_feed.start,
+            pipeline.transcode_feed.start,
         )
-        stream_session.transcode_feed.start = self.jf.start_feed
-        stream_session.ffmpeg_binary = lambda: "ffmpeg"
-        stream_session.asyncio.create_subprocess_exec = self.jf.create_subprocess_exec
+        pipeline.transcode_feed.start = self.jf.start_feed
+        pipeline.ffmpeg_binary = lambda: "ffmpeg"
+        pipeline.asyncio.create_subprocess_exec = self.jf.create_subprocess_exec
         stream_session.WatchSession._pump_video = _idle
         stream_session.WatchSession._pump_audio = _idle
         playback_progress.report_position = asynced(lambda *a, **k: None)
@@ -93,10 +107,10 @@ class Rig:
         return [self.jf.served_start_seconds(url) for url in self.jf.launches]
 
     def close(self):
-        (stream_session.ffmpeg_binary, stream_session.asyncio.create_subprocess_exec,
+        (pipeline.ffmpeg_binary, pipeline.asyncio.create_subprocess_exec,
          stream_session.WatchSession._pump_video, stream_session.WatchSession._pump_audio,
          playback_progress.report_position, playback_progress.resolve_user_id, jellyfin_core.next_episode,
-         stream_session.transcode_feed.start) = self.originals
+         pipeline.transcode_feed.start) = self.originals
         session_registry.clear()
 
     async def start(self, at=0.0):
@@ -272,6 +286,123 @@ def test_a_burst_of_skips_makes_one_seek_to_the_final_target(rig):
     rig.run(scenario())
     assert round(rig.session.position_seconds) == 180
     assert len(rig.jf.launches) == 2, f"six presses cost {len(rig.jf.launches) - 1} restarts"
+
+
+@with_rig
+def test_ten_presses_spread_over_two_seconds_are_still_one_seek(rig):
+    async def scenario():
+        await rig.start()
+        presses = []
+        for _ in range(10):
+            presses.append(asyncio.ensure_future(rig.press("fwd")))
+            await asyncio.sleep(0.2)
+        await asyncio.gather(*presses)
+    rig.run(scenario())
+    assert round(rig.session.position_seconds) in (300, 302), "the film plays on until the seek"
+    assert len(rig.jf.launches) == 2, f"ten presses cost {len(rig.jf.launches) - 1} restarts"
+
+
+@with_rig
+def test_every_replaced_transcode_is_ended_at_jellyfin(rig):
+    ended = []
+
+    async def stop_encoding(play_session_id):
+        ended.append(play_session_id)
+
+    async def scenario():
+        saved, pipeline.transcode_feed.stop_encoding = pipeline.transcode_feed.stop_encoding, stop_encoding
+        try:
+            await rig.start()
+            await rig.press("fwd")
+            await rig.press("fwd")
+            await asyncio.sleep(0)
+        finally:
+            pipeline.transcode_feed.stop_encoding = saved
+    rig.run(scenario())
+    started = [dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query)) for url in rig.jf.launches]
+    assert ended == [q["PlaySessionId"] for q in started[:-1]], "only the one playing may go on"
+    assert {q["DeviceId"] for q in started} == {jellyfin_core.STREAM_DEVICE_ID}
+
+
+def track_rig():
+    """A party that is showing a picture, over ffmpegs whose frames the test hands out."""
+    rig = Rig()
+    rig.session.item["MediaStreams"] = [
+        {"Type": "Audio", "Index": 1, "Language": "eng"}, {"Type": "Subtitle", "Index": 3, "Language": "eng", "DisplayTitle": "English"},
+    ]
+    width, height = rig.session.quality.frame_size
+    frame_bytes = pipeline.frame_byte_size(width, height)
+
+    async def create(*_args, **_kwargs):
+        process = FrameProcess(frame_bytes)
+        rig.jf.processes.append(process)
+        return process
+
+    pipeline.asyncio.create_subprocess_exec = create
+    return rig
+
+
+async def captions_on(rig, at=900.0):
+    await rig.start(at)
+    rig.session._frames_seen = True
+    await rig.press("subs")
+    await asyncio.sleep(0.05)
+
+
+def test_the_picture_plays_on_while_captions_load_and_changes_over_when_they_are_ready():
+    rig = track_rig()
+
+    async def scenario():
+        await captions_on(rig)
+        old, new = rig.jf.processes
+        assert old.returncode is None and rig.session._pipeline.process is old, "the old picture stopped before the new one had a frame"
+        assert rig.session.tracks_shown == (None, None)
+        new.show()
+        await asyncio.sleep(1.0)
+        assert rig.session._pipeline.process is old, "changed over before the room got to where the new stream starts"
+        await asyncio.sleep(track_switch.LEAD_SECONDS)
+        assert rig.session._pipeline.process is new and old.returncode == -9
+        assert rig.session.tracks_shown == (None, 3)
+        assert rig.session._pipeline.first_frame is not None, "the frame that proved it works must still be shown"
+    try:
+        rig.run(scenario())
+    finally:
+        rig.close()
+    assert [int(s) for s in rig.served()] == [900, 902]
+
+
+def test_captions_that_took_too_long_to_load_start_again_where_the_room_now_is():
+    rig = track_rig()
+
+    async def scenario():
+        await captions_on(rig)
+        rig.session._seek_base += 60
+        rig.jf.processes[1].show()
+        await asyncio.sleep(0.1)
+        rig.jf.processes[2].show()
+        await asyncio.sleep(track_switch.LEAD_SECONDS + 0.2)
+        assert rig.session._pipeline.process is rig.jf.processes[2] and rig.jf.processes[1].returncode == -9
+    try:
+        rig.run(scenario())
+    finally:
+        rig.close()
+    assert [int(s) for s in rig.served()] == [900, 902, 962]
+
+
+def test_a_seek_while_captions_load_wins_and_leaves_one_stream():
+    rig = track_rig()
+
+    async def scenario():
+        await captions_on(rig)
+        await rig.session.seek(30.0)
+        await asyncio.sleep(0.1)
+        assert [p.returncode for p in rig.jf.processes] == [-9, -9, None]
+        assert rig.session._pipeline.process is rig.jf.processes[2]
+    try:
+        rig.run(scenario())
+    finally:
+        rig.close()
+    assert "SubtitleStreamIndex=3" in rig.jf.launches[-1]
 
 
 @with_rig

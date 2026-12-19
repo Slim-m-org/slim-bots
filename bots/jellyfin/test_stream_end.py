@@ -12,13 +12,14 @@ import jellyfin_core
 import playback_progress
 import quality
 import session_registry
+import pipeline
 import stream_session
 from pump_rig import PacedVoiceSession
 from slimbots.testing import run_module_tests
 from test_bot import jellyfin, movie_for_watch, setup_with_voice, asynced
 
 WIDTH = HEIGHT = 16
-FRAME_BYTES = stream_session.frame_byte_size(WIDTH, HEIGHT)
+FRAME_BYTES = pipeline.frame_byte_size(WIDTH, HEIGHT)
 FRAMES = 5
 
 STAND_IN = """#!/bin/sh
@@ -57,9 +58,9 @@ class Rig:
             handle.write(STAND_IN)
         os.chmod(script, os.stat(script).st_mode | stat.S_IXUSR)
         os.environ.update(STAND_IN_MODE=mode, FRAME_BYTES=str(FRAME_BYTES), FRAMES=str(FRAMES))
-        self.saved = (stream_session.ffmpeg_binary, playback_progress.report_position, playback_progress.resolve_user_id, jellyfin_core.next_episode)
-        self.saved_feed, stream_session.transcode_feed.start = stream_session.transcode_feed.start, closed_feed
-        stream_session.ffmpeg_binary = lambda: script
+        self.saved = (pipeline.ffmpeg_binary, playback_progress.report_position, playback_progress.resolve_user_id, jellyfin_core.next_episode)
+        self.saved_feed, pipeline.transcode_feed.start = pipeline.transcode_feed.start, closed_feed
+        pipeline.ffmpeg_binary = lambda: script
         playback_progress.report_position = asynced(lambda item_id, seconds, *, finished=False, user_id=None: self.reports.append((round(seconds, 1), finished)))
         playback_progress.resolve_user_id = asynced(lambda: "u1")
         jellyfin_core.next_episode = asynced(lambda *a, **k: None)
@@ -69,8 +70,8 @@ class Rig:
         session_registry.add(self.session)
 
     def close(self):
-        stream_session.ffmpeg_binary, playback_progress.report_position, playback_progress.resolve_user_id, jellyfin_core.next_episode = self.saved
-        stream_session.transcode_feed.start = self.saved_feed
+        pipeline.ffmpeg_binary, playback_progress.report_position, playback_progress.resolve_user_id, jellyfin_core.next_episode = self.saved
+        pipeline.transcode_feed.start = self.saved_feed
         session_registry.clear()
 
     async def play_until_finished(self, timeout=5.0):
@@ -251,12 +252,12 @@ def test_a_title_with_no_audio_stream_keeps_playing_its_video():
 
 
 def test_one_ffmpeg_reads_the_transcode_for_both_tracks():
-    saved, stream_session.ffmpeg_binary = stream_session.ffmpeg_binary, lambda: "ffmpeg"
+    saved, pipeline.ffmpeg_binary = pipeline.ffmpeg_binary, lambda: "ffmpeg"
     try:
-        args = stream_session.build_args(width=16, height=16, fps=30, audio_fd=7)
-        video_only = stream_session.build_args(width=16, height=16, fps=30)
+        args = pipeline.build_args(width=16, height=16, fps=30, audio_fd=7)
+        video_only = pipeline.build_args(width=16, height=16, fps=30)
     finally:
-        stream_session.ffmpeg_binary = saved
+        pipeline.ffmpeg_binary = saved
     assert args.count("-i") == 1 and args[args.index("-i") + 1] == "pipe:0", "the transcode comes in on stdin, not by address"
     assert args[-1] == "pipe:7" and "pipe:1" in args
     assert "pipe:7" not in video_only
@@ -269,7 +270,7 @@ def test_a_seek_and_a_stop_reap_an_ffmpeg_that_still_has_output_queued():
         await rig.session._publish()
         await rig.session._start_pipeline(0.0)
         await asyncio.sleep(0.5)
-        old = (rig.session._video_process,)
+        old = (rig.session._pipeline.process,)
         await asyncio.wait_for(rig.session.seek(60.0), timeout=5)
         await asyncio.sleep(0.5)
         await asyncio.wait_for(rig.session.stop(), timeout=5)

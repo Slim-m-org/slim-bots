@@ -279,5 +279,12 @@ def test_typed_audio_on_a_title_with_one_track_says_so():
     session_registry.clear()
 
 
+def test_a_burned_in_track_keeps_the_films_own_timestamps():
+    """Jellyfin 12 otherwise stamps the picture a whole seek later than the sound, and one frame is shown for all of it."""
+    plain = jellyfin_core.build_stream_url("m1", start_seconds=2504.5)
+    captioned = jellyfin_core.build_stream_url("m1", start_seconds=2504.5, subtitle_stream_index=2)
+    assert "CopyTimestamps" not in plain and "CopyTimestamps=true" in captioned
+
+
 if __name__ == "__main__":
     run_module_tests(globals())

@@ -46,6 +46,8 @@ STREAM_AUDIO_BITRATE = 256_000
 
 # An httpx transport, for tests to answer in place of the network.
 TRANSPORT = None
+# Names this bot's transcodes to Jellyfin, which ends one early only when told both its device and its play session.
+STREAM_DEVICE_ID = "slim-bots-jellyfin"
 # Populated once by configure(); a bot script calls it right after building Bot().
 JELLYFIN_URL = ""
 JELLYFIN_API_KEY = ""
@@ -572,10 +574,13 @@ def build_stream_url(
     }
     if play_session_id is not None:
         params["PlaySessionId"] = play_session_id
+        params["DeviceId"] = STREAM_DEVICE_ID
     if audio_stream_index is not None:
         params["AudioStreamIndex"] = audio_stream_index
     if subtitle_stream_index is not None:
         params["SubtitleStreamIndex"] = subtitle_stream_index
         params["SubtitleMethod"] = "Encode"
+        # Without this Jellyfin 12 stamps the sound from zero and the picture from the seek, 41 minutes apart on a 41 minute seek.
+        params["CopyTimestamps"] = "true"
     query = urllib.parse.urlencode(params)
     return f"{JELLYFIN_URL}/Videos/{item_id}/stream?{query}"

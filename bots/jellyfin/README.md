@@ -132,14 +132,18 @@ posted publicly instead, so an error is never lost.
   "finished - next up: ..." with only Next episode and Stop enabled; it leaves after
   `JELLYFIN_NEXT_WAIT_SECONDS` if nobody presses. A movie or a finale ends the party as before.
 - `!pause` / `!resume` - stops or resumes reading the decoded stream;
-  ffmpeg blocks on its own full pipe buffer while paused, so it costs no
+  ffmpeg blocks on its own full pipe buffer while paused, so it costs almost no
   CPU and resumes exactly where it left off.
 - A title ends only when the video `ffmpeg` exits cleanly within a few seconds of its runtime.
   Any other end of the stream (Jellyfin refusing it, a cut connection, a crash) stops the party with "the stream dropped",
   reports the position it reached, and leaves the title unwatched; `!watch` resumes it.
   A transcode that dies before its first frame is launched again from the same position up to twice first, since Jellyfin refusing one is what a burst of seeks does.
   A title with no audio stream keeps playing its video in silence.
-- Skips: Back and Forward presses within 0.4 seconds of each other fold into one seek to where they add up, so a burst costs one transcode instead of one per press.
+- Skips: Back and Forward presses fold into one seek to where they add up, which goes out once none has come for 0.4 seconds, so a burst costs one transcode instead of one per press.
+- A replaced transcode is ended at Jellyfin at once (`DELETE /Videos/ActiveEncodings`, which needs the device and play session the stream was asked for with).
+  Left alone, Jellyfin keeps encoding for another 10 seconds after the last read, so ten seeks had up to ten 4K transcodes sharing one GPU and each new one started slower.
+- The transcode is read up to 48 MB ahead (`transcode_feed.ReadAhead`, about 12 seconds at 30 Mbps), so a hiccup is not seen and a pause loads ahead.
+- While paused the picture is sent again twice a second, so someone who joins then sees it, and a seek made while paused shows the new place.
 - `!seek <h:mm:ss>` - restarts the transcode at a new position (`mm:ss`
   and a bare second count also work).
 - `!np` - an embed with title, position, duration, and subtitle state.
@@ -159,6 +163,10 @@ posted publicly instead, so an error is never lost.
   and a title whose audio is in another language than `JELLYFIN_SUBTITLE_LANGUAGE` starts with that language's dialogue track burned in until someone turns it off.
   A title whose only track in the language is signs or forced stays without captions rather than showing a track that is not the dialogue.
 - `!audio [language|next]` - alone, lists the audio tracks and which one plays; with a language or `next` it restarts the transcode on that track (`AudioStreamIndex`).
+- Changing captions or audio does not stop the picture (`track_switch.py`): the new transcode starts 2.5 seconds ahead while the old one plays on, and takes over when the room gets there.
+  The first use of a caption track can take minutes on a large file while Jellyfin reads it out, and the old picture plays through that too.
+- A stream with burned-in subtitles is asked for with `CopyTimestamps=true`.
+  Without it Jellyfin 12 stamps the sound from zero and the picture from the seek position for a text track, so captions turned on 41 minutes in froze the picture on one frame.
 - When Jellyfin refuses to start a stream with a subtitle track, the title goes on without subtitles and the bot says so in the channel.
   One known cause: a file mixing text and picture (PGS) subtitles, in a library whose "Allow embedded subtitles" is not "Allow all".
   Jellyfin 12.4 then skips the hidden tracks when it counts, tries to save a picture track as text, and no subtitle in that file works.
@@ -192,7 +200,7 @@ The feed does not follow redirects, stops reading from Jellyfin while the party 
 hash-locked CI requirements, since the suite only spawns a real one when it finds it on `PATH` - and decodes the stream into
 raw I420 frames letterboxed to `JELLYFIN_STREAM_WIDTH`x`JELLYFIN_STREAM_HEIGHT`
 and PCM audio (one ffmpeg, video on stdout and audio on a second pipe), published through `bot.voice`'s `SOURCE_SCREENSHARE`/
-`SOURCE_SCREENSHARE_AUDIO` tracks - see `stream_session.py`.
+`SOURCE_SCREENSHARE_AUDIO` tracks - see `stream_session.py` for the party and `pipeline.py` for one running transcode.
 Picture and sound start together: each pump holds its first chunk until
 the other has one (`pump_sync.StartLine`), since Jellyfin takes a second
 or more to start a transcode and a picture paced from launch raced

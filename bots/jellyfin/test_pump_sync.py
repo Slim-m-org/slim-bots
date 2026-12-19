@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pump_sync
 import quality
+import pipeline
 import stream_session
 from pump_rig import PacedVoiceSession, VirtualTimeLoop
 from slimbots import media
@@ -17,7 +18,7 @@ FPS = 30
 INTERVAL = 1 / FPS
 CHUNK_SECONDS = media.PCM_CHUNK_MS / 1000
 WIDTH = HEIGHT = 16
-FRAME_BYTES = stream_session.frame_byte_size(WIDTH, HEIGHT)
+FRAME_BYTES = pipeline.frame_byte_size(WIDTH, HEIGHT)
 ONE_FRAME = INTERVAL + 0.002
 CATCH_UP_FRAMES = round(stream_session.AUDIO_QUEUE_MS / 1000 * FPS) + 2
 LEAD = 0.3
@@ -68,7 +69,10 @@ class Playback:
         self.start = rig.start
         self.position = rig.position
         self.heard_at_end = rig.session._audio_source.heard_at(rig.end)
-        self.frames = [(when - rig.start, number) for when, number in rig.session._video_source.sent]
+        sent = [(when - rig.start, number) for when, number in rig.session._video_source.sent]
+        # A pause sends the picture it stopped on again and again; only the first showing is the film moving.
+        self.frames = [shown for at, shown in enumerate(sent) if at == 0 or shown[1] != sent[at - 1][1]]
+        self.stills = [shown for at, shown in enumerate(sent) if at and shown[1] == sent[at - 1][1]]
         self.sound = rig.session._audio_source
 
     def offsets(self, after=0.0):
@@ -112,7 +116,8 @@ class Rig:
 
     async def _launch(self, _start_seconds):
         self.video_pipe, self.sound_pipe = asyncio.StreamReader(), asyncio.StreamReader()
-        return SimpleNamespace(stdout=self.video_pipe), SimpleNamespace(stdout=self.sound_pipe) if self.has_sound else None, None
+        sound = SimpleNamespace(stdout=self.sound_pipe) if self.has_sound else None
+        return pipeline.Pipeline(SimpleNamespace(stdout=self.video_pipe), sound, None, "play", FRAME_BYTES)
 
     def play(self, seconds, *, video, sound=None, pauses=(), sound_ends=None, sound_after_frames=None):
         """Plays `seconds` of the title with ffmpeg producing frames and sound chunks at the `video` and `sound` times (seconds after the start);
@@ -194,6 +199,16 @@ def test_pause_and_resume_leave_picture_and_sound_together():
     assert playback.worst_offset() <= AUDIO_QUEUE_SECONDS + ONE_FRAME
     assert playback.most_at_once() <= CATCH_UP_FRAMES
     assert playback.sent_between(3.2, 5.07) == [], "the picture moved while paused"
+    assert 3 <= len([when for when, _ in playback.stills if 3.05 <= when < 5.07]) <= 6, "whoever joins during a pause needs a picture"
+
+
+def test_a_seek_made_while_paused_shows_the_new_place_and_plays_on_from_it():
+    rig = Rig()
+    rig.session.paused = True
+    playback = rig.play(6, video=schedule(6, INTERVAL), sound=schedule(6, CHUNK_SECONDS), pauses=[(0.0, 3.0)])
+    when, number = playback.frames[0]
+    assert number == 0 and when < 0.5, f"the new place was first shown {when:.1f} s after the seek"
+    assert playback.worst_offset(3.5) <= ONE_FRAME
 
 
 def test_pauses_at_different_moments_each_leave_picture_and_sound_together():
