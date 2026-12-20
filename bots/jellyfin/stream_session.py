@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import sys
 import time
@@ -33,6 +34,7 @@ SEEK_END_SLACK_SECONDS = 1.0  # a target this close to the end would start a tra
 START_RETRIES = 2  # fresh launches of a transcode that never produced a frame, before the stream counts as dropped
 END_TOLERANCE_SECONDS = 15  # how far short of the runtime a clean ffmpeg exit may land and still count as the title ending
 EXIT_WAIT_SECONDS = 5
+PAUSED_START_HOLD_CHUNKS = 150  # sound read ahead and kept for a seek made while paused: ffmpeg shows no first picture while its sound pipe stays full
 STILL_SECONDS = 0.5  # how often a paused picture is sent again, so whoever joins during the pause sees it and the encoder stays awake
 
 
@@ -249,20 +251,24 @@ class WatchSession:
         rtc = self.voice_session.rtc
         clock, start_line = self._media_clock, self._start_line
         started = False
+        held = collections.deque()
         if pipe is None:
             start_line.audio_gone()
             clock.sound_ended()
             return
         while True:
-            if self.paused:
+            if self.paused and (started or len(held) >= PAUSED_START_HOLD_CHUNKS):
                 await asyncio.sleep(0.1)
                 continue
             try:
-                chunk = await pipe.stdout.readexactly(chunk_bytes)
+                chunk = held.popleft() if held and not self.paused else await pipe.stdout.readexactly(chunk_bytes)
             except asyncio.IncompleteReadError:
                 start_line.audio_gone()
                 clock.sound_ended()
                 return
+            if self.paused:
+                held.append(chunk)
+                continue
             if not started:
                 await start_line.audio_ready()
                 started = True

@@ -211,6 +211,42 @@ def test_a_seek_made_while_paused_shows_the_new_place_and_plays_on_from_it():
     assert playback.worst_offset(3.5) <= ONE_FRAME
 
 
+def test_a_seek_made_while_paused_reads_the_sound_ffmpeg_needs_before_its_first_picture():
+    rig = Rig()
+    rig.session.paused = True
+    pipe_room = 65536
+    sound_before_picture = 60
+
+    async def ffmpeg():
+        written = 0
+        while written < sound_before_picture:
+            if len(rig.sound_pipe._buffer) < pipe_room:
+                rig.sound_pipe.feed_data(silence(written))
+                written += 1
+            await asyncio.sleep(0.001)
+        rig.video_pipe.feed_data(numbered_frame(0))
+
+    async def seek_while_paused():
+        await rig.session._publish()
+        await rig.session._start_pipeline(0.0)
+        task = asyncio.create_task(ffmpeg())
+        await asyncio.sleep(3)
+        task.cancel()
+        tasks = (rig.session._video_task, rig.session._audio_task)
+        for each in tasks:
+            each.cancel()
+        await asyncio.gather(task, *tasks, return_exceptions=True)
+        return rig.session._video_source.sent
+
+    saved, stream_session.time = stream_session.time, SimpleNamespace(monotonic=rig.loop.time)
+    try:
+        sent = rig.loop.run_until_complete(seek_while_paused())
+    finally:
+        stream_session.time = saved
+        rig.loop.close()
+    assert sent, "the new place was never shown: ffmpeg was left waiting on its sound pipe"
+
+
 def test_pauses_at_different_moments_each_leave_picture_and_sound_together():
     pauses = [(1.013, 1.4), (2.0, 2.57), (4.021, 5.3), (6.046, 6.12)]
     playback = play_title(10, pauses=pauses, blocks=pauses)
