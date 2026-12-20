@@ -213,6 +213,24 @@ def test_a_refused_write_is_stated_again_at_once_not_a_tick_later():
     scenario(body, stub=stub)
 
 
+def test_a_refused_player_is_not_blamed_on_the_controller():
+    def stub(client):
+        real = client.call
+
+        async def call(method, path, body=None, **kwargs):
+            if method == "PUT" and path.endswith("/watch-session") and "player" in (body or {}):
+                raise ApiError(400, "unknown field `player`")
+            return await real(method, path, body, **kwargs)
+        client.call = call
+
+    async def body(client, session):
+        await settle(TICK * 6)
+        assert session.sync._controller == "u1", "the controller was dropped for a refusal that named the player"
+        assert "player" not in writes(client, "PUT")[-1][2] and writes(client, "PUT")[-1][2]["controller_user_id"] == "u1"
+
+    scenario(body, stub=stub)
+
+
 def test_a_put_refused_before_the_call_heartbeat_lands_is_retried():
     async def body(client, session):
         await settle(TICK * 8)

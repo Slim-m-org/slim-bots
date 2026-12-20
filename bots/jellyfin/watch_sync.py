@@ -122,7 +122,8 @@ class WatchSync:
     def _handle_refusal(self, err, *, seeked_was):
         """404 on a tick means the server let the session lapse, so state it afresh; 400 and 409 will not pass, so stop."""
         channel_id = self.session.voice_channel_id
-        if err.status == 400 and self._controller is not None:
+        names_player = "player" in str(err.reason or err).lower()
+        if err.status == 400 and self._controller is not None and not (names_player and self._offer_player):
             log.warning("the server refused controller_user_id in %s (%s); stating the session without one", channel_id, err.reason)
             self._controller = None
             self._retry(seeked_was)
