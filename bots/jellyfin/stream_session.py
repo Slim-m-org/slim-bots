@@ -29,6 +29,7 @@ from watch_sync import WatchSync
 
 AUDIO_QUEUE_MS = 100  # what still plays after a seek or pause; livekit's 1000 ms default left audio a second off the picture
 SKIP_DEBOUNCE_SECONDS = 0.4  # a seek goes out once no press has come for this long, so a burst is one restart of the transcode
+SEEK_END_SLACK_SECONDS = 1.0  # a target this close to the end would start a transcode too short to produce a frame, so it is the end
 START_RETRIES = 2  # fresh launches of a transcode that never produced a frame, before the stream counts as dropped
 END_TOLERANCE_SECONDS = 15  # how far short of the runtime a clean ffmpeg exit may land and still count as the title ending
 EXIT_WAIT_SECONDS = 5
@@ -390,7 +391,7 @@ class WatchSession:
         """Restarts the transcode at `seconds` clamped into the title; landing on the end finishes it."""
         self._pending_skip_target = None
         seconds = max(0.0, seconds)
-        if self.duration_seconds and seconds >= self.duration_seconds:
+        if self.duration_seconds and seconds >= self.duration_seconds - SEEK_END_SLACK_SECONDS:
             await self._handle_finished()
             return
         self._seeking_to = seconds

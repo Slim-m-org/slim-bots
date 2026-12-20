@@ -3,6 +3,7 @@
 
 import asyncio
 
+import controls
 import test_seek as ts
 import watch_cog
 from slimbots.testing import run_module_tests
@@ -43,6 +44,34 @@ def live_pipeline(rig):
     processes = [p for p in rig.jf.processes if p.returncode is None]
     pumps = [t for t in asyncio.all_tasks() if t.get_name() in ("jellyfin-video-pump", "jellyfin-audio-pump") and not t.done()]
     return len(processes), len(pumps)
+
+
+class Interaction:
+    user_id = "u1"
+    user_display_name = "Nick"
+
+    def __init__(self, session):
+        self.bot = ts.jellyfin.bot
+        self.session = session
+        self.asked_before_ack = None
+        self.acked = False
+
+    async def ack(self):
+        self.asked_before_ack = self.session._pending_skip_target
+        self.acked = True
+
+
+@ts.with_rig
+def test_a_seek_is_asked_for_before_the_ack_can_yield(rig):
+    interaction = Interaction(rig.session)
+
+    async def scenario():
+        await rig.start()
+        ts.jellyfin.bot.voice.find_member = lambda _user_id: asyncio.sleep(0, rig.session.voice_channel_id)
+        await controls.run_control(interaction, rig.session, "seek:600000")
+    rig.run(scenario())
+    assert interaction.acked
+    assert interaction.asked_before_ack == 600.0
 
 
 def race_a_press_against(typed_command):

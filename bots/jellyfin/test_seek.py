@@ -232,6 +232,16 @@ def test_seek_beyond_the_end_stops_cleanly(rig):
 
 
 @with_rig
+def test_a_seek_to_within_a_second_of_the_end_is_the_end(rig):
+    async def scenario():
+        await rig.start(100.0)
+        await rig.session.seek(7199.5)
+    rig.run(scenario())
+    assert rig.session.finished and rig.session.ended_naturally
+    assert len(rig.jf.launches) == 1
+
+
+@with_rig
 def test_a_failed_seek_keeps_the_old_stream_playing(rig):
     async def scenario():
         await rig.start(100.0)

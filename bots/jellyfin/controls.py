@@ -123,11 +123,14 @@ async def run_control(interaction, session, action):
     if problem:
         await _refuse(interaction, problem)
         return
-    await interaction.ack()
-    if action in SKIP_STEPS:
-        session.request_skip(SKIP_STEPS[action])
-    elif action.startswith("seek:"):
-        session.request_seek(int(action[5:]) / 1000)
+    try:
+        # Targets are absolute, so they are asked for in press order, before the ack can yield.
+        if action in SKIP_STEPS:
+            session.request_skip(SKIP_STEPS[action])
+        elif action.startswith("seek:"):
+            session.request_seek(int(action[5:]) / 1000)
+    finally:
+        await interaction.ack()
     async with session.control_lock:
         if session.finished:
             return
