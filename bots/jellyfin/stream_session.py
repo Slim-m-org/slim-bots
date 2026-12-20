@@ -261,7 +261,14 @@ class WatchSession:
                 await asyncio.sleep(0.1)
                 continue
             try:
-                chunk = held.popleft() if held and not self.paused else await pipe.stdout.readexactly(chunk_bytes)
+                if held and not self.paused:
+                    chunk = held.popleft()
+                elif self.paused:
+                    chunk = await asyncio.wait_for(pipe.stdout.readexactly(chunk_bytes), timeout=0.1)
+                else:
+                    chunk = await pipe.stdout.readexactly(chunk_bytes)
+            except asyncio.TimeoutError:
+                continue
             except asyncio.IncompleteReadError:
                 start_line.audio_gone()
                 clock.sound_ended()

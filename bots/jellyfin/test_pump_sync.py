@@ -231,20 +231,25 @@ def test_a_seek_made_while_paused_reads_the_sound_ffmpeg_needs_before_its_first_
         await rig.session._start_pipeline(0.0)
         task = asyncio.create_task(ffmpeg())
         await asyncio.sleep(3)
+        resumed_at = rig.loop.time()
+        rig.session.resume()
+        await asyncio.sleep(1)
         task.cancel()
         tasks = (rig.session._video_task, rig.session._audio_task)
         for each in tasks:
             each.cancel()
         await asyncio.gather(task, *tasks, return_exceptions=True)
-        return rig.session._video_source.sent
+        sound = rig.session._audio_source._played
+        return rig.session._video_source.sent, resumed_at, sound
 
     saved, stream_session.time = stream_session.time, SimpleNamespace(monotonic=rig.loop.time)
     try:
-        sent = rig.loop.run_until_complete(seek_while_paused())
+        sent, resumed_at, sound = rig.loop.run_until_complete(seek_while_paused())
     finally:
         stream_session.time = saved
         rig.loop.close()
     assert sent, "the new place was never shown: ffmpeg was left waiting on its sound pipe"
+    assert sound and sound[0][0] - resumed_at < 0.7, "the sound did not start with the picture on resume"
 
 
 def test_pauses_at_different_moments_each_leave_picture_and_sound_together():
