@@ -191,6 +191,28 @@ def test_a_conflict_stops_syncing_but_not_the_party():
     assert ("DELETE", "/") not in kinds(client)
 
 
+def test_a_refused_write_is_stated_again_at_once_not_a_tick_later():
+    times = []
+
+    def stub(client):
+        real = client.call
+
+        async def call(method, path, body=None, **kwargs):
+            if method == "PUT" and path.endswith("/watch-session"):
+                times.append((asyncio.get_running_loop().time(), "player" in (body or {})))
+                if "player" in (body or {}):
+                    raise ApiError(400, "unknown field `player`")
+            return await real(method, path, body, **kwargs)
+        client.call = call
+
+    async def body(client, session):
+        await settle(TICK * 6)
+        first, accepted = times[0][0], next(when for when, with_player in times if not with_player)
+        assert accepted - first < TICK, f"the session was stated without the player {accepted - first:.2f} s after the first try"
+
+    scenario(body, stub=stub)
+
+
 def test_a_put_refused_before_the_call_heartbeat_lands_is_retried():
     async def body(client, session):
         await settle(TICK * 8)

@@ -140,4 +140,5 @@ class WatchSync:
 
     def _retry(self, seeked_was):
         self._dirty = True
+        self._wake.set()
         self._seeked = self._seeked or seeked_was
