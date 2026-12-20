@@ -401,12 +401,9 @@ e2e stack above with a bandwidth or quality probe attached.
   extra there; raising the resolution risked exactly the kind of
   stutter this change is trying to avoid, on hardware nobody re-profiled
   for this PR.
-- `degradation_preference` is set explicitly to `MAINTAIN_RESOLUTION`,
-  matching what the protobuf field's own comment says is already the
-  unset default, and what `is_screencast=True` already biases the
-  encoder toward. A movie is mostly static shots and dialogue - losing
-  a few frames under congestion reads far better than the whole frame
-  going blurry or blocky.
+- `degradation_preference` is `MAINTAIN_FRAMERATE_AND_RESOLUTION`, which turns off WebRTC's CPU-overuse adaptation of the frame rate and size.
+  It used to be `MAINTAIN_RESOLUTION`, and that limited the rate to what the encoder had measured coming in. During a pause that is the 2 Hz still, so after a pause of a minute or more on a busy machine the picture came back at about 2 fps and recovered slowly (2 of 4 runs at 2 fps with 70 s pauses and five busy loops beside the bot, against none of 4 with this setting).
+  Short of bandwidth, the encoder can still drop frames to hold its bitrate; it no longer also lowers the rate because the CPU looks busy.
 - Simulcast is off as of the slimbots release that added `publish_screen_share(simulcast=)`.
   Before it, this section said simulcast "stays off", but nothing set it, and livekit's default is on: every `!watch` published two VP8 layers.
   The second layer of a screen share is encoded at about 3 fps (960x540 under a 1080p share, 640x360 under 720p), and a client with adaptive stream is sent the smallest layer that covers its tile.
