@@ -14,6 +14,7 @@ REQUIRED_FILES = ("test_bot.py", "README.md", "requirements.txt")
 
 # Feature pattern in bot source -> first slim-m release that provides it (see slimbots/CHANGELOG.md).
 FEATURES: tuple[tuple[str, str, tuple[int, ...]], ...] = (
+    (r"(?s)\bset_watch_session\(.{0,400}?\bplayer\s*=|\.seek_control\b", "set_watch_session player and bot.seek_control", (0, 28, 0)),
     (r"\.has_canvas\b|\.hosts_call\b|\.is_thread\b|\b(?:canvas|voice)_enabled\b", "Channel.has_canvas, hosts_call and the canvas and call flags", (0, 27, 0)),
     (r"\brepost_of_author_id\b", "send(repost_of_author_id=...)", (0, 26, 0)),
     (r"\.author_can\(|\.author_permissions\(|\.permissions_in\(|\bspeak_refusal\b|\.channel_permissions\(", "ctx.author_can, space.permissions_in and speak_refusal", (0, 25, 0)),
