@@ -79,5 +79,15 @@ def find_preset(name):
     return PRESETS.get((name or "").strip().lower())
 
 
+def preset_name(current):
+    """Which preset a quality is, by size, so the operator's own default still reads as one."""
+    return next((p.name for p in PRESETS.values() if (p.width, p.height) == (current.width, current.height)), None)
+
+
+def options():
+    """One choice per preset, labelled the way the panel's quality row reads."""
+    return [(name, f"{name.capitalize()} {preset.height}p") for name, preset in PRESETS.items()]
+
+
 def preset_names():
     return ", ".join(f"`{name}`" for name in PRESETS)

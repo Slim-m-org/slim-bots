@@ -133,7 +133,7 @@ class VoiceSession:
         video_codec: str | None = None, video_encoder: str | None = None,
     ) -> tuple[Any, Any]:
         """Publishes a video+audio pair tagged SCREEN_SHARE/SCREEN_SHARE_AUDIO - what a person's own share also uses.
-        A `None` ceiling, queue, codec or encoder keeps the library default; resolution beats framerate; simulcast is off - see docs/framework.md."""
+        A `None` ceiling, queue, codec or encoder keeps the library default; no CPU-driven frame-rate or resolution adaptation; simulcast is off - see docs/framework.md."""
         if not self.can_publish:
             raise VoiceError("this token cannot publish - the bot needs SPEAK in this channel")
         rtc = self.rtc
@@ -157,7 +157,7 @@ class VoiceSession:
             video_track,
             rtc.TrackPublishOptions(
                 source=rtc.TrackSource.SOURCE_SCREENSHARE, video_encoding=video_encoding,
-                degradation_preference=rtc.DegradationPreference.MAINTAIN_RESOLUTION, simulcast=simulcast,
+                degradation_preference=rtc.DegradationPreference.MAINTAIN_FRAMERATE_AND_RESOLUTION, simulcast=simulcast,
                 **codec_options,
             ),
         )

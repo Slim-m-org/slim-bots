@@ -126,7 +126,10 @@ posted publicly instead, so an error is never lost.
   and, for an episode, Next episode. Every button is disabled once the stream ends. Anyone who is in the call can press them;
   someone outside it gets a private "join #call to use these controls" and nothing changes. The text commands still work and
   redraw the panel too. The panel shows the position only while paused (a stopped clock in a message would be wrong within a second); `!np` has the live one.
-- Call dock: while the bot is in the call the dock shows Play or pause, Back 30s, Forward 30s and Stop (`@bot.call_control`, slimbots 0.7.0), a Jump to list (Start, then 10% to 90% of the runtime) a Captions choice (Off, the `JELLYFIN_SUBTITLE_LANGUAGE` language, Audio language, Next track, drawn with a `captions` glyph that needs slim-m and slimbots releases that list it), an Audio choice (Original language, the same language, Next track) and a Quality gear that opens Low 480p / Medium 720p / High 1080p (call control options, which need a slimbots release with `options=` and a slim-m server with migration 0100; an older server shows the gear as a plain button that asks you to pick from the list). They run the same code as the panel's buttons, for the party in the call the member used them in. The Play or pause control is one registration for every call, so it reads Play/Pause while two parties disagree about which it should be.
+- Call dock: while the bot is in the call the dock shows Play or pause, Back 30s, Forward 30s and Stop (`@bot.call_control`, slimbots 0.7.0), a Captions choice (Off, the `JELLYFIN_SUBTITLE_LANGUAGE` language, Audio language, Next track, drawn with a `captions` glyph that needs slim-m and slimbots releases that list it), an Audio choice (Original language, the same language, Next track) and a Quality gear that opens Low 480p / Medium 720p / High 1080p (call control options, which need a slimbots release with `options=` and a slim-m server with migration 0100; an older server shows the gear as a plain button that asks you to pick from the list). They run the same code as the panel's buttons, for the party in the call the member used them in. The Play or pause control is one registration for every call, so it reads Play/Pause while two parties disagree about which it should be.
+- Player: the watch session also carries what this title offers (`player_state.py`), so an app that knows it shows a seek bar and lists the film's own caption and audio tracks with the current one marked, instead of the fixed choices above.
+  A track is named by language, then whatever sets it apart (`English (SDH)`, `Chinese (Simplified)`), and a choice with nothing to choose is left out.
+  The seek bar reaches the bot as the `jf-seek` control with the place in milliseconds. A server that refuses the player gets the session without it.
 - Watch position: while a party runs the bot states it to the server (`PUT /channels/{id}/watch-session`) on start, pause, resume, seek and a new title, and ticks it every 5 seconds, paused or not, so a member who joins mid-film sees where the room is. A seek sets `seeked`, stopping ends the session, and the bot needs `slim-m>=0.9.4` and a server that has the watch-session routes (0.77.0). A conflict (another bot holds the call) is logged and the party carries on unsynced. The panel is unaffected. Call controls reach the bot whatever `SLIMM_CHANNELS` says.
 - When an episode ends and there is a next one, the bot stays in the call and the panel says
   "finished - next up: ..." with only Next episode and Stop enabled; it leaves after
@@ -398,12 +401,9 @@ e2e stack above with a bandwidth or quality probe attached.
   extra there; raising the resolution risked exactly the kind of
   stutter this change is trying to avoid, on hardware nobody re-profiled
   for this PR.
-- `degradation_preference` is set explicitly to `MAINTAIN_RESOLUTION`,
-  matching what the protobuf field's own comment says is already the
-  unset default, and what `is_screencast=True` already biases the
-  encoder toward. A movie is mostly static shots and dialogue - losing
-  a few frames under congestion reads far better than the whole frame
-  going blurry or blocky.
+- `degradation_preference` is `MAINTAIN_FRAMERATE_AND_RESOLUTION`, which turns off WebRTC's CPU-overuse adaptation of the frame rate and size.
+  It used to be `MAINTAIN_RESOLUTION`, and that limited the rate to what the encoder had measured coming in. During a pause that is the 2 Hz still, so after a pause of a minute or more on a busy machine the picture came back at about 2 fps and recovered slowly (2 of 4 runs at 2 fps with 70 s pauses and five busy loops beside the bot, against none of 4 with this setting).
+  Short of bandwidth, the encoder can still drop frames to hold its bitrate; it no longer also lowers the rate because the CPU looks busy.
 - Simulcast is off as of the slimbots release that added `publish_screen_share(simulcast=)`.
   Before it, this section said simulcast "stays off", but nothing set it, and livekit's default is on: every `!watch` published two VP8 layers.
   The second layer of a screen share is encoded at about 3 fps (960x540 under a 1080p share, 640x360 under 720p), and a client with adaptive stream is sent the smallest layer that covers its tile.

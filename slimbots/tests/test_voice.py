@@ -63,6 +63,7 @@ class FakeTrackSource:
 
 class FakeDegradationPreference:
     MAINTAIN_RESOLUTION = "maintain_resolution"
+    MAINTAIN_FRAMERATE_AND_RESOLUTION = "maintain_framerate_and_resolution"
 
 
 def fake_rtc_module(room: FakeRoom) -> SimpleNamespace:
@@ -135,7 +136,7 @@ def test_publish_screen_share_tags_both_tracks_with_the_screen_share_sources(mon
         assert sources == [FakeTrackSource.SOURCE_SCREENSHARE, FakeTrackSource.SOURCE_SCREENSHARE_AUDIO]
         video_options, _audio_options = (options for _track, options in room.local_participant.published)
         assert video_options.video_encoding is None
-        assert video_options.degradation_preference == FakeDegradationPreference.MAINTAIN_RESOLUTION
+        assert video_options.degradation_preference == FakeDegradationPreference.MAINTAIN_FRAMERATE_AND_RESOLUTION
         assert video_options.simulcast is False
         session._heartbeat_task.cancel()
 

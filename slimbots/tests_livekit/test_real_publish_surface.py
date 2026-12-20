@@ -34,7 +34,7 @@ def test_every_attribute_publish_screen_share_reads_exists_on_the_real_module() 
     assert hasattr(rtc.LocalAudioTrack, "create_audio_track")
     assert hasattr(rtc.TrackSource, "SOURCE_SCREENSHARE")
     assert hasattr(rtc.TrackSource, "SOURCE_SCREENSHARE_AUDIO")
-    assert hasattr(rtc.DegradationPreference, "MAINTAIN_RESOLUTION")
+    assert hasattr(rtc.DegradationPreference, "MAINTAIN_FRAMERATE_AND_RESOLUTION")
 
 
 def test_audio_encoding_resolves_to_a_real_class_carrying_the_bitrate() -> None:

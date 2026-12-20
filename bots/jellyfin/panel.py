@@ -34,19 +34,11 @@ def panel_text(session, *, ended_reason=None):
     return " - ".join(p for p in parts if p)
 
 
-def _preset_name(session):
-    current = session.quality
-    for preset in quality.PRESETS.values():
-        if (preset.width, preset.height) == (current.width, current.height):
-            return preset.name
-    return None
-
-
 def panel_rows(session, *, live=True):
     """Every button is disabled once nothing is playing; between episodes only Next episode and Stop work."""
     off = not live
     between = live and session.waiting_next is not None
-    playing = _preset_name(session)
+    playing = quality.preset_name(session.quality)
     quality_row = [
         Button(f"{p.height}p", f"{ID_PREFIX}q:{p.name}", style="primary" if p.name == playing else "secondary",
                disabled=off or between or p.name == playing)

@@ -89,6 +89,7 @@ class UiRoutes:
     def __init__(self) -> None:
         self.menu: dict[str, tuple[UiEntry, UiHandler]] = {}
         self.controls: dict[str, tuple[UiEntry, UiHandler]] = {}
+        self.seeks: dict[str, UiHandler] = {}
 
     def add(self, surface: str, entry: UiEntry, func: UiHandler) -> None:
         table, cap = (self.menu, MAX_MENU_ENTRIES) if surface == "message_menu" else (self.controls, MAX_CALL_CONTROLS)
@@ -102,7 +103,16 @@ class UiRoutes:
             raise ValueError("only a call control offers options")
         table[entry.id] = (entry, func)
 
+    def add_seek(self, entry_id: str, func: UiHandler) -> None:
+        """A seek control is named by a live watch session instead of being registered, so it is never in `body`."""
+        _check_id_and_label(entry_id, "seek")
+        if entry_id in self.seeks or entry_id in self.controls:
+            raise ValueError(f"call control `{entry_id}` is already registered")
+        self.seeks[entry_id] = func
+
     def handler(self, kind: str, entry_id: str) -> UiHandler | None:
+        if kind == "call_control" and entry_id in self.seeks:
+            return self.seeks[entry_id]
         table = self.menu if kind == "message_menu" else self.controls
         found = table.get(entry_id)
         return found[1] if found else None

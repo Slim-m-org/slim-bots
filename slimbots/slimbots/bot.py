@@ -424,6 +424,14 @@ class Bot:
             return func
         return decorator
 
+    def seek_control(self, entry_id: str) -> Callable[[UiHandler], UiHandler]:
+        """`@bot.seek_control("seek")` handles the seek bar of a watch session stated with `player={"seek_control_id": "seek"}`.
+        The place the member picked arrives as `interaction.option_id`, in whole milliseconds. It shows no button."""
+        def decorator(func: UiHandler) -> UiHandler:
+            self._ui.add_seek(entry_id, func)
+            return func
+        return decorator
+
     async def update_call_control(self, entry_id: str, *, icon: str | None = None, label: str | None = None) -> bool:
         """Changes a registered control's icon or label and re-sends the set; a no-op, returning False, when unchanged."""
         if not self._ui.restyle(entry_id, icon=icon, label=label):

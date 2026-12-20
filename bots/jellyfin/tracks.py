@@ -11,6 +11,7 @@ OFF = "off"
 PARTIAL = re.compile(r"\b(forced|signs?|songs?|karaoke|lyrics|commentary)\b")
 HEARING = re.compile(r"\b(sdh|cc|hearing)\b")
 COMMENTARY = re.compile(r"\bcommentary\b")
+NAMED_TRACK = re.compile(r"[sa](\d{1,6})$")  # `s3` or `a1`: the one track the call's player lists under that id
 
 Plan = namedtuple("Plan", "track problem")
 
@@ -21,7 +22,8 @@ def streams(item, kind):
     return sorted(found, key=lambda s: s.get("Index", 0))
 
 
-def _text(stream):
+def text_of(stream):
+    """A stream's own title and Jellyfin's name for it, lowercased for matching words."""
     return f"{stream.get('Title') or ''} {stream.get('DisplayTitle') or ''}".lower()
 
 
@@ -32,11 +34,11 @@ def stream_language(stream):
 
 def is_partial(stream):
     """Forced, signs-and-songs, karaoke or commentary: a track that is not the dialogue."""
-    return bool(stream.get("IsForced")) or bool(PARTIAL.search(_text(stream)))
+    return bool(stream.get("IsForced")) or bool(PARTIAL.search(text_of(stream)))
 
 
 def is_hearing_impaired(stream):
-    return bool(stream.get("IsHearingImpaired")) or bool(HEARING.search(_text(stream)))
+    return bool(stream.get("IsHearingImpaired")) or bool(HEARING.search(text_of(stream)))
 
 
 def label(stream):
@@ -48,7 +50,7 @@ def _subtitle_rank(stream):
 
 
 def _audio_rank(stream):
-    return (bool(COMMENTARY.search(_text(stream))), not stream.get("IsDefault"), stream.get("Index", 0))
+    return (bool(COMMENTARY.search(text_of(stream))), not stream.get("IsDefault"), stream.get("Index", 0))
 
 
 def _best(candidates, rank):
@@ -69,7 +71,7 @@ def _titled(candidates, word, rank):
     if not word:
         return None
     pattern = re.compile(rf"\b{re.escape(word)}\b")
-    return _best([s for s in candidates if pattern.search(_text(s))], rank)
+    return _best([s for s in candidates if pattern.search(text_of(s))], rank)
 
 
 def find_subtitle(item, language):
@@ -107,7 +109,7 @@ def audio_language(item, audio_index):
 def original_audio(item):
     """The first audio track that is not commentary: releases put the original language first."""
     audios = streams(item, "Audio")
-    return next((a for a in audios if not COMMENTARY.search(_text(a))), audios[0] if audios else None)
+    return next((a for a in audios if not COMMENTARY.search(text_of(a))), audios[0] if audios else None)
 
 
 def next_subtitle(item, current_index):
@@ -158,10 +160,19 @@ def audio_choice_for(item, audio_index):
     return None if track is None else stream_language(track)
 
 
+def _by_option(item, kind, option):
+    """The track a player option such as `s3` names. A stale menu can name one the film now playing does not have."""
+    index = int(NAMED_TRACK.match(option)[1])
+    return next((s for s in streams(item, kind) if s.get("Index") == index and option[0] == kind[0].lower()), None)
+
+
 def plan_captions(item, option, *, preferred, subtitle_index, audio_index):
     """What a dock Captions choice does here: the track to show (None for none, which `next` reaches after the last), or why not."""
     if option == OFF:
         return Plan(None, None)
+    if NAMED_TRACK.match(option):
+        track = _by_option(item, "Subtitle", option)
+        return Plan(track, None if track else "this title has no such subtitle track.")
     if not streams(item, "Subtitle"):
         return Plan(None, "this title has no subtitle tracks.")
     if option == "next":
@@ -183,6 +194,9 @@ def plan_captions(item, option, *, preferred, subtitle_index, audio_index):
 def plan_audio(item, option, *, preferred, audio_index):
     """What a dock Audio choice does here: the track to hear, or why it cannot be done."""
     audios = streams(item, "Audio")
+    if NAMED_TRACK.match(option):
+        track = _by_option(item, "Audio", option)
+        return Plan(track, None if track else "this title has no such audio track.")
     if len(audios) < 2:
         return Plan(None, "this title has no other audio track.")
     if option == "next":

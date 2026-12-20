@@ -3,7 +3,11 @@
 All notable changes to `slim-m` (the `slimbots` package) are recorded here.
 This project does not yet follow strict semantic versioning - it is pre-1.0, and a minor version can carry a breaking change, called out below.
 
-## Unreleased
+## 0.28.0
+
+- `client.set_watch_session(player=...)` states what the call's player shows for the title now playing: `seek_control_id` gives it a seek bar, `choices` replaces a control's options with this title's own (with `selected_id` marking the current one), and `hidden_control_ids` leaves out controls the player draws itself. An older server ignores it.
+- `@bot.seek_control("id")` handles that seek bar. The place arrives as `interaction.option_id` in milliseconds. It is not registered as a button.
+- `publish_screen_share` publishes with `MAINTAIN_FRAMERATE_AND_RESOLUTION`. A share resumed after a pause of a minute or more could come back at about 2 frames a second on a busy machine, because the encoder took its limit from the 2 Hz still it had been sent.
 
 ## 0.27.0
 

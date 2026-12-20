@@ -403,10 +403,10 @@ class AsyncClient:
     async def set_watch_session(
         self, channel_id: str, *, item_id: str, title: str, playing: bool, position_ms: int,
         duration_ms: int | None = None, seeked: bool = False, controller_user_id: str | None = None,
-        direct_play: dict[str, Any] | None = None, provider: str | None = None,
+        direct_play: dict[str, Any] | None = None, provider: str | None = None, player: dict[str, Any] | None = None,
     ) -> None:
         """States the call's watch session (decision 0050); a bot-only write that needs this bot on the call's heartbeat.
-        `seeked` moves the epoch, a 409 is not retried, no `direct_play` withdraws the offer, and `provider="youtube"` names a video id."""
+        `seeked` moves the epoch, a 409 is not retried, no `direct_play` withdraws the offer, `provider="youtube"` names a video id, and `player` is described in docs/framework.md."""
         body: dict[str, Any] = {"item_id": item_id, "title": title, "playing": playing, "position_ms": position_ms}
         if provider is not None:
             body["provider"] = provider
@@ -418,6 +418,8 @@ class AsyncClient:
             body["controller_user_id"] = controller_user_id
         if direct_play is not None:
             body["direct_play"] = direct_play
+        if player is not None:
+            body["player"] = player
         await self.call("PUT", f"/channels/{_seg(channel_id)}/watch-session", body, retries=0)
 
     async def tick_watch_session(self, channel_id: str, *, playing: bool, position_ms: int) -> None:

@@ -57,6 +57,37 @@ def scenario(body, *, stub=None):
     return client
 
 
+def test_the_session_carries_the_players_tracks_and_seek_bar():
+    async def body(client, session):
+        await settle(TICK)
+        player = writes(client)[0][2]["player"]
+        assert player["seek_control_id"] == "jf-seek"
+        assert [c["control_id"] for c in player["choices"]] == ["jf-quality"], "this film lists no tracks to choose from"
+        assert {"jf-captions", "jf-audio", "jf-back", "jf-forward"} == set(player["hidden_control_ids"])
+
+    scenario(body)
+
+
+def test_a_server_that_refuses_the_player_still_gets_the_position():
+    def stub(client):
+        real = client.call
+
+        async def call(method, path, body=None, **kwargs):
+            result = await real(method, path, body, **kwargs)
+            if method == "PUT" and path.endswith("/watch-session") and "player" in (body or {}):
+                raise ApiError(413, "length limit exceeded")
+            return result
+        client.call = call
+
+    async def body(client, session):
+        await settle(TICK * 12)
+        sent = writes(client, "PUT")
+        assert "player" in sent[0][2] and "player" not in sent[-1][2] and sent[-1][2]["controller_user_id"] == "u1"
+        assert not session.sync.gave_up and writes(client, "POST"), "the position stopped being told"
+
+    scenario(body, stub=stub)
+
+
 def test_starting_states_the_session_with_title_duration_and_position():
     async def body(client, session):
         await settle(TICK)
@@ -158,6 +189,46 @@ def test_a_conflict_stops_syncing_but_not_the_party():
 
     client = scenario(body, stub=stub)
     assert ("DELETE", "/") not in kinds(client)
+
+
+def test_a_refused_write_is_stated_again_at_once_not_a_tick_later():
+    times = []
+
+    def stub(client):
+        real = client.call
+
+        async def call(method, path, body=None, **kwargs):
+            if method == "PUT" and path.endswith("/watch-session"):
+                times.append((asyncio.get_running_loop().time(), "player" in (body or {})))
+                if "player" in (body or {}):
+                    raise ApiError(400, "unknown field `player`")
+            return await real(method, path, body, **kwargs)
+        client.call = call
+
+    async def body(client, session):
+        await settle(TICK * 6)
+        first, accepted = times[0][0], next(when for when, with_player in times if not with_player)
+        assert accepted - first < TICK, f"the session was stated without the player {accepted - first:.2f} s after the first try"
+
+    scenario(body, stub=stub)
+
+
+def test_a_refused_player_is_not_blamed_on_the_controller():
+    def stub(client):
+        real = client.call
+
+        async def call(method, path, body=None, **kwargs):
+            if method == "PUT" and path.endswith("/watch-session") and "player" in (body or {}):
+                raise ApiError(400, "unknown field `player`")
+            return await real(method, path, body, **kwargs)
+        client.call = call
+
+    async def body(client, session):
+        await settle(TICK * 6)
+        assert session.sync._controller == "u1", "the controller was dropped for a refusal that named the player"
+        assert "player" not in writes(client, "PUT")[-1][2] and writes(client, "PUT")[-1][2]["controller_user_id"] == "u1"
+
+    scenario(body, stub=stub)
 
 
 def test_a_put_refused_before_the_call_heartbeat_lands_is_retried():
