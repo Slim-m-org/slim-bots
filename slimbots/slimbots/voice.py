@@ -133,7 +133,7 @@ class VoiceSession:
         video_codec: str | None = None, video_encoder: str | None = None,
     ) -> tuple[Any, Any]:
         """Publishes a video+audio pair tagged SCREEN_SHARE/SCREEN_SHARE_AUDIO - what a person's own share also uses.
-        A `None` ceiling, queue, codec or encoder keeps the library default; no CPU-driven frame-rate or resolution adaptation; simulcast is off - see docs/framework.md."""
+        A `None` ceiling, queue, codec or encoder keeps the library default; simulcast is off; audio is DTX off, RED on - see docs/framework.md."""
         if not self.can_publish:
             raise VoiceError("this token cannot publish - the bot needs SPEAK in this channel")
         rtc = self.rtc
@@ -171,7 +171,9 @@ class VoiceSession:
         try:
             audio_publication = await self.room.local_participant.publish_track(
                 audio_track,
-                rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_SCREENSHARE_AUDIO, audio_encoding=audio_encoding),
+                rtc.TrackPublishOptions(
+                    source=rtc.TrackSource.SOURCE_SCREENSHARE_AUDIO, audio_encoding=audio_encoding, dtx=False, red=True,
+                ),
             )
         except BaseException:
             await self.unpublish_screen_share()
@@ -336,7 +338,7 @@ async def publish_microphone(
     audio_queue_ms: int | None = None,
 ) -> Any:
     """Publishes a speaking-participant audio track (not a screen-share tile) and returns its `AudioSource`.
-    `audio_queue_ms` shortens the source's buffer (livekit's default is a second) so pause and skip are heard sooner."""
+    `audio_queue_ms` shortens the source's buffer (livekit's default is a second) so pause and skip are heard sooner; DTX is off and RED on."""
     if not session.can_publish:
         raise VoiceError("this token cannot publish - the bot needs SPEAK in this channel")
     rtc = session.rtc
@@ -347,7 +349,7 @@ async def publish_microphone(
     )
     track = rtc.LocalAudioTrack.create_audio_track(name, source)
     options = rtc.TrackPublishOptions(
-        source=rtc.TrackSource.SOURCE_MICROPHONE, audio_encoding=_audio_encoding(rtc, max_bitrate)
+        source=rtc.TrackSource.SOURCE_MICROPHONE, audio_encoding=_audio_encoding(rtc, max_bitrate), dtx=False, red=True,
     )
     await session.room.local_participant.publish_track(track, options)
     return source

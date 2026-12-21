@@ -121,6 +121,7 @@ async def test_publish_microphone_publishes_a_microphone_track_at_the_bitrate():
     track, options = participant.published[0]
     assert isinstance(source, FakeAudioSource) and track["name"] == "music"
     assert options.source == "microphone" and options.audio_encoding.max_bitrate == 96_000
+    assert options.dtx is False and options.red is True
 
 
 async def test_publish_microphone_keeps_the_default_queue_unless_asked_to_shorten_it():

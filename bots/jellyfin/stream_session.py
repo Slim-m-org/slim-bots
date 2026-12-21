@@ -28,7 +28,8 @@ from pump_sync import MediaClock, StartLine, wait_for_frame
 from quality import Quality, configured_default, playback_fps
 from watch_sync import WatchSync
 
-AUDIO_QUEUE_MS = 100  # what still plays after a seek or pause; livekit's 1000 ms default left audio a second off the picture
+AUDIO_QUEUE_MS = 300  # a cushion against a slow ffmpeg read; the picture follows the sound played, so it costs sync nothing, only a late pause; livekit's 1000 ms left audio a second off
+UNDERRUN_REPORT_SECONDS = 30  # at most one underrun line per this long, however often a slow transcode runs the queue dry
 SKIP_DEBOUNCE_SECONDS = 0.4  # a seek goes out once no press has come for this long, so a burst is one restart of the transcode
 SEEK_END_SLACK_SECONDS = 1.0  # a target this close to the end would start a transcode too short to produce a frame, so it is the end
 START_RETRIES = 2  # fresh launches of a transcode that never produced a frame, before the stream counts as dropped
@@ -60,6 +61,12 @@ class WatchSession:
         self.control_lock = asyncio.Lock()
         self.quality = configured_default()
         self.paused = False
+        self.audio_underruns = 0
+        self._underruns_unreported = 0
+        self._underrun_reported_at = None
+        self._after_resume = False
+        self._recent_chunks = collections.deque(maxlen=AUDIO_QUEUE_MS // AUDIO_CHUNK_MS + 2)
+        self._held = collections.deque()
         self.finished = False
         self.ended_naturally = False
         self._last_reported_at = time.monotonic()
@@ -243,6 +250,35 @@ class WatchSession:
                 self._show(shown)
                 self._seek_base, self._segment_started_at = origin + due, time.monotonic()
 
+    def _note_underrun(self):
+        """An empty sound queue when the next chunk arrives means the read ran dry: counted, and summed on stderr at most every UNDERRUN_REPORT_SECONDS."""
+        if getattr(self._audio_source, "queued_duration", 1.0) > 0:
+            return
+        self.audio_underruns += 1
+        self._underruns_unreported += 1
+        now = time.monotonic()
+        if self._underrun_reported_at is None or now - self._underrun_reported_at >= UNDERRUN_REPORT_SECONDS:
+            self._report_unreported_underruns()
+            self._underrun_reported_at = now
+
+    def _report_unreported_underruns(self):
+        if self._underruns_unreported:
+            print(f"jellyfin audio for {self.title!r} ran dry {self._underruns_unreported} time(s) since the last report", file=sys.stderr)
+            self._underruns_unreported = 0
+
+    def _take_back_queued_sound(self):
+        """A pause stops the sound where the picture froze: what is still queued is cleared, un-counted and kept to play again on resume."""
+        source = self._audio_source
+        if source is None or not self._recent_chunks:
+            return
+        chunks = min(round(source.queued_duration * 1000 / AUDIO_CHUNK_MS), len(self._recent_chunks))
+        source.clear_queue()
+        if chunks:
+            self._media_clock.forget(chunks * AUDIO_CHUNK_MS / 1000)
+            self._held.extendleft(reversed(list(self._recent_chunks)[-chunks:]))
+            for _ in range(chunks):
+                self._recent_chunks.pop()
+
     async def _pump_audio(self, pipe):
         """Ends quietly when the audio pipe does: a title with no audio stream plays on in silence."""
         chunk_bytes = media.pcm_chunk_bytes()
@@ -251,7 +287,9 @@ class WatchSession:
         rtc = self.voice_session.rtc
         clock, start_line = self._media_clock, self._start_line
         started = False
-        held = collections.deque()
+        held = self._held = collections.deque()
+        self._recent_chunks.clear()
+        self._after_resume = False
         if pipe is None:
             start_line.audio_gone()
             clock.sound_ended()
@@ -260,6 +298,7 @@ class WatchSession:
             if self.paused and (started or len(held) >= PAUSED_START_HOLD_CHUNKS):
                 await asyncio.sleep(0.1)
                 continue
+            from_held = bool(held) and not self.paused
             try:
                 if held and not self.paused:
                     chunk = held.popleft()
@@ -270,6 +309,7 @@ class WatchSession:
             except asyncio.TimeoutError:
                 continue
             except asyncio.IncompleteReadError:
+                self._recent_chunks.clear()
                 start_line.audio_gone()
                 clock.sound_ended()
                 return
@@ -279,8 +319,13 @@ class WatchSession:
             if not started:
                 await start_line.audio_ready()
                 started = True
+            elif not from_held and self._after_resume:
+                self._after_resume = False
+            elif not from_held:
+                self._note_underrun()
             frame = rtc.AudioFrame(chunk, AUDIO_SAMPLE_RATE, AUDIO_CHANNELS, chunk_samples)
             clock.push(chunk_seconds)
+            self._recent_chunks.append(chunk)
             await self._audio_source.capture_frame(frame)
 
     async def _video_ended(self, ended):
@@ -342,7 +387,7 @@ class WatchSession:
 
     async def _end_after_drop(self):
         """Reports the position it really reached, never `finished`, so a dropped stream neither wipes resume nor marks it watched."""
-        print(f"jellyfin stream for {self.title!r} ended at {format_hms(self.position_seconds)} of {format_hms(self.duration_seconds)}", file=sys.stderr)
+        print(f"jellyfin stream for {self.title!r} ended at {format_hms(self.position_seconds)} of {format_hms(self.duration_seconds)} ({self.audio_underruns} audio underruns)", file=sys.stderr)
         await self.stop(reason="the stream dropped")
 
     async def _teardown_pipeline(self):
@@ -366,6 +411,7 @@ class WatchSession:
             return False
         self._seek_base = self.position_seconds
         self.paused = True
+        self._take_back_queued_sound()
         self.sync_changed()
         return True
 
@@ -373,6 +419,7 @@ class WatchSession:
         if not self.paused:
             return False
         self.paused = False
+        self._after_resume = True
         self._segment_started_at = time.monotonic()
         self._media_clock.resume()
         self.sync_changed()
@@ -541,6 +588,7 @@ class WatchSession:
     async def stop(self, *, reason="stopped", announce=True):
         final_position = self.position_seconds
         self.finished = True
+        self._report_unreported_underruns()
         monitor, self._monitor_task = self._monitor_task, None
         if monitor is not None and monitor is not asyncio.current_task():
             monitor.cancel()

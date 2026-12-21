@@ -37,6 +37,7 @@ class PlayheadAudioSource:
         self._plays_until = 0.0
         self._content = 0.0
         self._played = []
+        self.ids = []
 
     @property
     def queued_duration(self):
@@ -47,6 +48,7 @@ class PlayheadAudioSource:
         seconds = frame.args[3] / frame.args[1]
         start = max(now, self._plays_until)
         self._played.append((start, start + seconds, self._content))
+        self.ids.append(int.from_bytes(frame.args[0][:4], "big"))
         self._content += seconds
         self._plays_until = start + seconds
         overflow = self._plays_until - now - self._queue_seconds
@@ -55,8 +57,19 @@ class PlayheadAudioSource:
 
     def clear_queue(self):
         now = self._now()
+        self.ids = [number for (a, _, _), number in zip(self._played, self.ids) if a < now]
         self._played = [(a, min(b, now), c) for a, b, c in self._played if a < now]
+        self._content -= max(self._plays_until - now, 0.0)
         self._plays_until = min(self._plays_until, now)
+
+    def true_heard_at(self, when, chunk_seconds):
+        """Like `heard_at`, but by the number each chunk carries, so sound lost or repeated by a pause shows up."""
+        heard = 0.0
+        for (start, end, _), number in zip(self._played, self.ids):
+            if when < start:
+                break
+            heard = number * chunk_seconds + min(when, end) - start
+        return heard
 
     def heard_at(self, when):
         heard = 0.0
