@@ -84,9 +84,9 @@ def fake_rtc_module(room: FakeRoom) -> SimpleNamespace:
         # No AudioEncoding on purpose: real livekit (1.1.20) re-exports VideoEncoding but not AudioEncoding.
         DegradationPreference=FakeDegradationPreference,
         TrackPublishOptions=lambda source=None, video_encoding=None, audio_encoding=None, degradation_preference=None, simulcast=None,
-        video_codec=None, video_encoder=None: SimpleNamespace(
+        video_codec=None, video_encoder=None, dtx=None, red=None: SimpleNamespace(
             source=source, video_encoding=video_encoding, audio_encoding=audio_encoding,
-            degradation_preference=degradation_preference, simulcast=simulcast, video_codec=video_codec, video_encoder=video_encoder,
+            degradation_preference=degradation_preference, simulcast=simulcast, video_codec=video_codec, video_encoder=video_encoder, dtx=dtx, red=red,
         ),
         VideoCodec=SimpleNamespace(VP8=0, H264=1, AV1=2, VP9=3),
         TrackSource=FakeTrackSource,
@@ -134,10 +134,11 @@ def test_publish_screen_share_tags_both_tracks_with_the_screen_share_sources(mon
         assert audio_source.sample_rate == 48000
         sources = [options.source for _track, options in room.local_participant.published]
         assert sources == [FakeTrackSource.SOURCE_SCREENSHARE, FakeTrackSource.SOURCE_SCREENSHARE_AUDIO]
-        video_options, _audio_options = (options for _track, options in room.local_participant.published)
+        video_options, audio_options = (options for _track, options in room.local_participant.published)
         assert video_options.video_encoding is None
         assert video_options.degradation_preference == FakeDegradationPreference.MAINTAIN_FRAMERATE_AND_RESOLUTION
         assert video_options.simulcast is False
+        assert audio_options.dtx is False and audio_options.red is True
         session._heartbeat_task.cancel()
 
     asyncio.run(run())

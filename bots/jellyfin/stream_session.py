@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import logging
 import sys
 import time
 
@@ -28,7 +29,9 @@ from pump_sync import MediaClock, StartLine, wait_for_frame
 from quality import Quality, configured_default, playback_fps
 from watch_sync import WatchSync
 
-AUDIO_QUEUE_MS = 100  # what still plays after a seek or pause; livekit's 1000 ms default left audio a second off the picture
+log = logging.getLogger(__name__)
+
+AUDIO_QUEUE_MS = 300  # a cushion against a slow ffmpeg read; the picture follows the sound played, so it costs sync nothing, only a late pause; livekit's 1000 ms left audio a second off
 SKIP_DEBOUNCE_SECONDS = 0.4  # a seek goes out once no press has come for this long, so a burst is one restart of the transcode
 SEEK_END_SLACK_SECONDS = 1.0  # a target this close to the end would start a transcode too short to produce a frame, so it is the end
 START_RETRIES = 2  # fresh launches of a transcode that never produced a frame, before the stream counts as dropped
@@ -60,6 +63,7 @@ class WatchSession:
         self.control_lock = asyncio.Lock()
         self.quality = configured_default()
         self.paused = False
+        self.audio_underruns = 0
         self.finished = False
         self.ended_naturally = False
         self._last_reported_at = time.monotonic()
@@ -243,6 +247,13 @@ class WatchSession:
                 self._show(shown)
                 self._seek_base, self._segment_started_at = origin + due, time.monotonic()
 
+    def _note_underrun(self):
+        """An empty sound queue when the next chunk arrives means the read ran dry: counted, and logged at debug."""
+        if getattr(self._audio_source, "queued_duration", 1.0) > 0:
+            return
+        self.audio_underruns += 1
+        log.debug("jellyfin audio underrun #%d for %r: the sound queue ran dry before the next chunk", self.audio_underruns, self.title)
+
     async def _pump_audio(self, pipe):
         """Ends quietly when the audio pipe does: a title with no audio stream plays on in silence."""
         chunk_bytes = media.pcm_chunk_bytes()
@@ -260,6 +271,7 @@ class WatchSession:
             if self.paused and (started or len(held) >= PAUSED_START_HOLD_CHUNKS):
                 await asyncio.sleep(0.1)
                 continue
+            from_held = bool(held) and not self.paused
             try:
                 if held and not self.paused:
                     chunk = held.popleft()
@@ -279,6 +291,8 @@ class WatchSession:
             if not started:
                 await start_line.audio_ready()
                 started = True
+            elif not from_held:
+                self._note_underrun()
             frame = rtc.AudioFrame(chunk, AUDIO_SAMPLE_RATE, AUDIO_CHANNELS, chunk_samples)
             clock.push(chunk_seconds)
             await self._audio_source.capture_frame(frame)

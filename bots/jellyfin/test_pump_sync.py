@@ -308,6 +308,19 @@ def test_a_title_without_sound_plays_every_frame_in_time():
     assert playback.most_at_once() <= 1
 
 
+def test_the_audio_queue_is_a_cushion_of_a_few_chunks_not_a_chunk_or_two():
+    assert 200 <= stream_session.AUDIO_QUEUE_MS <= 500
+
+
+def test_an_empty_sound_queue_when_a_chunk_arrives_is_counted_as_an_underrun():
+    session = SimpleNamespace(_audio_source=SimpleNamespace(queued_duration=0.0), audio_underruns=0, title="Film")
+    stream_session.WatchSession._note_underrun(session)
+    assert session.audio_underruns == 1
+    session._audio_source.queued_duration = 0.12
+    stream_session.WatchSession._note_underrun(session)
+    assert session.audio_underruns == 1
+
+
 class SoundSource:
     queued_duration = 0.0
 
