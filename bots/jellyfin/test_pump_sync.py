@@ -74,6 +74,7 @@ class Playback:
         self.frames = [shown for at, shown in enumerate(sent) if at == 0 or shown[1] != sent[at - 1][1]]
         self.stills = [shown for at, shown in enumerate(sent) if at and shown[1] == sent[at - 1][1]]
         self.sound = rig.session._audio_source
+        self.underruns = rig.session.audio_underruns
 
     def offsets(self, after=0.0):
         """Seconds the picture is ahead of the sound, for each frame sent at or after `after`; negative is behind."""
@@ -202,6 +203,45 @@ def test_pause_and_resume_leave_picture_and_sound_together():
     assert 3 <= len([when for when, _ in playback.stills if 3.05 <= when < 5.07]) <= 6, "whoever joins during a pause needs a picture"
 
 
+def test_a_pause_leaves_no_sound_after_the_picture_freezes_and_resume_plays_on_in_sync():
+    playback = play_title(10, pauses=[(3.05, 5.07)], blocks=[(3.05, 5.07)])
+    assert playback.sound.heard_at(playback.start + 5.0) - playback.sound.heard_at(playback.start + 3.06) <= 0.02
+    assert playback.worst_offset(5.0) <= ONE_FRAME, playback.offsets(5.0)[:20]
+    assert playback.most_at_once() <= 1
+    assert playback.sent_between(3.2, 5.07) == []
+
+
+def test_steady_playback_counts_no_underruns():
+    assert play_title(10).underruns == 0
+
+
+def test_a_sound_stall_counts_one_underrun():
+    assert play_title(10, sound_stalls=[(4.0, 5.0)]).underruns == 1
+
+
+def test_a_pause_and_resume_count_no_underrun():
+    assert play_title(10, pauses=[(3.05, 5.07)], blocks=[(3.05, 5.07)]).underruns == 0
+
+
+def test_underruns_are_reported_at_most_once_per_interval():
+    lines, clock = [], [100.0]
+    session = SimpleNamespace(
+        _audio_source=SimpleNamespace(queued_duration=0.0), audio_underruns=0, title="Film",
+        _underruns_unreported=0, _underrun_reported_at=None,
+    )
+    saved_time = stream_session.time
+    stream_session.time = SimpleNamespace(monotonic=lambda: clock[0])
+    stream_session.print = lambda text, **_: lines.append(text)
+    try:
+        for step in (0, 1, 2, 31):
+            clock[0] = 100.0 + step
+            stream_session.WatchSession._note_underrun(session)
+    finally:
+        stream_session.time = saved_time
+        del stream_session.print
+    assert len(lines) == 2 and "1 time" in lines[0] and "3 time" in lines[1], lines
+
+
 def test_a_seek_made_while_paused_shows_the_new_place_and_plays_on_from_it():
     rig = Rig()
     rig.session.paused = True
@@ -313,7 +353,9 @@ def test_the_audio_queue_is_a_cushion_of_a_few_chunks_not_a_chunk_or_two():
 
 
 def test_an_empty_sound_queue_when_a_chunk_arrives_is_counted_as_an_underrun():
-    session = SimpleNamespace(_audio_source=SimpleNamespace(queued_duration=0.0), audio_underruns=0, title="Film")
+    session = SimpleNamespace(
+        _audio_source=SimpleNamespace(queued_duration=0.0), audio_underruns=0, title="Film", _underruns_unreported=0, _underrun_reported_at=None,
+    )
     stream_session.WatchSession._note_underrun(session)
     assert session.audio_underruns == 1
     session._audio_source.queued_duration = 0.12

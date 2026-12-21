@@ -80,6 +80,10 @@ class MediaClock:
         """Call just before handing `seconds` of sound to the source, which counts it from that moment too."""
         self._pushed += seconds
 
+    def forget(self, seconds):
+        """Sound handed over but taken back before it played: it no longer counts as pushed."""
+        self._pushed -= seconds
+
     def sound_ended(self):
         """No more sound is coming: carries on from where the last of it plays out."""
         if self._anchor is not None:

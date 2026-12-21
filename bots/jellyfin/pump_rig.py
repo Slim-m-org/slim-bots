@@ -56,6 +56,7 @@ class PlayheadAudioSource:
     def clear_queue(self):
         now = self._now()
         self._played = [(a, min(b, now), c) for a, b, c in self._played if a < now]
+        self._content -= max(self._plays_until - now, 0.0)
         self._plays_until = min(self._plays_until, now)
 
     def heard_at(self, when):
