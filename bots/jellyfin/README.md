@@ -210,7 +210,7 @@ or more to start a transcode and a picture paced from launch raced
 through that second and stayed ahead of the sound. The audio queue is
 kept at 300 ms (a cushion against a slow ffmpeg read; the picture follows the sound that has played, so it costs no sync) and cleared on every restart.
 A pause clears it too and keeps the cleared sound to play again on resume, so no sound trails the frozen picture and resume needs no catch-up.
-A queue that runs dry is counted and summed on stderr at most every 30 s, and the stream's end line carries the total.
+A queue that runs dry is counted and summed on stderr at most every 30 s, and whatever is still unreported is printed when the stream stops; a dropped stream's end line carries the total.
 After that the picture follows the sound (`pump_sync.MediaClock`).
 A frame goes out once the sound has played up to it, so a stall, an underrun or a pause holds the picture instead of leaving it ahead of sound that fell behind.
 A frame the sound has already passed is sent at once, never skipped, so a decoder that cannot keep up shows slow video rather than a frozen one.

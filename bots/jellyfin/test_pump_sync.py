@@ -60,8 +60,9 @@ def numbered_frame(number):
     return number.to_bytes(4, "big") + bytes(FRAME_BYTES - 4)
 
 
-def silence(_number):
-    return bytes(media.pcm_chunk_bytes())
+def silence(number):
+    """A chunk of silence that carries its own number, so a test can tell which chunk played when."""
+    return number.to_bytes(4, "big") + bytes(media.pcm_chunk_bytes() - 4)
 
 
 class Playback:
@@ -211,6 +212,58 @@ def test_a_pause_leaves_no_sound_after_the_picture_freezes_and_resume_plays_on_i
     assert playback.sent_between(3.2, 5.07) == []
 
 
+def many_pauses(count):
+    pauses, at = [], 1.0
+    for number in range(count):
+        pause = at + 0.05 + 0.07 * (number % 5)
+        resume = pause + 0.02 + 0.11 * (number % 4)
+        pauses.append((pause, resume))
+        at = resume
+    return pauses
+
+
+def test_pauses_never_lose_or_reorder_sound_and_the_picture_stays_on_what_is_heard():
+    pauses = many_pauses(40)
+    playback = rig_play_blocked(40.0, pauses)
+    ids = playback.sound.ids
+    assert all(later >= earlier for earlier, later in zip(ids, ids[1:])), "sound went backwards"
+    assert all(later - earlier <= 1 for earlier, later in zip(ids, ids[1:])), "a pause lost sound"
+    after = pauses[-1][1] + 0.5
+    drift = [abs(number * INTERVAL - playback.sound.true_heard_at(playback.start + when, CHUNK_SECONDS)) for when, number in playback.frames if when >= after]
+    assert max(drift) <= ONE_FRAME, max(drift)
+
+
+def rig_play_blocked(seconds, pauses):
+    rig = Rig()
+    return rig.play(seconds, video=schedule(seconds, INTERVAL, blocked=pauses), sound=schedule(seconds, CHUNK_SECONDS, blocked=pauses), pauses=pauses)
+
+
+def test_the_first_sound_after_a_resume_is_not_an_underrun_even_when_the_pipe_was_dry():
+    playback = play_title(10, sound_stalls=[(3.0, 5.0)], pauses=[(3.5, 4.0)])
+    assert playback.underruns == 0, playback.underruns
+
+
+def test_a_pause_in_the_last_moments_after_the_sound_ended_keeps_nothing_to_replay():
+    rig = Rig()
+    playback = rig.play(
+        4, video=schedule(4, INTERVAL), sound=schedule(4, CHUNK_SECONDS), pauses=[(3.97, 3.99)], sound_ends=3.9,
+    )
+    assert not rig.session._held and not rig.session._recent_chunks and playback.underruns == 0
+
+
+def test_underruns_left_unreported_are_printed_when_the_stream_stops():
+    lines = []
+    session = SimpleNamespace(title="Film", _underruns_unreported=4)
+    saved = getattr(stream_session, "print", None)
+    stream_session.print = lambda text, **_: lines.append(text)
+    try:
+        stream_session.WatchSession._report_unreported_underruns(session)
+        stream_session.WatchSession._report_unreported_underruns(session)
+    finally:
+        del stream_session.print
+    assert len(lines) == 1 and "4 time" in lines[0]
+
+
 def test_steady_playback_counts_no_underruns():
     assert play_title(10).underruns == 0
 
@@ -225,10 +278,7 @@ def test_a_pause_and_resume_count_no_underrun():
 
 def test_underruns_are_reported_at_most_once_per_interval():
     lines, clock = [], [100.0]
-    session = SimpleNamespace(
-        _audio_source=SimpleNamespace(queued_duration=0.0), audio_underruns=0, title="Film",
-        _underruns_unreported=0, _underrun_reported_at=None,
-    )
+    session = session_noting_underruns(_audio_source=SimpleNamespace(queued_duration=0.0))
     saved_time = stream_session.time
     stream_session.time = SimpleNamespace(monotonic=lambda: clock[0])
     stream_session.print = lambda text, **_: lines.append(text)
@@ -348,14 +398,18 @@ def test_a_title_without_sound_plays_every_frame_in_time():
     assert playback.most_at_once() <= 1
 
 
+def session_noting_underruns(**fields):
+    session = SimpleNamespace(audio_underruns=0, title="Film", _underruns_unreported=0, _underrun_reported_at=None, **fields)
+    session._report_unreported_underruns = lambda: stream_session.WatchSession._report_unreported_underruns(session)
+    return session
+
+
 def test_the_audio_queue_is_a_cushion_of_a_few_chunks_not_a_chunk_or_two():
     assert 200 <= stream_session.AUDIO_QUEUE_MS <= 500
 
 
 def test_an_empty_sound_queue_when_a_chunk_arrives_is_counted_as_an_underrun():
-    session = SimpleNamespace(
-        _audio_source=SimpleNamespace(queued_duration=0.0), audio_underruns=0, title="Film", _underruns_unreported=0, _underrun_reported_at=None,
-    )
+    session = session_noting_underruns(_audio_source=SimpleNamespace(queued_duration=0.0))
     stream_session.WatchSession._note_underrun(session)
     assert session.audio_underruns == 1
     session._audio_source.queued_duration = 0.12

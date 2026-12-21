@@ -258,8 +258,13 @@ class WatchSession:
         self._underruns_unreported += 1
         now = time.monotonic()
         if self._underrun_reported_at is None or now - self._underrun_reported_at >= UNDERRUN_REPORT_SECONDS:
+            self._report_unreported_underruns()
+            self._underrun_reported_at = now
+
+    def _report_unreported_underruns(self):
+        if self._underruns_unreported:
             print(f"jellyfin audio for {self.title!r} ran dry {self._underruns_unreported} time(s) since the last report", file=sys.stderr)
-            self._underruns_unreported, self._underrun_reported_at = 0, now
+            self._underruns_unreported = 0
 
     def _take_back_queued_sound(self):
         """A pause stops the sound where the picture froze: what is still queued is cleared, un-counted and kept to play again on resume."""
@@ -284,6 +289,7 @@ class WatchSession:
         started = False
         held = self._held = collections.deque()
         self._recent_chunks.clear()
+        self._after_resume = False
         if pipe is None:
             start_line.audio_gone()
             clock.sound_ended()
@@ -303,6 +309,7 @@ class WatchSession:
             except asyncio.TimeoutError:
                 continue
             except asyncio.IncompleteReadError:
+                self._recent_chunks.clear()
                 start_line.audio_gone()
                 clock.sound_ended()
                 return
@@ -581,6 +588,7 @@ class WatchSession:
     async def stop(self, *, reason="stopped", announce=True):
         final_position = self.position_seconds
         self.finished = True
+        self._report_unreported_underruns()
         monitor, self._monitor_task = self._monitor_task, None
         if monitor is not None and monitor is not asyncio.current_task():
             monitor.cancel()
