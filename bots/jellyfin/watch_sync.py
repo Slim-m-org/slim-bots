@@ -101,7 +101,7 @@ class WatchSync:
 
     def _sample(self):
         session = self.session
-        return session.voice_channel_id, not session.paused, int(session.position_seconds * 1000)
+        return session.voice_channel_id, not (session.paused or session.holding), int(session.position_seconds * 1000)
 
     async def _put(self, seeked):
         session = self.session

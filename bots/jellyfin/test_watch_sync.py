@@ -27,13 +27,24 @@ async def settle(seconds=TICK * 6):
     await asyncio.sleep(seconds)
 
 
-def scenario(body, *, stub=None):
+async def until(condition):
+    """Waits for what the worker is to do, however long a busy machine takes over it."""
+    async with asyncio.timeout(10):
+        while not condition():
+            await asyncio.sleep(TICK / 4)
+
+
+async def written(client, count=1, method="PUT"):
+    await until(lambda: len(writes(client, method)) >= count)
+
+
+def scenario(body, *, stub=None, tick=TICK):
     """Runs `body(client, session)` against a started party with a fast tick, then tears it down."""
     client = setup_with_voice()
     if stub is not None:
         stub(client)
     saved_tick, saved_pipeline = watch_sync.TICK_SECONDS, stream_session.WatchSession._start_pipeline
-    watch_sync.TICK_SECONDS = TICK
+    watch_sync.TICK_SECONDS = tick
     stream_session.WatchSession._start_pipeline = _fake_start_pipeline
 
     async def run():
@@ -59,7 +70,7 @@ def scenario(body, *, stub=None):
 
 def test_the_session_carries_the_players_tracks_and_seek_bar():
     async def body(client, session):
-        await settle(TICK)
+        await written(client)
         player = writes(client)[0][2]["player"]
         assert player["seek_control_id"] == "jf-seek"
         assert [c["control_id"] for c in player["choices"]] == ["jf-quality"], "this film lists no tracks to choose from"
@@ -80,7 +91,7 @@ def test_a_server_that_refuses_the_player_still_gets_the_position():
         client.call = call
 
     async def body(client, session):
-        await settle(TICK * 12)
+        await written(client, method="POST")
         sent = writes(client, "PUT")
         assert "player" in sent[0][2] and "player" not in sent[-1][2] and sent[-1][2]["controller_user_id"] == "u1"
         assert not session.sync.gave_up and writes(client, "POST"), "the position stopped being told"
@@ -90,7 +101,7 @@ def test_a_server_that_refuses_the_player_still_gets_the_position():
 
 def test_starting_states_the_session_with_title_duration_and_position():
     async def body(client, session):
-        await settle(TICK)
+        await written(client)
         method, path, put = writes(client)[0]
         assert (method, path) == ("PUT", "c1/watch-session")
         assert put["item_id"] == "m1" and put["title"] == "Inception" and put["playing"] is True
@@ -103,7 +114,7 @@ def test_starting_states_the_session_with_title_duration_and_position():
 def test_ticks_keep_coming_while_paused_and_report_the_frozen_position():
     async def body(client, session):
         session.pause()
-        await settle()
+        await written(client, 2, "POST")
         ticks = writes(client, "POST")
         assert len(ticks) >= 2
         assert all(t[2]["playing"] is False and 30_000 <= t[2]["position_ms"] < 31_000 for t in ticks)
@@ -113,11 +124,11 @@ def test_ticks_keep_coming_while_paused_and_report_the_frozen_position():
 
 def test_pause_and_resume_are_each_one_put_without_seeked():
     async def body(client, session):
-        await settle(TICK)
+        await written(client)
         session.pause()
-        await settle(TICK * 2)
+        await written(client, 2)
         session.resume()
-        await settle(TICK * 2)
+        await written(client, 3)
         puts = [w[2] for w in writes(client, "PUT")]
         assert [p["playing"] for p in puts] == [True, False, True]
         assert all("seeked" not in p for p in puts)
@@ -127,9 +138,9 @@ def test_pause_and_resume_are_each_one_put_without_seeked():
 
 def test_a_seek_puts_the_new_position_with_seeked_true():
     async def body(client, session):
-        await settle(TICK)
+        await written(client)
         await session.seek(600)
-        await settle(TICK * 2)
+        await written(client, 2)
         put = writes(client, "PUT")[-1][2]
         assert put["seeked"] is True and 600_000 <= put["position_ms"] < 601_000
 
@@ -155,10 +166,10 @@ def test_a_burst_of_controls_is_folded_into_few_writes():
 
 def test_a_new_title_is_a_put_with_the_new_item():
     async def body(client, session):
-        await settle(TICK)
+        await written(client)
         session._report_progress = lambda *a, **k: asyncio.sleep(0)
         await session.play_item(movie_for_watch("m2", "Heat"))
-        await settle(TICK * 2)
+        await written(client, 2)
         put = writes(client, "PUT")[-1][2]
         assert put["item_id"] == "m2" and put["title"] == "Heat" and "seeked" not in put
 
@@ -206,11 +217,11 @@ def test_a_refused_write_is_stated_again_at_once_not_a_tick_later():
         client.call = call
 
     async def body(client, session):
-        await settle(TICK * 6)
+        await until(lambda: any(not with_player for _, with_player in times))
         first, accepted = times[0][0], next(when for when, with_player in times if not with_player)
-        assert accepted - first < TICK, f"the session was stated without the player {accepted - first:.2f} s after the first try"
+        assert accepted - first < watch_sync.TICK_SECONDS / 2, f"the session was stated without the player {accepted - first:.2f} s after the first try"
 
-    scenario(body, stub=stub)
+    scenario(body, stub=stub, tick=10.0)
 
 
 def test_a_refused_player_is_not_blamed_on_the_controller():
@@ -224,7 +235,7 @@ def test_a_refused_player_is_not_blamed_on_the_controller():
         client.call = call
 
     async def body(client, session):
-        await settle(TICK * 6)
+        await until(lambda: writes(client, "PUT") and "player" not in writes(client, "PUT")[-1][2])
         assert session.sync._controller == "u1", "the controller was dropped for a refusal that named the player"
         assert "player" not in writes(client, "PUT")[-1][2] and writes(client, "PUT")[-1][2]["controller_user_id"] == "u1"
 
@@ -233,7 +244,7 @@ def test_a_refused_player_is_not_blamed_on_the_controller():
 
 def test_a_put_refused_before_the_call_heartbeat_lands_is_retried():
     async def body(client, session):
-        await settle(TICK * 8)
+        await written(client, method="POST")
         assert [k for k in kinds(client) if k[0] == "PUT"] == [("PUT", "/"), ("PUT", "/")]
         assert ("POST", "/tick") in kinds(client)
 
@@ -251,7 +262,7 @@ def test_a_put_refused_before_the_call_heartbeat_lands_is_retried():
 
 def test_a_tick_the_server_no_longer_knows_is_answered_with_a_fresh_put():
     async def body(client, session):
-        await settle(TICK * 8)
+        await written(client, 2)
         assert [k for k in kinds(client) if k[0] == "PUT"] == [("PUT", "/"), ("PUT", "/")]
 
     def stub(client):
@@ -268,7 +279,7 @@ def test_a_tick_the_server_no_longer_knows_is_answered_with_a_fresh_put():
 
 def test_a_controller_the_server_refuses_is_dropped_and_the_session_still_stated():
     async def body(client, session):
-        await settle(TICK * 8)
+        await written(client, 2)
         puts = [w[2] for w in writes(client, "PUT")]
         assert "controller_user_id" in puts[0] and "controller_user_id" not in puts[1]
         assert not session.sync.gave_up
@@ -290,7 +301,7 @@ def stated_title(title):
     seen = []
 
     async def body(client, session):
-        await settle(TICK * 2)
+        await written(client)
         seen.append(writes(client, "PUT")[0][2]["title"])
 
     def stub(client):

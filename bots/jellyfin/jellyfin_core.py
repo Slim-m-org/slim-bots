@@ -557,6 +557,12 @@ def find_subtitle_stream(item, language):
     return tracks.find_subtitle(item, language)
 
 
+def build_subtitle_url(item_id, stream):
+    """Asking for a subtitle track makes Jellyfin read every embedded one out of the file, into the cache a burn-in uses."""
+    kind = "ass" if (stream.get("Codec") or "").lower() in ("ass", "ssa") else "srt"
+    return f"{JELLYFIN_URL}/Videos/{item_id}/{item_id}/Subtitles/{int(stream['Index'])}/Stream.{kind}"
+
+
 def build_stream_url(
     item_id, *, start_seconds=0.0, audio_stream_index=None, subtitle_stream_index=None, max_width=None, video_bitrate=None,
     play_session_id=None,

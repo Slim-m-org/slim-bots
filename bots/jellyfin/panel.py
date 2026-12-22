@@ -18,6 +18,8 @@ def _state_text(session):
         return f"next up: {session.waiting_next.get('Name')}"
     if session.paused:
         return f"paused {format_hms(session.position_seconds)}"
+    if session.holding:
+        return "loading captions"
     return None
 
 
@@ -29,8 +31,9 @@ def panel_text(session, *, ended_reason=None):
     if session.duration_seconds:
         parts.append(format_hms(session.duration_seconds))
     parts.append(f"{session.quality.height}p")
-    if session.subtitle_label:
-        parts.append(f"subtitles {session.subtitle_label}")
+    captions = session.captions.label()
+    if captions:
+        parts.append(f"subtitles {captions}")
     return " - ".join(p for p in parts if p)
 
 

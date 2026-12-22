@@ -108,7 +108,13 @@ def player(session):
     audio_shown, subtitle_shown = session.tracks_shown or (session.audio_stream_index, session.subtitle_stream_index)
     hidden, choices = list(SKIP_CONTROL_IDS), []
     if subs:
-        options = [(tracks.OFF, "Off"), *((track_option("s", s["Index"]), name) for s, name in zip(subs, caption_labels(session.item)))]
+        failed = session.captions.failed_name()
+        off = _clip(f"Off, {failed} could not be loaded") if failed else "Off"
+        names = caption_labels(session.item)
+        if session.captions.preparing():
+            subtitle_shown = session.subtitle_stream_index
+            names = [_clip(f"{n} (loading)") if s["Index"] == subtitle_shown else n for s, n in zip(subs, names)]
+        options = [(tracks.OFF, off), *((track_option("s", s["Index"]), name) for s, name in zip(subs, names))]
         choices.append(_choice(CAPTIONS_CONTROL_ID, options, tracks.OFF if subtitle_shown is None else track_option("s", subtitle_shown)))
     else:
         hidden.append(CAPTIONS_CONTROL_ID)
