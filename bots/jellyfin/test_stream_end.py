@@ -377,6 +377,17 @@ def test_captions_that_were_showing_are_given_up_when_only_they_are_refused_afte
     assert len(rig.said()) == 1 and "could not show the English subtitles" in rig.said()[0], rig.said()
 
 
+def test_giving_up_captions_tells_the_apps_where_the_picture_goes_on():
+    stated = []
+
+    async def seek_and_listen(session):
+        session.sync_changed = lambda *, seeked=False: stated.append((seeked, session.subtitle_stream_index))
+        await session.seek(600.0)
+
+    _, playing = play_captions_refused_after(seek_and_listen)
+    assert playing and [captions for _, captions in stated].count(None) == 1 and stated[-1] == (True, None), stated
+
+
 def test_captions_that_were_showing_are_given_up_when_only_they_are_refused_after_a_quality_change():
     rig, playing = play_captions_refused_after(lambda session: session.set_quality(quality.Quality("small", WIDTH, HEIGHT, 90_000)))
     assert playing and rig.session.subtitle_stream_index is None, rig.said()
