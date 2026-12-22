@@ -35,7 +35,6 @@ UNDERRUN_REPORT_SECONDS = 30  # at most one underrun line per this long, however
 SKIP_DEBOUNCE_SECONDS = 0.4  # a seek goes out once no press has come for this long, so a burst is one restart of the transcode
 SEEK_END_SLACK_SECONDS = 1.0  # a target this close to the end would start a transcode too short to produce a frame, so it is the end
 START_RETRIES = 2  # fresh launches of a transcode that never produced a frame, before the stream counts as dropped
-HANG_TRIES = 2  # launches that give no picture in time before the party gives up; each costs the whole first-frame limit
 RESTART_WAITS = (0, 2, 5, 10, 15)  # seconds before each restart of a transcode that died mid-film; long enough in all for Jellyfin itself to restart
 STEADY_SECONDS = 60  # playing this long without a break makes all the restarts available again
 END_TOLERANCE_SECONDS = 15  # how far short of the runtime a clean ffmpeg exit may land and still count as the title ending
@@ -193,11 +192,11 @@ class WatchSession:
         """Whether a transcode is running and has shown a frame."""
         return self._pipeline is not None and self._frames_seen and not self._dropped
 
-    async def _launch_pipeline(self, start_seconds, *, restarted=False):
+    async def _launch_pipeline(self, start_seconds, *, restarted=False, patient=False):
         """Starts a fresh transcode without touching the running one; raises if it cannot."""
         return await pipeline.launch(
             self, start_seconds, subtitle_index=self.captions.burned_index(), audio_index=self.audio_stream_index,
-            restarted=restarted,
+            restarted=restarted, patient=patient,
         )
 
     @property
@@ -218,7 +217,9 @@ class WatchSession:
             self._seek_base = start_seconds
             self._segment_started_at = time.monotonic()
             return
-        launched = await self._launch_pipeline(start_seconds, restarted=self._recovering and self._captions_work)
+        launched = await self._launch_pipeline(
+            start_seconds, restarted=self._recovering and self._captions_work, patient=self._hangs == 1,
+        )
         if self.finished:
             # An emptied call stops the party without the control lock, so it can end while a transcode launches or the old one closes.
             await launched.close(self.bot.background)
@@ -252,7 +253,7 @@ class WatchSession:
         self._seek_base = start_seconds
         self.captions.request()
         await self.captions.settles_within(loading_screen.PATIENCE_SECONDS)
-        if self.finished or self._hold is not hold:
+        if self._hold is not hold:
             return  # stopped, moved on, or started meanwhile
         if not self.captions.held_back() or self.floor_lifted:
             await self._end_hold()
@@ -315,7 +316,7 @@ class WatchSession:
             while not done and self.paused and self.film_on_screen:  # a paused still is what the room asked to look at
                 done, _ = await asyncio.wait({waiting}, timeout=0.2)
             if not done:
-                screen = asyncio.ensure_future(loading_screen.show(self, "Loading"))
+                screen = asyncio.ensure_future(loading_screen.show(self, "Taking longer than usual" if self._hangs else "Loading"))
                 await waiting
         finally:
             for task in (waiting, screen):
@@ -480,7 +481,11 @@ class WatchSession:
         self._recovering = self._recovering or self._frames_seen
         if ended.hung:
             await self._after_hang(ended)
-            return
+        else:
+            await self._after_drop(ended)
+
+    async def _after_drop(self, ended):
+        """Retries, then restarts, then goes without the captions, then gives up."""
         if not self._recovering and self._start_retries < START_RETRIES:
             await self._retry_start(ended)
             return
@@ -498,16 +503,29 @@ class WatchSession:
             await self._end_after_drop()
 
     async def _after_hang(self, hung):
-        """One more try rather than the whole ladder, without the captions if they never gave a picture and so may be what hangs it."""
-        self._hangs += 1
-        if self._hangs >= HANG_TRIES:
-            async with self.control_lock:
-                if not self._is_over(hung):
+        """One patient try rather than the whole ladder; captions that never gave a picture may be what hangs it, so a last one goes without."""
+        await hung.stopped()  # before the next request, or Jellyfin encodes both
+        async with self.control_lock:
+            if self._is_over(hung):
+                return
+            self._hangs += 1
+            never_shown = self.captions.burned_index() is not None and not self._captions_work
+            try:
+                if self._hangs == 1:
+                    await self._teardown_pipeline()
+                    self.captions.forget_ready()
+                    await self._begin_title(self._seek_base)
+                elif self._hangs == 2 and never_shown:
+                    self._leave_out_subtitles()
+                    await self._start_pipeline(self._seek_base)
+                else:
                     await self._end_unplayable()
-        elif self.captions.burned_index() is not None and not self._captions_work:
-            await self._play_without_subtitles(hung)
-        else:
-            await self._retry_start(hung)
+                    return
+            except (StreamError, OSError):
+                await self._end_after_drop()
+                return
+        self.sync_changed(seeked=True)
+        await self.refresh_panel()
 
     async def _end_unplayable(self):
         """Ends a party Jellyfin gives no picture for, and says so; the position is kept, as for any other drop."""
@@ -556,10 +574,7 @@ class WatchSession:
         async with self.control_lock:
             if self._is_over(failed):
                 return
-            label = self._captions_given_up = self.subtitle_label
-            self.subtitle_stream_index = self.subtitle_label = None
-            self._start_retries = 0
-            print(f"jellyfin could not burn in {label!r} for {self.title!r}, trying without subtitles", file=sys.stderr)
+            self._leave_out_subtitles()
             try:
                 await self._start_pipeline(self._seek_base)
             except (StreamError, OSError):
@@ -567,6 +582,20 @@ class WatchSession:
                 return
         self.sync_changed(seeked=True)
         await self.refresh_panel()
+
+    def _leave_out_subtitles(self):
+        label = self._captions_given_up = self.subtitle_label
+        self.subtitle_stream_index = self.subtitle_label = None
+        self._start_retries = 0
+        print(f"jellyfin could not burn in {label!r} for {self.title!r}, trying without subtitles", file=sys.stderr)
+
+    async def go_back_to_tracks_shown(self):
+        """For a track change Jellyfin gave no picture for: the old picture is still playing, so its tracks are the choice again."""
+        self.audio_stream_index = self.tracks_shown[0]
+        self.captions.go_back_to(self.tracks_shown[1])
+        self.sync_changed()
+        await self.refresh_panel()
+        await self._say(f"jellyfin could not switch tracks for **{self.title}**, so it keeps playing as it was.")
 
     def _tell_captions_given_up(self):
         """Says so at the first picture, so a Jellyfin that is gone is not blamed on the captions; captions picked since then make it untrue."""
@@ -687,6 +716,7 @@ class WatchSession:
             return
         position = self.position_seconds
         previous = self.quality
+        self._hangs = 0
         await self._teardown_pipeline()
         try:
             await self.voice_session.unpublish_screen_share()

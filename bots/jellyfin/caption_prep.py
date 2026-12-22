@@ -82,6 +82,21 @@ class CaptionPrep:
         shown = session.tracks_shown[1] if session.tracks_shown else None
         return None if self._waits(shown) else shown
 
+    def forget_ready(self):
+        """Has the chosen track read out again: Jellyfin may have dropped what it once read."""
+        self._ready.discard(self._key())
+
+    async def read_again(self):
+        """Reads the chosen track out again while the picture plays on; whether it worked shows at the next transcode."""
+        stream = None if self._session.subtitle_stream_index is None else self._stream(self._session.subtitle_stream_index)
+        if stream is not None and needs_preparation(stream):
+            await prepare(self._session.item_id, stream)
+
+    def go_back_to(self, index):
+        """Makes `index` the chosen track again, for a change that could not be made."""
+        self._session.subtitle_stream_index = index
+        self._session.subtitle_label = None if index is None else tracks.label(self._stream(index))
+
     def request(self):
         """Starts preparing the chosen track unless it is ready or already on its way."""
         key = self._key()
@@ -120,9 +135,7 @@ class CaptionPrep:
     def _give_up(self, stream):
         session = self._session
         self._failed = session.item_id, tracks.label(stream)
-        index = self.burned_index()
-        session.subtitle_stream_index = index
-        session.subtitle_label = None if index is None else tracks.label(self._stream(index))
+        self.go_back_to(self.burned_index())
 
     def preparing(self):
         return self.held_back() and self._key() in self._tasks

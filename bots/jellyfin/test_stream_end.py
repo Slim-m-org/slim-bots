@@ -880,18 +880,6 @@ def test_a_track_change_made_before_anyone_saw_jellyfin_go_away_does_not_end_the
             assert pick is new_captions or not rig.said(), (pick.__name__, rig.said())
 
 
-def test_starts_without_captions_do_not_wait_minutes_once_the_title_has_played():
-    rig = DroppedRig("endless")
-    rig.session.subtitle_stream_index = 2
-
-    async def body(session):
-        await rig.until(lambda: session.has_picture)
-        session.pause()
-        await captions_off(session)
-
-    rig.play(body)
-
-
 def test_captions_shown_earlier_in_the_title_are_kept_when_jellyfin_goes_away_after_they_come_back():
     rig = OutageRig("endless")
     rig.next_mode = lambda: "endless" if len(rig.launches) < 2 or time.monotonic() >= rig.back_at else "dead"

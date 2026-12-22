@@ -6,20 +6,26 @@ import contextlib
 import sys
 import time
 
+import httpx
+
 import jellyfin_core
+import loading_screen
 import panel
 import pipeline
 import playback_progress
+import quality
+import transcode_feed
 from slimbots.testing import run_module_tests
-from test_caption_wait import Stdin, film, playing, real_pump, scenario, until
+from test_caption_wait import Stdin, film, playing, real_pump, scenario, text_track, until
 from test_resume import Patched
 
 LIMIT = 0.6
+PATIENT = 1.5
 
 
 @contextlib.contextmanager
 def limited(rig):
-    with real_pump(rig), Patched((pipeline, "FIRST_FRAME_SECONDS", LIMIT)):
+    with real_pump(rig), Patched((pipeline, "FIRST_FRAME_SECONDS", LIMIT)), Patched((pipeline, "SECOND_FRAME_SECONDS", PATIENT)):
         yield
 
 
@@ -57,7 +63,7 @@ async def test_a_film_that_never_gives_a_picture_is_tried_twice_and_the_room_is_
     with limited(rig), Patched((playback_progress, "report_position", report)):
         await rig.session.start(600.0)
         took = await gave_up(rig, jellyfin, within=6)
-    assert 2 * LIMIT <= took < 2 * LIMIT + 2, took
+    assert LIMIT + PATIENT <= took < LIMIT + PATIENT + 2, took
     assert jellyfin.starts() == [600, 600] and set(play_ids(jellyfin)) <= set(jellyfin.stopped), (jellyfin.starts(), jellyfin.stopped)
     assert reports[-1] == (600, False), reports
     assert rig.session.bot.client.edited[-1]["content"] == "film - jellyfin could not play it", rig.session.bot.client.edited
@@ -77,23 +83,23 @@ async def test_one_stuck_start_is_followed_by_a_picture(rig, jellyfin):
 
 
 @scenario(ready=True)
-async def test_captions_that_hang_the_start_are_left_out(rig, jellyfin):
+async def test_captions_that_hang_both_tries_are_left_out_of_a_third(rig, jellyfin):
     jellyfin.silent = lambda query: "SubtitleStreamIndex" in query
     with limited(rig):
         await rig.session.start(600.0)
         await until(lambda: rig.session.has_picture, seconds=5)
         await until(lambda: said(rig), seconds=2)
-    assert jellyfin.showing() == [None] and len(jellyfin.asked) == 2 and not rig.session.finished
+    assert jellyfin.showing() == [None] and len(jellyfin.asked) == 3 and not rig.session.finished
     assert "so it is playing without them" in said(rig)[-1], said(rig)
 
 
 @scenario(ready=True)
-async def test_a_stuck_film_with_captions_is_given_up_after_one_try_without_them(rig, jellyfin):
+async def test_a_stuck_film_is_given_up_after_a_last_try_without_captions_never_shown(rig, jellyfin):
     jellyfin.silent = lambda _query: True
     with limited(rig):
         await rig.session.start(600.0)
-        await gave_up(rig, jellyfin, within=6)
-    assert [q.get("SubtitleStreamIndex") for q in jellyfin.asked] == ["2", None]
+        await gave_up(rig, jellyfin, within=8)
+    assert [q.get("SubtitleStreamIndex") for q in jellyfin.asked] == ["2", "2", None]
     assert_told(rig)
 
 
@@ -119,7 +125,7 @@ async def test_a_seek_into_a_hang_tries_the_new_place_twice_and_keeps_the_captio
     with limited(rig):
         await seek_after_playing(rig, jellyfin, lambda _query: True)
         took = await gave_up(rig, jellyfin, within=6)
-    assert took < 2 * LIMIT + 2, took
+    assert took < LIMIT + PATIENT + 2, took
     assert jellyfin.starts() == [100, 3_000, 3_000] and [q.get("SubtitleStreamIndex") for q in jellyfin.asked] == ["2"] * 3
     assert set(play_ids(jellyfin)) <= set(jellyfin.stopped)
     assert_told(rig)
@@ -155,7 +161,7 @@ async def test_a_request_that_is_never_answered_does_not_hold_up_the_next_try(ri
     with limited(rig):
         await rig.session.start(600.0)
         took = await gave_up(rig, jellyfin, within=6)
-    assert took < 2 * LIMIT + 2 and jellyfin.starts() == [600, 600], (took, jellyfin.starts())
+    assert took < LIMIT + PATIENT + 2 and jellyfin.starts() == [600, 600], (took, jellyfin.starts())
     assert set(play_ids(jellyfin)) <= set(jellyfin.stopped), jellyfin.stopped
     assert_told(rig)
 
@@ -172,16 +178,255 @@ async def test_reading_the_captions_out_is_not_counted(rig, jellyfin):
 
 
 @scenario(choice="off", ready=True)
-async def test_captions_that_hang_a_change_mid_film_end_with_the_film_playing_without_them(rig, jellyfin):
+async def test_a_change_jellyfin_gives_no_picture_for_leaves_the_old_one_playing(rig, jellyfin):
     with limited(rig):
+        await rig.session.start(100.0)
+        await until(lambda: rig.session.has_picture)
+        old = rig.session._pipeline
+        jellyfin.silent = lambda query: "SubtitleStreamIndex" in query
+        async with rig.session.control_lock:
+            await rig.session.set_subtitle(2, "English")
+        await until(lambda: said(rig), seconds=10)
+    assert said(rig) == ["jellyfin could not switch tracks for **film**, so it keeps playing as it was."]
+    assert rig.session._pipeline is old and rig.session.has_picture and not rig.session.finished
+    assert rig.session.subtitle_stream_index is None and rig.session.subtitle_label is None
+    assert [q.get("SubtitleStreamIndex") for q in jellyfin.asked] == [None, "2", "2"]
+    assert jellyfin.most_open == 2 and jellyfin.showing() == [None], (jellyfin.most_open, jellyfin.showing())
+    assert len(jellyfin.prepared) == 2, "the captions were not read out again before the second try"
+
+
+def answering_late(jellyfin, seconds, captioned_only=False):
+    """Every stream is healthy and only slow to be answered."""
+    real = jellyfin.handler
+
+    async def handler(request):
+        if request.method == "GET" and request.url.path.endswith("/stream"):
+            if not captioned_only or b"SubtitleStreamIndex" in request.url.query:
+                await asyncio.sleep(seconds)
+        return await real(request)
+
+    return Patched((jellyfin_core, "TRANSPORT", httpx.MockTransport(handler)))
+
+
+@scenario(choice="off", ready=True)
+async def test_a_change_that_is_only_slow_is_made_on_the_second_try(rig, jellyfin):
+    with limited(rig):
+        await rig.session.start(100.0)
+        await until(lambda: rig.session.has_picture)
+        with answering_late(jellyfin, 1.5 * LIMIT, captioned_only=True):
+            async with rig.session.control_lock:
+                await rig.session.set_subtitle(2, "English")
+            await until(lambda: rig.session.tracks_shown[1] == 2 and rig.session.has_picture, seconds=10)
+    assert said(rig) == [] and jellyfin.showing() == ["2"] and jellyfin.most_open <= 2
+
+
+@contextlib.contextmanager
+def headings():
+    seen, real = [], loading_screen.show
+
+    async def show(session, heading):
+        seen.append(heading)
+        await real(session, heading)
+
+    with Patched((loading_screen, "show", show)):
+        yield seen
+
+
+async def slow_start_plays_with(rig, jellyfin, captions):
+    with limited(rig), headings() as seen, answering_late(jellyfin, 1.2), \
+            Patched((loading_screen, "PATIENCE_SECONDS", 0.2)):
+        await rig.session.start(5_400.0)
+        await until(lambda: rig.session.has_picture or rig.session.finished, seconds=8)
+    assert rig.session.has_picture and jellyfin.showing() == [captions] and said(rig) == [], (jellyfin.showing(), said(rig))
+    assert seen[0] == "Loading" and seen[-1] == "Taking longer than usual", seen
+
+
+@scenario(choice="off", ready=True)
+async def test_a_start_that_is_only_slow_plays_on_the_second_try(rig, jellyfin):
+    await slow_start_plays_with(rig, jellyfin, None)
+
+
+@scenario(ready=True)
+async def test_a_slow_start_keeps_the_text_captions_and_reads_them_out_again(rig, jellyfin):
+    await slow_start_plays_with(rig, jellyfin, "2")
+    assert len(jellyfin.prepared) == 2, jellyfin.prepared
+
+
+@scenario(ready=True, item=film(text_track(Codec="PGSSUB", IsTextSubtitleStream=False)))
+async def test_a_slow_start_keeps_the_picture_captions(rig, jellyfin):
+    await slow_start_plays_with(rig, jellyfin, "2")
+    assert jellyfin.prepared == []
+
+
+def open_at_each_start(jellyfin, stopping_takes=0.3):
+    """How many encodes Jellyfin had running as each stream was asked for, with a stop that takes a while to arrive."""
+    real, seen = jellyfin.handler, []
+
+    async def handler(request):
+        if request.method == "DELETE":
+            await asyncio.sleep(stopping_takes)
+        elif request.url.path.endswith("/stream"):
+            seen.append(len(jellyfin.open))
+        return await real(request)
+
+    return seen, Patched((jellyfin_core, "TRANSPORT", httpx.MockTransport(handler)))
+
+
+@scenario(choice="off", ready=True)
+async def test_a_stuck_encode_is_stopped_before_the_next_is_asked_for(rig, jellyfin):
+    jellyfin.silent = lambda _query: True
+    seen, traced = open_at_each_start(jellyfin)
+    with limited(rig), traced:
+        await rig.session.start(600.0)
+        await gave_up(rig, jellyfin, within=8)
+    assert seen == [0, 0], seen
+
+
+@scenario(choice="off", ready=True)
+async def test_a_stuck_candidate_is_stopped_before_the_next_is_asked_for(rig, jellyfin):
+    seen, traced = open_at_each_start(jellyfin)
+    with limited(rig), traced:
         await rig.session.start(100.0)
         await until(lambda: rig.session.has_picture)
         jellyfin.silent = lambda query: "SubtitleStreamIndex" in query
         async with rig.session.control_lock:
             await rig.session.set_subtitle(2, "English")
         await until(lambda: said(rig), seconds=10)
+    assert seen == [0, 1, 1], seen
+
+
+@scenario(choice="off", ready=True)
+async def test_a_client_that_cannot_be_made_gives_the_slot_back(rig, jellyfin):
+    real, failed = httpx.AsyncClient, []
+
+    def client(*args, **kwargs):
+        if not failed and getattr(kwargs.get("timeout"), "read", None) == transcode_feed.READ_SECONDS:
+            failed.append(True)
+            raise OSError(24, "Too many open files")
+        return real(*args, **kwargs)
+
+    with limited(rig), Patched((transcode_feed.httpx, "AsyncClient", client)):
+        await rig.session.start(600.0)
         await until(lambda: rig.session.has_picture, seconds=5)
-    assert jellyfin.showing() == [None] and not rig.session.finished and rig.session.subtitle_stream_index is None
+    assert failed and not rig.session.finished
+
+
+class HeaderThenNothing(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b"h"
+        await asyncio.Event().wait()
+
+
+@scenario(choice="off", ready=True)
+async def test_a_few_bytes_and_then_nothing_is_a_hang_too(rig, jellyfin):
+    real = jellyfin.handler
+    write = Stdin.write
+
+    async def handler(request):
+        answer = await real(request)
+        return httpx.Response(200, stream=HeaderThenNothing()) if request.url.path.endswith("/stream") else answer
+
+    def decode(stdin, chunk):
+        if chunk != b"h":  # a container header makes no picture
+            write(stdin, chunk)
+
+    with limited(rig), Patched((jellyfin_core, "TRANSPORT", httpx.MockTransport(handler))), Patched((Stdin, "write", decode)), \
+            Patched((transcode_feed, "STALL_SECONDS", 0.2)):
+        await rig.session.start(600.0)
+        took = await gave_up(rig, jellyfin, within=8)
+    assert LIMIT + PATIENT <= took and jellyfin.starts() == [600, 600], (took, jellyfin.starts())
+    assert_told(rig)
+
+
+@scenario(choice="off", ready=True)
+async def test_silence_after_a_picture_is_still_a_drop(rig, jellyfin):
+    with limited(rig), Patched((transcode_feed, "STALL_SECONDS", 0.3)):
+        await rig.session.start(600.0)
+        await until(lambda: len(jellyfin.asked) == 2, seconds=5)
+
+
+async def second_try_then(rig, jellyfin, act):
+    """`act` during the second try of a place gives whatever it asks for two tries of its own."""
+    jellyfin.silent = lambda _query: len(jellyfin.asked) <= 3
+    with limited(rig):
+        await rig.session.start(600.0)
+        await until(lambda: len(jellyfin.asked) == 2, seconds=5)
+        async with rig.session.control_lock:
+            await act(rig.session)
+        await until(lambda: rig.session.has_picture or rig.session.finished, seconds=8)
+    assert rig.session.has_picture and len(jellyfin.asked) == 4, (len(jellyfin.asked), said(rig))
+
+
+@scenario(choice="off", ready=True)
+async def test_a_seek_during_the_second_try_gets_both_tries_again(rig, jellyfin):
+    await second_try_then(rig, jellyfin, lambda session: session.seek(900.0))
+
+
+@scenario(choice="off", ready=True)
+async def test_a_quality_change_during_the_second_try_gets_both_tries_again(rig, jellyfin):
+    await second_try_then(rig, jellyfin, lambda session: session.set_quality(quality.PRESETS["low"]))
+
+
+@scenario(choice="off", ready=True)
+async def test_a_hang_that_a_seek_has_overtaken_is_not_counted(rig, jellyfin):
+    jellyfin.silent = lambda _query: True
+    real = jellyfin.handler
+
+    async def handler(request):
+        if request.method == "DELETE":
+            await asyncio.sleep(0.5)
+        return await real(request)
+
+    with limited(rig), Patched((jellyfin_core, "TRANSPORT", httpx.MockTransport(handler))):
+        await rig.session.start(600.0)
+        hung = rig.session._pipeline
+        await until(lambda: hung.hung, seconds=3)
+        await asyncio.sleep(0.2)  # the pump has seen the end, and the stop it waits for is on its way
+        async with rig.session.control_lock:
+            await rig.session.seek(900.0)
+        await asyncio.sleep(0.6)
+        assert rig.session._hangs == 0 and not rig.session.finished
+
+
+async def limits_of_launches(rig, act):
+    seen, real = [], rig.session._launch_pipeline
+
+    async def launch(*args, **kwargs):
+        launched = await real(*args, **kwargs)
+        seen.append(launched._limit)
+        return launched
+
+    rig.session._launch_pipeline = launch
+    with limited(rig):
+        await act(rig.session)
+    return seen
+
+
+@scenario(ready=True)
+async def test_captions_never_shown_get_the_patient_try_after_a_seek_and_in_the_next_title(rig, jellyfin):
+    jellyfin.silent = lambda _query: True
+
+    async def act(session):
+        await session.start(600.0)
+        await until(lambda: len(jellyfin.asked) == 2, seconds=5)
+        async with session.control_lock:
+            await session.seek(900.0)
+        await until(lambda: len(jellyfin.asked) == 4, seconds=8)
+        async with session.control_lock:
+            await session.play_item(film(item_id="m2"))
+        await until(lambda: len(jellyfin.asked) == 6, seconds=8)
+
+    assert await limits_of_launches(rig, act) == [LIMIT, PATIENT] * 3
+    assert [q.get("SubtitleStreamIndex") for q in jellyfin.asked] == ["2"] * 6
+
+
+@scenario()
+async def test_a_stop_within_the_quiet_second_starts_nothing(rig, jellyfin):
+    starting = asyncio.ensure_future(rig.session.start(600.0))
+    await asyncio.sleep(0.3)
+    await rig.session.stop(announce=False)
+    await starting
+    assert rig.session._screen_task is None and jellyfin.asked == [] and not rig.session.holding
 
 
 @scenario(choice="off", ready=True)

@@ -24,9 +24,11 @@ _superseded = set()  # holds the tasks, which asyncio would otherwise be free to
 
 class ReadAhead:
     """A byte-capped queue between the download and ffmpeg: `put` waits while it is full, `get` gives None once it is closed and empty.
-    `get` raises TimeoutError when it has nothing to give and, data having begun, none has come for STALL_SECONDS."""
+    `get` raises TimeoutError when it has nothing to give and, data having begun, none has come for STALL_SECONDS.
+    While `starting` says no picture has come yet, silence is left to the first-frame limit."""
 
-    def __init__(self, limit):
+    def __init__(self, limit, starting=lambda: False):
+        self._starting = starting
         self._limit = limit
         self._chunks = collections.deque()
         self._held = 0
@@ -44,8 +46,15 @@ class ReadAhead:
 
     async def get(self):
         async with self._changed:
-            async with asyncio.timeout_at(self._quiet_until):
-                await self._changed.wait_for(lambda: self._chunks or self._closed)
+            while True:
+                try:
+                    async with asyncio.timeout_at(self._quiet_until):
+                        await self._changed.wait_for(lambda: self._chunks or self._closed)
+                    break
+                except TimeoutError:
+                    if not self._starting():
+                        raise
+                    self._quiet_until = asyncio.get_running_loop().time() + STALL_SECONDS
             if not self._chunks:
                 return None
             chunk = self._chunks.popleft()
@@ -83,6 +92,7 @@ class Turn:
         self._gate = gate
         self._held = False
         self.sent = asyncio.Event()
+        self.awaiting_picture = False
 
     async def take(self):
         if self._gate is not None:
@@ -101,9 +111,13 @@ async def _ask(url, turn):
     """Sends the request once the gate lets it, which is when the one before it has been answered or given up on; cancelled while
     waiting it is never sent."""
     await turn.take()
-    client = httpx.AsyncClient(
-        transport=jellyfin_core.TRANSPORT, timeout=httpx.Timeout(READ_SECONDS, connect=CONNECT_SECONDS), follow_redirects=False,
-    )
+    try:
+        client = httpx.AsyncClient(
+            transport=jellyfin_core.TRANSPORT, timeout=httpx.Timeout(READ_SECONDS, connect=CONNECT_SECONDS), follow_redirects=False,
+        )
+    except BaseException:
+        turn.give_back()
+        raise
     asked = asyncio.ensure_future(client.send(client.build_request("GET", url, headers=_headers()), stream=True))
     asked.add_done_callback(lambda _: turn.give_back())
     try:
@@ -143,9 +157,10 @@ async def _write(ahead, stdin):
 async def feed(url, stdin, *, turn=None):
     """Streams the transcode at `url` into `stdin`, reading ahead of it, and closes it when the body ends, fails or goes silent.
     ffmpeg reads either as the end of its input, so the session sees a dropped stream or a start that never produced a frame."""
-    ahead = ReadAhead(AHEAD_BYTES)
+    turn = turn or Turn()
+    ahead = ReadAhead(AHEAD_BYTES, starting=lambda: turn.awaiting_picture)
     tasks = [
-        asyncio.ensure_future(_download(url, ahead, turn or Turn())),
+        asyncio.ensure_future(_download(url, ahead, turn)),
         asyncio.ensure_future(_write(ahead, stdin)),
     ]
     try:
