@@ -723,6 +723,8 @@ class OutageRig(DroppedRig):
         super().__init__(first)
         self.back_at = time.monotonic() + 3600
         self.session.audio_stream_index, self.session.subtitle_stream_index, self.session.subtitle_label = 1, 2, "English"
+        self.session.caption_choice = "eng"
+        self.session.item["MediaStreams"].append({"Type": "Subtitle", "Index": 2, "Language": "eng"})
 
     def next_mode(self):
         if not self.launches:
@@ -777,10 +779,8 @@ def test_an_audio_track_picked_while_jellyfin_is_away_plays_once_it_is_back():
 
 def test_picking_the_audio_that_already_plays_does_not_cost_the_captions_when_jellyfin_goes_away():
     rig = OutageRig("endless")
-    rig.session.audio_stream_index, rig.session.caption_choice = None, "eng"
-    rig.session.item["MediaStreams"] += [
-        {"Type": "Audio", "Index": 1, "IsDefault": True, "Language": "jpn"}, {"Type": "Subtitle", "Index": 2, "Language": "eng"},
-    ]
+    rig.session.audio_stream_index = None
+    rig.session.item["MediaStreams"].append({"Type": "Audio", "Index": 1, "IsDefault": True, "Language": "jpn"})
 
     async def pick_then_seek(session):
         await session.set_audio(1)
@@ -789,6 +789,64 @@ def test_picking_the_audio_that_already_plays_does_not_cost_the_captions_when_je
 
     assert rig.plays_on_after(pick_then_seek), rig.said()
     assert_captions_kept(rig)
+
+
+async def captions_off(session):
+    await session.set_subtitle(None, None)
+
+
+async def another_audio(session):
+    await session.set_audio(3)
+
+
+async def new_captions(session):
+    await session.set_subtitle(4, "French")
+
+
+def then_seek(pick):
+    async def act(session):
+        await pick(session)
+        await session.seek(600.0)
+
+    return act
+
+
+def test_a_track_change_made_before_anyone_saw_jellyfin_go_away_does_not_end_the_party():
+    for pick, audio, captions in ((captions_off, 1, (None,)), (another_audio, 3, (2,)), (new_captions, 1, (4, None))):
+        for act in (pick, then_seek(pick)):
+            rig = OutageRig("endless")
+            assert rig.plays_on_after(act), (pick.__name__, rig.launches, rig.said())
+            assert rig.session.audio_stream_index == audio and rig.session.subtitle_stream_index in captions, (pick.__name__, rig.said())
+            assert pick is new_captions or not rig.said(), (pick.__name__, rig.said())
+
+
+def test_starts_without_captions_do_not_wait_minutes_once_the_title_has_played():
+    rig = DroppedRig("endless")
+    rig.session.subtitle_stream_index = 2
+
+    async def body(session):
+        await rig.until(lambda: session.has_picture)
+        session.pause()
+        await captions_off(session)
+
+    rig.play(body)
+    assert rig.first_chunk_seconds == [None, pipeline.QUICK_FIRST_CHUNK_SECONDS], rig.first_chunk_seconds
+
+
+def test_a_track_change_over_a_jellyfin_that_never_comes_back_still_ends_the_party():
+    for pick, last_ones_without in ((captions_off, 0), (another_audio, 1)):
+        rig = OutageRig("endless")
+
+        async def body(session):
+            await rig.until(lambda: session.has_picture)
+            async with session.control_lock:
+                await then_seek(pick)(session)
+            await rig.until(lambda: session.finished)
+            return session.finished
+
+        assert rig.play(body, rig.WAITS), f"{pick.__name__}: the party went on restarting"
+        assert rig.launches.count(600.0) == 1 + stream_session.START_RETRIES + len(rig.WAITS[2]) + last_ones_without, (pick.__name__, rig.launches)
+        assert any("dropped" in text for text in rig.said()) and rig.reports[-1] == (600.0, False), (rig.said(), rig.reports)
 
 
 def test_seeks_while_jellyfin_stays_away_do_not_add_restarts():

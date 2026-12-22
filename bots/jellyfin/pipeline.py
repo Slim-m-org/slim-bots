@@ -57,7 +57,7 @@ def frame_byte_size(width, height):
 
 class Pipeline:
     """A launched transcode. `first_frame` is the one frame `ready` read to learn that it works, for the pump to show first,
-    `start` the place in the title it begins at, `reached` that of the last frame shown, and `restarted` says it replaces a dead one that was playing these tracks."""
+    `start` the place in the title it begins at, `reached` that of the last frame shown, and `restarted` says it replaces a dead one that was playing with these captions."""
 
     def __init__(self, process, audio_pipe, feed_task, play_session_id, frame_bytes, *, restarted=False):
         self.process = process

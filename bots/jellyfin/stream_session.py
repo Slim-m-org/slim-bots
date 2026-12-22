@@ -101,7 +101,7 @@ class WatchSession:
         self.audio_stream_index = tracks.pick_audio(item, self.audio_choice)
         self._pick_subtitle()
         self._start_retries = self._restarts = self._empty_restarts = 0  # each title gets all of its own
-        self._working_tracks = None  # the last audio and captions that gave a picture of this title
+        self._working_captions = ()  # the last captions that gave a picture of this title, and None: no captions work wherever it played
         self._recovering = False  # from a drop until the next picture, whatever is launched in between
         self._captions_given_up = None  # the label of captions left out, until a picture proves the title plays without them
 
@@ -187,12 +187,10 @@ class WatchSession:
         )
 
     @property
-    def _tracks_work(self):
-        """Whether the audio heard and the captions chosen now are the ones that last gave a picture of this title."""
-        if self._working_tracks is None:
-            return False
-        audio_index, subtitle_index = self._working_tracks
-        return subtitle_index == self.subtitle_stream_index and self._heard(audio_index) == self._heard(self.audio_stream_index)
+    def _captions_work(self):
+        """Whether this title gave a picture with the captions chosen now, or at all if none are: a start that fails then means Jellyfin is away.
+        The audio does not count, since captions are read out of the file and burned in the same under every audio track."""
+        return self.subtitle_stream_index in self._working_captions
 
     def _heard(self, audio_index):
         """The index of the audio that `audio_index` plays: None is Jellyfin's own pick, which a member can also choose by name."""
@@ -206,10 +204,9 @@ class WatchSession:
             self._seek_base = start_seconds
             self._segment_started_at = time.monotonic()
             return
-        nothing_to_read_out = self._tracks_work or (self._recovering and self.subtitle_stream_index is None)
         launched = await self._launch_pipeline(
-            start_seconds, restarted=self._recovering and nothing_to_read_out,
-            first_chunk_seconds=pipeline.QUICK_FIRST_CHUNK_SECONDS if nothing_to_read_out else None,
+            start_seconds, restarted=self._recovering and self._captions_work,
+            first_chunk_seconds=pipeline.QUICK_FIRST_CHUNK_SECONDS if self._captions_work else None,
         )
         if self.finished:
             # An emptied call stops the party without the control lock, so it can end while a transcode launches.
@@ -273,7 +270,7 @@ class WatchSession:
                 clock.begin()
                 self._segment_started_at = time.monotonic()
                 self._frames_seen = True
-                self._working_tracks, self._recovering = self.tracks_shown, False
+                self._working_captions, self._recovering = (None, self.tracks_shown[1]), False
                 self._start_retries = 0
                 self._tell_captions_given_up()
             due = frame_index * frame_interval
@@ -384,12 +381,12 @@ class WatchSession:
         if not self._recovering and self._start_retries < START_RETRIES:
             await self._retry_start(ended)
             return
-        # Tracks that worked get the restarts first: Jellyfin is likely away, unless sound did come, which is a place past the last picture.
-        away = self._tracks_work and not self._media_clock.pushed
+        # Captions that worked get the restarts first: Jellyfin is likely away, unless sound did come, which is a place past the last picture.
+        away = self._captions_work and not self._media_clock.pushed
         self._recovering = self._recovering or away
         spent = self._restarts >= len(RESTART_WAITS)
         # Jellyfin can start to refuse captions that worked, so the last launch before the end is one without them.
-        give_up_captions = spent if self._recovering else not self._tracks_work
+        give_up_captions = spent if self._recovering else not self._captions_work
         if self.subtitle_stream_index is not None and give_up_captions:
             await self._play_without_subtitles(ended)
         elif self._recovering:
