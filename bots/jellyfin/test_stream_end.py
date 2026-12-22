@@ -200,6 +200,7 @@ def test_a_title_that_fails_without_captions_too_still_ends():
     rig, launches, alive = play_with_refused_captions(works_without=False)
     assert not alive
     assert [captioned for _, captioned in launches].count(False) == 1 + stream_session.START_RETRIES, launches
+    assert not any("without" in text for text in rig.said()), f"said it plays on when it never did: {rig.said()}"
 
 
 def test_failed_starts_do_not_pin_the_default_executor():
@@ -229,6 +230,7 @@ class DroppedRig(Rig):
         self.start = start
         self.launches = []
         self.urls = []
+        self.first_chunk_seconds = []
         real = self.session._launch_pipeline
         # No sound stream, so a stand-in that goes silent does not hold its first picture for sound.
         self.session.item["MediaStreams"] = [{"Type": "Video", "RealFrameRate": 30}]
@@ -240,6 +242,7 @@ class DroppedRig(Rig):
 
         def feed(url, stdin, **how):
             self.urls.append(url)
+            self.first_chunk_seconds.append(how["first_chunk_seconds"])
             return closed_feed(url, stdin, **how)
 
         self.session._launch_pipeline = launch
@@ -336,13 +339,104 @@ def test_steady_playback_earns_the_restarts_back():
     assert not rig.play(body, (stream_session, "STEADY_SECONDS", LAST_FRAME)), rig.launches
 
 
+def captions_in(rig):
+    return ["SubtitleStreamIndex=2" in url for url in rig.urls]
+
+
 def test_captions_that_were_showing_are_not_given_up_when_a_restart_gets_no_picture():
     rig = DroppedRig("midstream", "dead")
     rig.session.subtitle_stream_index, rig.session.subtitle_label = 2, "English"
     rig.play_out()
-    assert rig.session.finished and len(rig.launches) == 4, rig.launches
-    assert all("SubtitleStreamIndex=2" in url for url in rig.urls), rig.urls
-    assert not any("without" in text for text in rig.said()), rig.said()
+    assert rig.session.finished and captions_in(rig) == [True] * 4 + [False], rig.urls
+    assert len(rig.said()) == 1 and "dropped" in rig.said()[0], f"a Jellyfin that is gone is not about the captions: {rig.said()}"
+
+
+def play_captions_refused_after(act):
+    """Captions 2 play until `act(session)`; from then on Jellyfin refuses every launch with them and plays one without."""
+    rig = DroppedRig("endless")
+    session = rig.session
+    session.subtitle_stream_index, session.subtitle_label = 2, "English"
+    rig.next_mode = lambda: "dead" if rig.launches and session.subtitle_stream_index is not None else "endless"
+
+    async def body(_session):
+        await rig.until(lambda: session.has_picture)
+        async with session.control_lock:
+            await act(session)
+        await rig.until(lambda: session.finished or session.has_picture)
+        await asyncio.sleep(0.1)
+        return session.has_picture and not session.finished
+
+    return rig, rig.play(body)
+
+
+def test_captions_that_were_showing_are_given_up_when_only_they_are_refused_after_a_seek():
+    rig, playing = play_captions_refused_after(lambda session: session.seek(600.0))
+    assert playing, f"refused captions ended the party: {rig.said()}"
+    assert captions_in(rig) == [True] * (len(rig.urls) - 1) + [False] and len(rig.urls) == 2 + stream_session.START_RETRIES + 3 + 1, rig.urls
+    assert rig.launches[1:] == [600.0] * (len(rig.launches) - 1), rig.launches
+    assert len(rig.said()) == 1 and "could not show the English subtitles" in rig.said()[0], rig.said()
+
+
+def test_captions_that_were_showing_are_given_up_when_only_they_are_refused_after_a_quality_change():
+    rig, playing = play_captions_refused_after(lambda session: session.set_quality(quality.Quality("small", WIDTH, HEIGHT, 90_000)))
+    assert playing and rig.session.subtitle_stream_index is None, rig.said()
+    assert len(rig.said()) == 1 and "could not show the English subtitles" in rig.said()[0], rig.said()
+
+
+def test_captions_picked_again_before_the_last_launch_shows_a_picture_are_not_called_impossible():
+    rig = DroppedRig("midstream")
+    session = rig.session
+    session.subtitle_stream_index, session.subtitle_label = 2, "English"
+    rig.next_mode = lambda: "midstream" if not rig.launches else "endless" if len(rig.launches) >= 5 else "dead"
+
+    async def body(_session):
+        real = session.refresh_panel
+
+        async def pick_again():
+            session.refresh_panel = real
+            async with session.control_lock:
+                await session.set_subtitle(2, "English")
+
+        session.refresh_panel = pick_again
+        await rig.until(lambda: session.finished or (len(rig.launches) > 5 and session.has_picture))
+        await asyncio.sleep(0.1)
+        return session.finished
+
+    assert not rig.play(body) and captions_in(rig)[-2:] == [False, True], rig.urls
+    assert rig.said() == [], rig.said()
+
+
+def test_a_note_about_captions_that_cannot_be_sent_does_not_stop_the_bot():
+    failures = []
+
+    async def seek_without_a_channel(session):
+        async def refused(*_args, **_kwargs):
+            raise RuntimeError("no such channel")
+
+        session.bot.client.send = refused
+        asyncio.get_running_loop().set_exception_handler(lambda _loop, context: failures.append(context))
+        real = session.bot.background
+
+        def watched(coro, **how):
+            task = real(coro, **how)
+            task.add_done_callback(lambda done: None if done.cancelled() or done.exception() is None else failures.append(done.exception()))
+            return task
+
+        session.bot.background = watched
+        await session.seek(600.0)
+
+    try:
+        _, playing = play_captions_refused_after(seek_without_a_channel)
+    finally:
+        vars(jellyfin.bot).pop("background", None)
+    assert playing and not failures, failures
+
+
+def test_the_last_launch_without_captions_does_not_wait_minutes_for_a_silent_jellyfin():
+    rig = DroppedRig("midstream", "dead")
+    rig.session.subtitle_stream_index, rig.session.subtitle_label = 2, "English"
+    rig.play_out()
+    assert not captions_in(rig)[-1] and rig.first_chunk_seconds[-1] == pipeline.RESTART_FIRST_CHUNK_SECONDS, rig.first_chunk_seconds
 
 
 def test_a_stall_is_time_the_room_did_not_see_so_it_neither_skips_ahead_nor_finishes_the_film():
@@ -490,7 +584,7 @@ def test_seeks_while_jellyfin_stays_away_do_not_add_restarts():
         return session.finished
 
     assert rig.play(body, rig.WAITS), "the party went on restarting"
-    assert len(rig.launches) <= 1 + 3 + len(rig.WAITS[2]), rig.launches
+    assert len(rig.launches) <= 1 + 3 + len(rig.WAITS[2]) + 1 and captions_in(rig).count(False) <= 1, rig.launches
     assert not any("without" in text for text in rig.said()) and not rig.reports[-1][1], (rig.said(), rig.reports)
 
 

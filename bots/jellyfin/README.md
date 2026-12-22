@@ -141,13 +141,14 @@ posted publicly instead, so an error is never lost.
   It also ends when two restarts in a row exit cleanly with nothing past the last picture, which is a listed runtime that is too long.
   Any other end of the stream (a cut connection, a crash, Jellyfin going silent) starts the transcode again from the last picture shown, with the same audio and captions; a paused party stays paused.
   There are up to five restarts, after 0, 2, 5, 10 and 15 seconds, which covers Jellyfin itself restarting, and a minute of steady playback makes all five available again.
-  When they run out the party stops with "the stream dropped", reports the position it reached, and leaves the title unwatched; `!watch` resumes it.
-  Silence counts once `ffmpeg` has had nothing to read for 15 seconds, so whatever was read ahead plays first. Before the first data the wait stays at five minutes, since the first use of a caption track needs it, or 30 seconds in a restart.
+  When they run out with captions on, one last launch goes without them, since Jellyfin can start to refuse captions that worked, for example after a library scan moved the tracks.
+  If that gives no picture either, or there were no captions, the party stops with "the stream dropped", reports the position it reached, and leaves the title unwatched; `!watch` resumes it.
+  Silence counts once `ffmpeg` has had nothing to read for 15 seconds, so whatever was read ahead plays first. Before the first data the wait stays at five minutes, since the first use of a caption track needs it, or 30 seconds in a restart with tracks that worked or without captions.
   The room's position holds still from the drop until the restart.
-  A seek, a quality change or another track picked before the picture is back starts at once and then uses the restarts that are left, so it neither ends the party nor costs the captions.
+  A seek, a quality change or another track picked before the picture is back starts at once and then uses the restarts that are left, so it neither ends the party nor costs the captions while any are left.
   New captions picked in that time are given up only once the restarts have run out.
   A transcode that dies before its first frame is launched again from the same position up to twice first, since Jellyfin refusing one is what a burst of seeks does.
-  With tracks that already gave a picture, the restarts follow, since then Jellyfin is away and not refusing the captions.
+  With tracks that already gave a picture, the restarts follow, since then Jellyfin is more likely away than refusing the captions.
   A title with no audio stream keeps playing its video in silence.
 - Skips: Back and Forward presses fold into one seek to where they add up, which goes out once none has come for 0.4 seconds, so a burst costs one transcode instead of one per press.
 - A replaced transcode is ended at Jellyfin at once (`DELETE /Videos/ActiveEncodings`, which needs the device and play session the stream was asked for with).
@@ -177,7 +178,7 @@ posted publicly instead, so an error is never lost.
   The first use of a caption track can take minutes on a large file while Jellyfin reads it out, and the old picture plays through that too.
 - A stream with burned-in subtitles is asked for with `CopyTimestamps=true`.
   Without it Jellyfin 12 stamps the sound from zero and the picture from the seek position for a text track, so captions turned on 41 minutes in froze the picture on one frame.
-- When Jellyfin refuses to start a stream with a subtitle track, the title goes on without subtitles and the bot says so in the channel.
+- When Jellyfin refuses to start a stream with a subtitle track, the title goes on without subtitles and the bot says so in the channel once there is a picture.
   One known cause: a file mixing text and picture (PGS) subtitles, in a library whose "Allow embedded subtitles" is not "Allow all".
   Jellyfin 12.4 then skips the hidden tracks when it counts, tries to save a picture track as text, and no subtitle in that file works.
   Setting it to "Allow all" and rescanning the library should avoid that; it has not been tried here.

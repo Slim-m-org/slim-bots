@@ -105,6 +105,7 @@ class WatchSession:
         self._pick_subtitle()
         self._working_tracks = None  # the last audio and captions that gave a picture of this title
         self._recovering = False  # from a drop until the next picture, whatever is launched in between
+        self._captions_given_up = None  # the label of captions left out, until a picture proves the title plays without them
 
     def _pick_subtitle(self):
         """Resolves the standing caption choice against this title, so the captions picked for one episode carry to the next."""
@@ -198,7 +199,8 @@ class WatchSession:
             self._seek_base = start_seconds
             self._segment_started_at = time.monotonic()
             return
-        launched = await self._launch_pipeline(start_seconds, restarted=self._recovering and self._tracks_work)
+        nothing_to_read_out = self._tracks_work or self.subtitle_stream_index is None
+        launched = await self._launch_pipeline(start_seconds, restarted=self._recovering and nothing_to_read_out)
         if self.finished:
             # An emptied call stops the party without the control lock, so it can end while a transcode launches.
             await launched.close(self.bot.background)
@@ -263,6 +265,7 @@ class WatchSession:
                 self._frames_seen = True
                 self._working_tracks, self._recovering = self.tracks_shown, False
                 self._start_retries = 0
+                self._tell_captions_given_up()
             due = frame_index * frame_interval
             frame_index += 1
             if await wait_for_frame(clock, due, stop=lambda: self.paused):
@@ -366,17 +369,18 @@ class WatchSession:
         if not self._recovering and self._start_retries < START_RETRIES:
             await self._retry_start(ended)
             return
-        # Tracks that worked are not what fails now: Jellyfin is away, unless sound did come, which is a place past the last picture.
+        # Tracks that worked get the restarts first: Jellyfin is likely away, unless sound did come, which is a place past the last picture.
         away = self._tracks_work and not self._media_clock.pushed
+        self._recovering = self._recovering or away
         spent = self._restarts >= len(RESTART_WAITS)
-        if self.subtitle_stream_index is not None and not self._tracks_work and (spent or not self._recovering):
+        # Jellyfin can start to refuse captions that worked, so the last launch before the end is one without them.
+        give_up_captions = spent if self._recovering else not self._tracks_work
+        if self.subtitle_stream_index is not None and give_up_captions:
             await self._play_without_subtitles(ended)
-            return
-        if self._recovering or away:
-            self._recovering = True
+        elif self._recovering:
             await self._restart_dropped(ended)
-            return
-        await self._end_after_drop()
+        else:
+            await self._end_after_drop()
 
     async def _restart_dropped(self, dropped):
         """Goes on from the last picture shown with the tracks chosen; one that keeps dying ends the party.
@@ -417,19 +421,30 @@ class WatchSession:
         async with self.control_lock:
             if self.finished or failed is not self._pipeline:
                 return
-            label, self.subtitle_stream_index, self.subtitle_label = self.subtitle_label, None, None
+            label = self._captions_given_up = self.subtitle_label
+            self.subtitle_stream_index = self.subtitle_label = None
             self._start_retries = 0
-            print(f"jellyfin could not burn in {label!r} for {self.title!r}, playing without subtitles", file=sys.stderr)
+            print(f"jellyfin could not burn in {label!r} for {self.title!r}, trying without subtitles", file=sys.stderr)
             try:
                 await self._start_pipeline(self._seek_base)
             except (StreamError, OSError):
                 await self._end_after_drop()
                 return
-        with contextlib.suppress(Exception):
-            await self.bot.client.send(
-                self.text_channel_id, f"jellyfin could not show the {label} subtitles for **{self.title}**, so it is playing without them.",
-            )
+        self.sync_changed(seeked=True)
         await self.refresh_panel()
+
+    def _tell_captions_given_up(self):
+        """Says so at the first picture, so a Jellyfin that is gone is not blamed on the captions; captions picked since then make it untrue."""
+        label, self._captions_given_up = self._captions_given_up, None
+        if label is None or self.subtitle_stream_index is not None:
+            return
+        text = f"jellyfin could not show the {label} subtitles for **{self.title}**, so it is playing without them."
+        self.bot.background(self._say(text), name=f"jellyfin-captions-given-up-{self.voice_channel_id}")
+
+    async def _say(self, text):
+        """A note in the text channel; one that cannot be sent is not worth stopping the picture for."""
+        with contextlib.suppress(Exception):
+            await self.bot.client.send(self.text_channel_id, text)
 
     async def _exit_code(self, process):
         try:
