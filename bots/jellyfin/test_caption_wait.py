@@ -77,6 +77,14 @@ class Forever(httpx.AsyncByteStream):
         await asyncio.Event().wait()
 
 
+class Silent(httpx.AsyncByteStream):
+    """A transcode whose encoder is stuck: the answer stays open and no byte of it comes."""
+
+    async def __aiter__(self):
+        await asyncio.Event().wait()
+        yield b""
+
+
 class SlowJellyfin:
     """As Jellyfin 12.4: a burn-in of an unread text track waits for the extraction, which a dropped connection does not cancel,
     and its encoding exists, so can be stopped, only once the request is answered."""
@@ -94,6 +102,7 @@ class SlowJellyfin:
         self.most_unanswered = 0
         self.stopped = []
         self.images = 0
+        self.silent = lambda _query: False
 
     async def handler(self, request):
         query = dict(urllib.parse.parse_qsl(request.url.query.decode()))
@@ -127,7 +136,7 @@ class SlowJellyfin:
         finally:
             self.unanswered -= 1
         self._encode(query)
-        return httpx.Response(200, stream=Forever())
+        return httpx.Response(200, stream=Silent() if self.silent(query) else Forever())
 
     def _encode(self, query):
         self.open.add(query["PlaySessionId"])
@@ -669,7 +678,7 @@ async def test_waiting_behind_an_earlier_request_does_not_use_up_a_seeks_time(ri
         return await real(request)
 
     with real_pump(rig), Patched((jellyfin_core, "TRANSPORT", httpx.MockTransport(handler))), \
-            Patched((pipeline, "QUICK_FIRST_CHUNK_SECONDS", 2.0)):
+            Patched((pipeline, "FIRST_FRAME_SECONDS", 2.0)):
         await rig.session.start(100.0)
         await until(lambda: rig.session.has_picture)
         slow.append(True)

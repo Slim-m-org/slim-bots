@@ -12,6 +12,7 @@ import tracks
 
 # The measured case took 85 s for 11.8 GB, so this covers a film of about 80 GB; Jellyfin itself gives up after 30 minutes.
 PREPARE_SECONDS = 600
+AGAIN_SECONDS = 120  # for a track that was ready moments ago, so it is mostly there already
 RETRY_SECONDS = 5
 # A proxy that stops waiting, or a Jellyfin restarting, says nothing about the track, so it is asked for again.
 TRY_AGAIN = (502, 503, 504, 524)
@@ -22,30 +23,32 @@ def needs_preparation(stream):
     return bool(stream.get("IsTextSubtitleStream")) and not stream.get("IsExternal")
 
 
-async def prepare(item_id, stream):
+async def prepare(item_id, stream, seconds=None):
     """None once Jellyfin has the track ready, else why it does not. Jellyfin goes on reading even if this stops waiting."""
     headers = {"Authorization": jellyfin_core.jellyfin_auth_header(), "User-Agent": jellyfin_core.USER_AGENT}
     url = jellyfin_core.build_subtitle_url(item_id, stream)
-    last = None
+    last, seconds = None, seconds or PREPARE_SECONDS
     try:
-        async with asyncio.timeout(PREPARE_SECONDS):
-            async with httpx.AsyncClient(transport=jellyfin_core.TRANSPORT, timeout=httpx.Timeout(None, connect=15), follow_redirects=False) as client:
-                while True:
-                    try:
-                        async with client.stream("GET", url, headers=headers) as response:
-                            if response.status_code == 200:
-                                return None
-                            problem = f"jellyfin answered {response.status_code}"
-                        if response.status_code not in TRY_AGAIN:
-                            return problem
-                    except httpx.TransportError as err:
-                        problem = f"{type(err).__name__}: {err}"
-                    if last is None:
-                        print(f"jellyfin subtitle request failed, asking again: {problem}", file=sys.stderr)
-                    last = problem
-                    await asyncio.sleep(RETRY_SECONDS)
+        async with (
+            asyncio.timeout(seconds),
+            httpx.AsyncClient(transport=jellyfin_core.TRANSPORT, timeout=httpx.Timeout(None, connect=15), follow_redirects=False) as client,
+        ):
+            while True:
+                try:
+                    async with client.stream("GET", url, headers=headers) as response:
+                        if response.status_code == 200:
+                            return None
+                        problem = f"jellyfin answered {response.status_code}"
+                    if response.status_code not in TRY_AGAIN:
+                        return problem
+                except httpx.TransportError as err:
+                    problem = f"{type(err).__name__}: {err}"
+                if last is None:
+                    print(f"jellyfin subtitle request failed, asking again: {problem}", file=sys.stderr)
+                last = problem
+                await asyncio.sleep(RETRY_SECONDS)
     except TimeoutError:
-        return f"not ready after {PREPARE_SECONDS} s" + (f", last: {last}" if last else "")
+        return f"not ready after {seconds} s" + (f", last: {last}" if last else "")
     except Exception as err:
         return f"{type(err).__name__}: {err}"
 
@@ -56,6 +59,7 @@ class CaptionPrep:
     def __init__(self, session):
         self._session = session
         self._ready = set()
+        self._again = set()
         self._tasks = {}
         self._awaited = set()
         self._failed = None
@@ -82,6 +86,23 @@ class CaptionPrep:
         shown = session.tracks_shown[1] if session.tracks_shown else None
         return None if self._waits(shown) else shown
 
+    def forget_ready(self):
+        """Has the chosen track read out again: Jellyfin may have dropped what it once read."""
+        if self._key() in self._ready:
+            self._ready.discard(self._key())
+            self._again.add(self._key())
+
+    async def read_again(self):
+        """Reads the chosen track out again while the picture plays on; whether it worked shows at the next transcode."""
+        stream = None if self._session.subtitle_stream_index is None else self._stream(self._session.subtitle_stream_index)
+        if stream is not None and needs_preparation(stream):
+            await prepare(self._session.item_id, stream, AGAIN_SECONDS)
+
+    def go_back_to(self, index):
+        """Makes `index` the chosen track again, for a change that could not be made."""
+        self._session.subtitle_stream_index = index
+        self._session.subtitle_label = None if index is None else tracks.label(self._stream(index))
+
     def request(self):
         """Starts preparing the chosen track unless it is ready or already on its way."""
         key = self._key()
@@ -106,7 +127,7 @@ class CaptionPrep:
 
     async def _run(self, key, stream):
         session = self._session
-        problem = await prepare(key[0], stream)
+        problem = await prepare(key[0], stream, AGAIN_SECONDS if key in self._again else None)
         self._tasks.pop(key, None)
         if problem is None:
             self._ready.add(key)
@@ -120,9 +141,7 @@ class CaptionPrep:
     def _give_up(self, stream):
         session = self._session
         self._failed = session.item_id, tracks.label(stream)
-        index = self.burned_index()
-        session.subtitle_stream_index = index
-        session.subtitle_label = None if index is None else tracks.label(self._stream(index))
+        self.go_back_to(self.burned_index())
 
     def preparing(self):
         return self.held_back() and self._key() in self._tasks

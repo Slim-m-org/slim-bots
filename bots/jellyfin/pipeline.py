@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sys
 import uuid
 
 from slimbots import media
@@ -17,7 +18,9 @@ import transcode_feed
 from pump_sync import AudioPipe
 
 DECODE_THREADS = 2  # ffmpeg's one-thread-per-core default held 291 MB at 1080p for the same CPU as two threads at 173 MB
-QUICK_FIRST_CHUNK_SECONDS = 30  # for a launch with no caption track left to read out, where a longer silence is Jellyfin not answering
+FIRST_FRAME_SECONDS = 20  # a first frame takes 1 to 3 s, so one this late is most often a transcode that will never deliver
+SECOND_FRAME_SECONDS = 75  # the try after a miss, for a start that is healthy and only slow
+LIMIT_TICK_SECONDS = 0.1
 
 
 class StreamError(media.MediaError):
@@ -59,24 +62,67 @@ class Pipeline:
     """A launched transcode. `first_frame` is the one frame `ready` read to learn that it works, for the pump to show first,
     `start` the place in the title it begins at, `reached` that of the last frame shown, and `restarted` says it replaces a dead one that was playing with these captions."""
 
-    def __init__(self, process, audio_pipe, feed_task, play_session_id, frame_bytes, *, subtitle_index=None, restarted=False):
+    def __init__(
+        self, process, audio_pipe, feed_task, play_session_id, frame_bytes, *, subtitle_index=None, restarted=False, turn=None,
+        paused=lambda: False, limit_seconds=None,
+    ):
         self.process = process
         self.audio_pipe = audio_pipe
         self.first_frame = None
         self.start = self.reached = 0.0
         self.restarted = restarted
+        self.hung = False
+        self._turn = turn
+        self._paused = paused
+        self._limit = limit_seconds or FIRST_FRAME_SECONDS
         self.subtitle_index = subtitle_index
         self._feed_task = feed_task
         self._play_session_id = play_session_id
         self._frame_bytes = frame_bytes
 
     async def ready(self):
-        """Waits for the first frame; False when the transcode ended without one."""
+        """Waits for the first frame; False when the transcode ended without one, or gave none in time, which sets `hung` and ends it."""
+        reading = asyncio.ensure_future(self.process.stdout.readexactly(self._frame_bytes))
         try:
-            self.first_frame = await self.process.stdout.readexactly(self._frame_bytes)
+            if not await self._in_time(reading):
+                self._abandon()
+                return False
+            self.first_frame = reading.result()
+            if self._turn is not None:
+                self._turn.awaiting_picture = False
         except asyncio.IncompleteReadError:
             return False
+        finally:
+            reading.cancel()  # the pipe takes one reader at a time, so this one has to be gone before the next
+            await asyncio.gather(reading, return_exceptions=True)
         return True
+
+    async def _in_time(self, reading):
+        """Counts only the time Jellyfin has had the request and the room has not been paused."""
+        loop, waited = asyncio.get_running_loop(), 0.0
+        while not reading.done():
+            since = loop.time()
+            await asyncio.wait({reading}, timeout=LIMIT_TICK_SECONDS)
+            if (self._turn is None or self._turn.sent.is_set()) and not self._paused():
+                waited += loop.time() - since
+                if waited >= self._limit and not reading.done():
+                    return False
+        return True
+
+    def _abandon(self):
+        print(f"jellyfin gave no picture within {self._limit} s", file=sys.stderr)
+        self.hung = True
+        self._feed_task.cancel()
+        with contextlib.suppress(ProcessLookupError):
+            self.process.kill()
+
+    async def stopped(self):
+        """Waits until Jellyfin has been told to end this one, and only then lets the next request go, answered or not."""
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(transcode_feed.STOP_SECONDS):  # the client's own limit is for each step, not the whole
+                await transcode_feed.stop_encoding(self._play_session_id)
+        if self._turn is not None:
+            self._turn.give_back()
 
     async def next_frame(self):
         """The next frame's bytes; raises IncompleteReadError at the end."""
@@ -93,12 +139,13 @@ class Pipeline:
         await reap(self.process)
         if self.audio_pipe is not None:
             self.audio_pipe.close()
-        background(transcode_feed.stop_encoding(self._play_session_id), name="jellyfin-stop-encoding")
+        # A request nobody answered keeps its place until it is, except one already given up on.
+        ending = self.stopped() if self.hung else transcode_feed.stop_encoding(self._play_session_id)
+        background(ending, name="jellyfin-stop-encoding")
 
 
-async def launch(session, start_seconds, *, subtitle_index, audio_index, restarted=False, first_chunk_seconds=None):
-    """Starts a transcode of what `session` plays at `start_seconds`, which may take `first_chunk_seconds` to begin (None for
-    the feed's own long wait); raises if ffmpeg cannot start."""
+async def launch(session, start_seconds, *, subtitle_index, audio_index, restarted=False, patient=False):
+    """Starts a transcode of what `session` plays at `start_seconds`, `patient` after one that gave no picture; raises if ffmpeg cannot start."""
     play_session_id = uuid.uuid4().hex
     url = jellyfin_core.build_stream_url(
         session.item_id, start_seconds=start_seconds, audio_stream_index=audio_index, subtitle_stream_index=subtitle_index,
@@ -120,7 +167,10 @@ async def launch(session, start_seconds, *, subtitle_index, audio_index, restart
         if write_fd is not None:
             os.close(write_fd)
     audio_pipe = None if read_fd is None else await AudioPipe.open(read_fd)
-    feed_task = transcode_feed.start(url, process.stdin, first_chunk_seconds=first_chunk_seconds, gate=session.request_gate)
+    turn = transcode_feed.Turn(session.request_gate)
+    turn.awaiting_picture = True
+    feed_task = transcode_feed.start(url, process.stdin, turn=turn)
     return Pipeline(
         process, audio_pipe, feed_task, play_session_id, frame_byte_size(width, height), subtitle_index=subtitle_index, restarted=restarted,
+        turn=turn, paused=lambda: session.paused, limit_seconds=SECOND_FRAME_SECONDS if patient else FIRST_FRAME_SECONDS,
     )

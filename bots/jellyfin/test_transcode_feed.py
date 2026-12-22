@@ -226,19 +226,18 @@ def test_a_cut_connection_still_plays_what_was_read_ahead():
     assert stdin.written == [b"a", b"b", b"c"] and stdin.closed
 
 
-def test_only_a_restart_hurries_the_first_chunk():
-    async def scenario(**how):
+def test_silence_before_the_first_data_is_left_to_the_first_frame_limit():
+    async def scenario():
         stdin = FakeStdin()
         with served(silent_after()):
-            task = transcode_feed.start("https://fake-jellyfin.invalid/x", stdin, **how)
+            task = transcode_feed.start("https://fake-jellyfin.invalid/x", stdin)
             done, _ = await asyncio.wait([task], timeout=0.5)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
         return bool(done)
 
     with Patched((transcode_feed, "STALL_SECONDS", 0.1)):
-        assert not asyncio.run(scenario()), "the first use of a caption track is minutes of silence"
-        assert asyncio.run(scenario(first_chunk_seconds=0.1)), "a restart waited on a Jellyfin that never answers"
+        assert not asyncio.run(scenario()), "the pipeline, which knows of a pause, decides how long a first frame may take"
 
 
 class FakeJellyfinServer(BaseHTTPRequestHandler):

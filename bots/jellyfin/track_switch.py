@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import sys
+import time
 
 from pipeline import StreamError
 
@@ -40,18 +41,14 @@ class TrackSwitch:
     async def _run(self):
         session, launched = self._session, None
         try:
-            for attempt in range(1, ATTEMPTS + 1):
-                start = session.position_seconds + LEAD_SECONDS
-                launched = await session._launch_pipeline(start)
-                works = await launched.ready()
-                if not works or attempt == ATTEMPTS or session.position_seconds - start < LATE_SECONDS:
-                    break
-                late, launched = launched, None
-                await late.close(session.bot.background)
+            launched, start, works = await self._candidate()
             while works and not session.paused and session.position_seconds < start:
                 await asyncio.sleep(0.02)
             async with session.control_lock:
                 if session.finished or session.ended_naturally:
+                    return
+                if launched.hung:
+                    await session.go_back_to_tracks_shown()
                     return
                 if works:
                     # Handed over only afterwards: a stop cancels this while the old transcode closes, and the new one must end too.
@@ -69,3 +66,34 @@ class TrackSwitch:
             if launched is not None:
                 with contextlib.suppress(Exception):
                     await launched.close(session.bot.background)
+
+    async def _candidate(self):
+        """A transcode with the new tracks, where it starts, and whether it gave a picture; one that gave none in time gets a patient second."""
+        session, launched = self._session, None
+        missed, lead, used = False, LEAD_SECONDS, 0
+        try:
+            while True:
+                start, asked_at = session.position_seconds + lead, time.monotonic()
+                launched = await session._launch_pipeline(start, patient=missed)
+                works = await launched.ready()
+                if launched.hung:
+                    await launched.stopped()  # before the next one, so Jellyfin has the film and one candidate at most
+                    if missed:
+                        break
+                    missed, hung, launched = True, launched, None
+                    await hung.close(session.bot.background)
+                    await session.captions.read_again()
+                    continue
+                used += 1
+                if not works or used == ATTEMPTS or session.position_seconds - start < LATE_SECONDS:
+                    break
+                if missed:
+                    lead = time.monotonic() - asked_at + LEAD_SECONDS  # a slow server is given that long a head start
+                late, launched = launched, None
+                await late.close(session.bot.background)
+        except BaseException:
+            if launched is not None:
+                with contextlib.suppress(Exception):
+                    await launched.close(session.bot.background)
+            raise
+        return launched, start, works
