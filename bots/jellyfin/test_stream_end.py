@@ -1002,7 +1002,7 @@ def test_a_track_change_over_a_jellyfin_that_never_comes_back_still_ends_the_par
             await rig.until(lambda: session.has_picture)
             async with session.control_lock:
                 await then_seek(pick)(session)
-            await rig.until(lambda: session.finished)
+            await rig.until(lambda: session.finished and rig.said())
             return session.finished
 
         assert rig.play(body, rig.WAITS), f"{pick.__name__}: the party went on restarting"
@@ -1018,7 +1018,7 @@ def test_seeks_while_jellyfin_stays_away_do_not_add_restarts():
             await rig.until(lambda: session._dropped)
             async with session.control_lock:
                 await session.seek(place)
-        await rig.until(lambda: session.finished)
+        await rig.until(lambda: session.finished and rig.said())
         return session.finished
 
     assert rig.play(body, rig.WAITS), "the party went on restarting"
