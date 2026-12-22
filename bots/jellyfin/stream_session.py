@@ -101,7 +101,7 @@ class WatchSession:
         self.audio_stream_index = tracks.pick_audio(item, self.audio_choice)
         self._pick_subtitle()
         self._start_retries = self._restarts = self._empty_restarts = 0  # each title gets all of its own
-        self._working_captions = ()  # the last captions that gave a picture of this title, and None: no captions work wherever it played
+        self._working_captions = set()  # all captions that gave a picture of this title, and None: no captions work wherever it played
         self._recovering = False  # from a drop until the next picture, whatever is launched in between
         self._captions_given_up = None  # the label of captions left out, until a picture proves the title plays without them
 
@@ -273,7 +273,8 @@ class WatchSession:
                 clock.begin()
                 self._segment_started_at = time.monotonic()
                 self._frames_seen = True
-                self._working_captions, self._recovering = (None, self.tracks_shown[1]), False
+                self._working_captions |= {None, self.tracks_shown[1]}
+                self._recovering = False
                 self._start_retries = 0
                 self._tell_captions_given_up()
             due = frame_index * frame_interval
@@ -453,6 +454,7 @@ class WatchSession:
         label, self._captions_given_up = self._captions_given_up, None
         if label is None or self.subtitle_stream_index is not None:
             return
+        self._working_captions = {None}  # what was refused may be every track, as after a library scan that moved them
         text = f"jellyfin could not show the {label} subtitles for **{self.title}**, so it is playing without them."
         self.bot.background(self._say(text), name=f"jellyfin-captions-given-up-{self.voice_channel_id}")
 

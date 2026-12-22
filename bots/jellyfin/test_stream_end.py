@@ -937,6 +937,53 @@ def test_starts_without_captions_do_not_wait_minutes_once_the_title_has_played()
     assert rig.first_chunk_seconds == [None, pipeline.QUICK_FIRST_CHUNK_SECONDS], rig.first_chunk_seconds
 
 
+def test_captions_shown_earlier_in_the_title_are_kept_when_jellyfin_goes_away_after_they_come_back():
+    rig = OutageRig("endless")
+    rig.next_mode = lambda: "endless" if len(rig.launches) < 2 or time.monotonic() >= rig.back_at else "dead"
+
+    async def body(session):
+        await rig.until(lambda: session.has_picture)
+        session.pause()  # so a track change is an ordinary start, not one that runs beside the old picture
+        await captions_off(session)
+        session.resume()
+        await rig.until(lambda: session.has_picture)
+        rig.back_at = time.monotonic() + 0.6
+        async with session.control_lock:
+            await then_seek(lambda _session: session.set_subtitle(2, "English"))(session)
+        await rig.until(lambda: session.finished or (time.monotonic() > rig.back_at and session.has_picture))
+        return session.has_picture and not session.finished
+
+    assert rig.play(body, rig.WAITS), rig.said()
+    assert (rig.session.subtitle_stream_index, rig.session.subtitle_label) == (2, "English") and not rig.said(), rig.said()
+    assert captions_in(rig)[:2] == [True, False] and all(captions_in(rig)[2:]), rig.urls
+    assert rig.first_chunk_seconds == [None] + [SHORT_WAIT] * (len(rig.urls) - 1), rig.first_chunk_seconds
+
+
+def test_captions_that_were_given_up_do_not_use_up_the_restarts_when_picked_again():
+    rig = DroppedRig("endless")
+    rig.session.subtitle_stream_index, rig.session.subtitle_label = 2, "English"
+    rig.next_mode = lambda: "dead" if rig.launches and rig.session.subtitle_stream_index is not None else "endless"
+
+    async def body(session):
+        def plays_without():
+            return session.finished or (session.has_picture and session.subtitle_stream_index is None)
+
+        await rig.until(lambda: session.has_picture)
+        async with session.control_lock:
+            await session.seek(600.0)
+        await rig.until(plays_without)
+        session._restarts = 0  # as after a minute of steady playback
+        before = len(rig.urls)
+        session.pause()
+        async with session.control_lock:
+            await session.set_subtitle(2, "English")
+            session.resume()
+        await rig.until(plays_without)
+        return session.finished, captions_in(rig)[before:]
+
+    assert rig.play(body) == (False, [True] * (1 + stream_session.START_RETRIES) + [False]), rig.said()
+
+
 def test_a_track_change_over_a_jellyfin_that_never_comes_back_still_ends_the_party():
     for pick, last_ones_without in ((captions_off, 0), (another_audio, 1)):
         rig = OutageRig("endless")

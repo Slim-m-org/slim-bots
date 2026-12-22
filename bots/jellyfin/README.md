@@ -145,13 +145,13 @@ posted publicly instead, so an error is never lost.
   There are up to five restarts, after 0, 2, 5, 10 and 15 seconds, which covers Jellyfin itself restarting, and a minute of steady playback makes all five available again.
   When they run out with captions on, one last launch goes without them, since Jellyfin can start to refuse captions that worked, for example after a library scan moved the tracks.
   If that gives no picture either, or there were no captions, the party stops with "the stream dropped", reports the position it reached, and leaves the title unwatched; `!watch` resumes it.
-  Silence counts once `ffmpeg` has had nothing to read for 15 seconds, so whatever was read ahead plays first. Before the first data the wait stays at five minutes, since the first use of a caption track needs it, or 30 seconds for any start, a seek or a quality change included, once the title has played with the same captions, or has played at all and captions are off.
+  Silence counts once `ffmpeg` has had nothing to read for 15 seconds, so whatever was read ahead plays first. Before the first data the wait stays at five minutes, since the first use of a caption track needs it, or 30 seconds for any start, a seek or a quality change included, once the title has played with the same captions at any time, or has played at all and captions are off.
   The room's position holds still from the drop until the restart.
   A seek, a quality change or another track picked before the picture is back starts at once and then uses the restarts that are left, so it neither ends the party nor costs the captions while any are left.
   New captions picked in that time are given up only once the restarts have run out.
   A transcode that dies before its first frame is launched again from the same position up to twice first, since Jellyfin refusing one is what a burst of seeks does.
-  Once the title has played, the restarts follow for the captions it last played with, or none, since then Jellyfin is more likely away than refusing them. Another audio track changes nothing about that.
-  New captions are given up after those two launches instead, and the restarts are used without them.
+  Once the title has played, the restarts follow for any captions it has played with, or none, since then Jellyfin is more likely away than refusing them. Another audio track changes nothing about that.
+  New captions are given up after those two launches instead, and the restarts are used without them. Once the title plays without captions that were given up, every caption track counts as new again.
   A title with no audio stream keeps playing its video in silence.
 - Skips: Back and Forward presses fold into one seek to where they add up, which goes out once none has come for 0.4 seconds, so a burst costs one transcode instead of one per press.
 - A replaced transcode is ended at Jellyfin at once (`DELETE /Videos/ActiveEncodings`, which needs the device and play session the stream was asked for with).
