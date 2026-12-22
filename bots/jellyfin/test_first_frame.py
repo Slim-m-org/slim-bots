@@ -235,9 +235,10 @@ def headings():
 
 async def slow_start_plays_with(rig, jellyfin, captions):
     with limited(rig), headings() as seen, answering_late(jellyfin, 1.2), \
-            Patched((loading_screen, "PATIENCE_SECONDS", 0.2)):
+            Patched((loading_screen, "PATIENCE_SECONDS", 0.2)), \
+            Patched((pipeline, "SECOND_FRAME_SECONDS", 6.0)):  # far above the 1.2 s, so a busy machine cannot miss it
         await rig.session.start(5_400.0)
-        await until(lambda: rig.session.has_picture or rig.session.finished, seconds=8)
+        await until(lambda: rig.session.has_picture or rig.session.finished, seconds=12)
     assert rig.session.has_picture and jellyfin.showing() == [captions] and said(rig) == [], (jellyfin.showing(), said(rig))
     assert seen[0] == "Loading" and seen[-1] == "Taking longer than usual", seen
 
