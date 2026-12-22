@@ -54,8 +54,9 @@ class TrackSwitch:
                 if session.finished or session.ended_naturally:
                     return
                 if works:
-                    taken, launched = launched, None
-                    await session.adopt_pipeline(taken, start)
+                    # Handed over only afterwards: a stop cancels this while the old transcode closes, and the new one must end too.
+                    await session.adopt_pipeline(launched, start)
+                    launched = None
                 else:
                     # The ordinary start knows how to retry, and to play on without a track Jellyfin cannot burn in.
                     await session.seek(session.position_seconds)

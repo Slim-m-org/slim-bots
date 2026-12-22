@@ -209,7 +209,7 @@ class WatchSession:
             first_chunk_seconds=pipeline.QUICK_FIRST_CHUNK_SECONDS if self._captions_work else None,
         )
         if self.finished:
-            # An emptied call stops the party without the control lock, so it can end while a transcode launches.
+            # An emptied call stops the party without the control lock, so it can end while a transcode launches or the old one closes.
             await launched.close(self.bot.background)
             return
         await self.adopt_pipeline(launched, start_seconds)
@@ -217,6 +217,9 @@ class WatchSession:
     async def adopt_pipeline(self, launched, start_seconds):
         """Plays `launched`, which starts at `start_seconds`, in place of whatever is running."""
         await self._teardown_pipeline()
+        if self.finished:
+            await launched.close(self.bot.background)
+            return
         self._pipeline = launched
         launched.start = launched.reached = start_seconds
         self.tracks_shown = self.audio_stream_index, self.subtitle_stream_index

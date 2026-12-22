@@ -968,6 +968,46 @@ def test_a_party_that_empties_while_a_restart_launches_leaves_no_transcode_runni
     assert running is None and code is not None, "the restart outlived the party"
 
 
+def test_a_party_that_empties_while_the_old_transcode_closes_leaves_no_transcode_running():
+    async def seek(rig, session):
+        async with session.control_lock:
+            await session.seek(600.0)
+
+    async def track_change(rig, session):
+        async with session.control_lock:
+            await session.set_audio(3)
+        await rig.until(lambda: session.voice_session.left)
+
+    async def restart(rig, session):
+        await rig.until(lambda: session.voice_session.left)
+
+    for act, first in ((seek, "endless"), (track_change, "endless"), (restart, "stall")):
+        rig = DroppedRig(first, "endless")
+        launched = []
+
+        async def body(session):
+            await rig.until(lambda: session.has_picture)
+            launch, close = session._launch_pipeline, session._pipeline.close
+
+            async def kept(start_seconds, **how):
+                launched.append(await launch(start_seconds, **how))
+                return launched[-1]
+
+            async def emptied_meanwhile(background):
+                stopping = asyncio.ensure_future(session.stop(reason="the call is empty"))
+                await rig.until(lambda: session.voice_session.left)
+                await close(background)
+                await stopping
+
+            session._launch_pipeline, session._pipeline.close = kept, emptied_meanwhile
+            await act(rig, session)
+            await rig.until(lambda: launched[0].process.returncode is not None, timeout=2.0)
+            return session.voice_session.left, session._pipeline, launched[0].process.returncode is not None
+
+        left, running, ended = rig.play(body)
+        assert left and running is None and ended, f"{act.__name__}: the new transcode outlived the party"
+
+
 def test_a_clean_exit_at_the_end_of_the_title_still_finishes_it():
     rig = run_rig("clean", runtime_seconds=3)
     assert any(finished for _, finished in rig.reports), rig.reports
