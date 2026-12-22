@@ -51,11 +51,12 @@ class TrackSwitch:
             while works and not session.paused and session.position_seconds < start:
                 await asyncio.sleep(0.02)
             async with session.control_lock:
-                if session.finished:
+                if session.finished or session.ended_naturally:
                     return
                 if works:
-                    taken, launched = launched, None
-                    await session.adopt_pipeline(taken, start)
+                    # Handed over only afterwards: a stop cancels this while the old transcode closes, and the new one must end too.
+                    await session.adopt_pipeline(launched, start)
+                    launched = None
                 else:
                     # The ordinary start knows how to retry, and to play on without a track Jellyfin cannot burn in.
                     await session.seek(session.position_seconds)

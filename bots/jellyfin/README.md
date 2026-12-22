@@ -134,13 +134,24 @@ posted publicly instead, so an error is never lost.
 - When an episode ends and there is a next one, the bot stays in the call and the panel says
   "finished - next up: ..." with only Next episode and Stop enabled; it leaves after
   `JELLYFIN_NEXT_WAIT_SECONDS` if nobody presses. A movie or a finale ends the party as before.
+  An ended episode is never restarted, whatever its stream does next; `!seek` back into it goes on with it, paused, and drops the wait.
+  A seek back made while the bot is still looking up the next episode wins: the title plays on from there, and neither the message nor the next episode comes.
 - `!pause` / `!resume` - stops or resumes reading the decoded stream;
   ffmpeg blocks on its own full pipe buffer while paused, so it costs almost no
   CPU and resumes exactly where it left off.
-- A title ends only when the video `ffmpeg` exits cleanly within a few seconds of its runtime.
-  Any other end of the stream (Jellyfin refusing it, a cut connection, a crash) stops the party with "the stream dropped",
-  reports the position it reached, and leaves the title unwatched; `!watch` resumes it.
+- A title ends when `ffmpeg` exits cleanly with the picture or the sound within 15 seconds of its runtime, since sound can go on after the last picture.
+  It also ends when two restarts in a row exit cleanly with nothing past the last picture, which is a listed runtime that is too long.
+  Any other end of the stream (a cut connection, a crash, Jellyfin going silent) starts the transcode again from the last picture shown, with the same audio and captions; a paused party stays paused.
+  There are up to five restarts, after 0, 2, 5, 10 and 15 seconds, which covers Jellyfin itself restarting, and a minute of steady playback makes all five available again.
+  When they run out with captions on, one last launch goes without them, since Jellyfin can start to refuse captions that worked, for example after a library scan moved the tracks.
+  If that gives no picture either, or there were no captions, the party stops with "the stream dropped", reports the position it reached, and leaves the title unwatched; `!watch` resumes it.
+  Silence counts once `ffmpeg` has had nothing to read for 15 seconds, so whatever was read ahead plays first. Before the first data the wait stays at five minutes, since the first use of a caption track needs it, or 30 seconds for any start, a seek or a quality change included, once the title has played with the same captions at any time, or has played at all and captions are off.
+  The room's position holds still from the drop until the restart.
+  A seek, a quality change or another track picked before the picture is back starts at once and then uses the restarts that are left, so it neither ends the party nor costs the captions while any are left.
+  New captions picked in that time are given up only once the restarts have run out.
   A transcode that dies before its first frame is launched again from the same position up to twice first, since Jellyfin refusing one is what a burst of seeks does.
+  Once the title has played, the restarts follow for any captions it has played with, or none, since then Jellyfin is more likely away than refusing them. Another audio track changes nothing about that.
+  New captions are given up after those two launches instead, and the restarts are used without them. Once the title plays without captions that were given up, every caption track counts as new again.
   A title with no audio stream keeps playing its video in silence.
 - Skips: Back and Forward presses fold into one seek to where they add up, which goes out once none has come for 0.4 seconds, so a burst costs one transcode instead of one per press.
 - A replaced transcode is ended at Jellyfin at once (`DELETE /Videos/ActiveEncodings`, which needs the device and play session the stream was asked for with).
@@ -170,7 +181,7 @@ posted publicly instead, so an error is never lost.
   The first use of a caption track can take minutes on a large file while Jellyfin reads it out, and the old picture plays through that too.
 - A stream with burned-in subtitles is asked for with `CopyTimestamps=true`.
   Without it Jellyfin 12 stamps the sound from zero and the picture from the seek position for a text track, so captions turned on 41 minutes in froze the picture on one frame.
-- When Jellyfin refuses to start a stream with a subtitle track, the title goes on without subtitles and the bot says so in the channel.
+- When Jellyfin refuses to start a stream with a subtitle track, the title goes on without subtitles and the bot says so in the channel once there is a picture.
   One known cause: a file mixing text and picture (PGS) subtitles, in a library whose "Allow embedded subtitles" is not "Allow all".
   Jellyfin 12.4 then skips the hidden tracks when it counts, tries to save a picture track as text, and no subtitle in that file works.
   Setting it to "Allow all" and rescanning the library should avoid that; it has not been tried here.
@@ -198,7 +209,7 @@ works even on a deployment that has not wired up the webhook.
 Video is Jellyfin's own server-side transcode
 (`/Videos/{id}/stream?VideoCodec=h264&AudioCodec=aac...`), fetched by the bot itself and fed to a
 local `ffmpeg` on its stdin (`transcode_feed.py`), so the API key is a header of the bot's own request and never in ffmpeg's command line, where any user on the host could read it with `ps`.
-The feed does not follow redirects, stops reading from Jellyfin while the party is paused, and closes ffmpeg's input when the request fails, which ends or retries the start the same way a failed ffmpeg did.
+The feed does not follow redirects, stops reading from Jellyfin while the party is paused, and closes ffmpeg's input when the request fails or goes silent, which restarts it, or retries the start, the same way a failed ffmpeg does.
 `ffmpeg` is a system binary - not pip-installed, and not in the
 hash-locked CI requirements, since the suite only spawns a real one when it finds it on `PATH` - and decodes the stream into
 raw I420 frames letterboxed to `JELLYFIN_STREAM_WIDTH`x`JELLYFIN_STREAM_HEIGHT`

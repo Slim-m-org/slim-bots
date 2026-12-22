@@ -116,7 +116,7 @@ class Rig:
         self.start = self.end = self.position = None
         self.video_pipe = self.sound_pipe = None
 
-    async def _launch(self, _start_seconds):
+    async def _launch(self, _start_seconds, **_how):
         self.video_pipe, self.sound_pipe = asyncio.StreamReader(), asyncio.StreamReader()
         sound = SimpleNamespace(stdout=self.sound_pipe) if self.has_sound else None
         return pipeline.Pipeline(SimpleNamespace(stdout=self.video_pipe), sound, None, "play", FRAME_BYTES)

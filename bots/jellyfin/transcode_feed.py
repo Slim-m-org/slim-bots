@@ -13,30 +13,35 @@ import jellyfin_core
 
 CONNECT_SECONDS = 15
 READ_SECONDS = 300  # the first use of a caption track waits for Jellyfin to read it out of the whole file
+STALL_SECONDS = 15  # how long ffmpeg may go without data once a transcode has begun; Jellyfin writes it in pieces of up to 5 s of film
 AHEAD_BYTES = 48 * 1024 * 1024  # about 12 s of a 30 Mbps copy, so a hiccup between Jellyfin and here is not seen and a pause loads ahead
 STOP_SECONDS = 10
 
 
 class ReadAhead:
-    """A byte-capped queue between the download and ffmpeg: `put` waits while it is full, `get` gives None once it is closed and empty."""
+    """A byte-capped queue between the download and ffmpeg: `put` waits while it is full, `get` gives None once it is closed and empty.
+    `get` raises TimeoutError when it has nothing to give and none has come for STALL_SECONDS, or for `first_seconds` at the start."""
 
-    def __init__(self, limit):
+    def __init__(self, limit, first_seconds=None):
         self._limit = limit
         self._chunks = collections.deque()
         self._held = 0
         self._closed = False
         self._changed = asyncio.Condition()
+        self._quiet_until = None if first_seconds is None else asyncio.get_running_loop().time() + first_seconds
 
     async def put(self, chunk):
         async with self._changed:
             await self._changed.wait_for(lambda: self._held < self._limit)
             self._chunks.append(chunk)
             self._held += len(chunk)
+            self._quiet_until = asyncio.get_running_loop().time() + STALL_SECONDS
             self._changed.notify_all()
 
     async def get(self):
         async with self._changed:
-            await self._changed.wait_for(lambda: self._chunks or self._closed)
+            async with asyncio.timeout_at(self._quiet_until):
+                await self._changed.wait_for(lambda: self._chunks or self._closed)
             if not self._chunks:
                 return None
             chunk = self._chunks.popleft()
@@ -55,6 +60,7 @@ def _headers():
 
 
 async def _download(url, ahead):
+    """Reads the body into `ahead`; a cut connection only closes it, so what was read ahead still plays."""
     timeout = httpx.Timeout(READ_SECONDS, connect=CONNECT_SECONDS)
     try:
         async with (
@@ -66,6 +72,8 @@ async def _download(url, ahead):
                 return
             async for chunk in response.aiter_raw():
                 await ahead.put(chunk)
+    except Exception as err:
+        print(f"jellyfin transcode download ended: {type(err).__name__}: {err}", file=sys.stderr)
     finally:
         await ahead.close()
 
@@ -76,13 +84,15 @@ async def _write(ahead, stdin):
         await stdin.drain()
 
 
-async def feed(url, stdin):
-    """Streams the transcode at `url` into `stdin`, reading ahead of it, and closes it when the body ends or the request fails.
+async def feed(url, stdin, *, first_chunk_seconds=None):
+    """Streams the transcode at `url` into `stdin`, reading ahead of it, and closes it when the body ends, fails or goes silent.
     ffmpeg reads either as the end of its input, so the session sees a dropped stream or a start that never produced a frame."""
-    ahead = ReadAhead(AHEAD_BYTES)
+    ahead = ReadAhead(AHEAD_BYTES, first_chunk_seconds)
     tasks = [asyncio.ensure_future(_download(url, ahead)), asyncio.ensure_future(_write(ahead, stdin))]
     try:
         await asyncio.gather(*tasks)
+    except TimeoutError:
+        print("jellyfin went silent in the middle of a transcode", file=sys.stderr)
     except Exception as err:
         print(f"jellyfin transcode feed ended: {type(err).__name__}: {err}", file=sys.stderr)
     finally:
@@ -93,9 +103,9 @@ async def feed(url, stdin):
             stdin.close()
 
 
-def start(url, stdin):
+def start(url, stdin, *, first_chunk_seconds=None):
     """The feed as a task; the session cancels it with the pipeline it belongs to."""
-    return asyncio.create_task(feed(url, stdin), name="jellyfin-transcode-feed")
+    return asyncio.create_task(feed(url, stdin, first_chunk_seconds=first_chunk_seconds), name="jellyfin-transcode-feed")
 
 
 async def stop_encoding(play_session_id):

@@ -17,6 +17,7 @@ import transcode_feed
 from pump_sync import AudioPipe
 
 DECODE_THREADS = 2  # ffmpeg's one-thread-per-core default held 291 MB at 1080p for the same CPU as two threads at 173 MB
+QUICK_FIRST_CHUNK_SECONDS = 30  # for a launch with no caption track left to read out, where a longer silence is Jellyfin not answering
 
 
 class StreamError(media.MediaError):
@@ -55,12 +56,15 @@ def frame_byte_size(width, height):
 
 
 class Pipeline:
-    """A launched transcode. `first_frame` is the one frame `ready` read to learn that it works, for the pump to show first."""
+    """A launched transcode. `first_frame` is the one frame `ready` read to learn that it works, for the pump to show first,
+    `start` the place in the title it begins at, `reached` that of the last frame shown, and `restarted` says it replaces a dead one that was playing with these captions."""
 
-    def __init__(self, process, audio_pipe, feed_task, play_session_id, frame_bytes):
+    def __init__(self, process, audio_pipe, feed_task, play_session_id, frame_bytes, *, restarted=False):
         self.process = process
         self.audio_pipe = audio_pipe
         self.first_frame = None
+        self.start = self.reached = 0.0
+        self.restarted = restarted
         self._feed_task = feed_task
         self._play_session_id = play_session_id
         self._frame_bytes = frame_bytes
@@ -91,8 +95,9 @@ class Pipeline:
         background(transcode_feed.stop_encoding(self._play_session_id), name="jellyfin-stop-encoding")
 
 
-async def launch(session, start_seconds, *, subtitle_index, audio_index):
-    """Starts a transcode of what `session` plays at `start_seconds`; raises if ffmpeg cannot start."""
+async def launch(session, start_seconds, *, subtitle_index, audio_index, restarted=False, first_chunk_seconds=None):
+    """Starts a transcode of what `session` plays at `start_seconds`, which may take `first_chunk_seconds` to begin (None for
+    the feed's own long wait); raises if ffmpeg cannot start."""
     play_session_id = uuid.uuid4().hex
     url = jellyfin_core.build_stream_url(
         session.item_id, start_seconds=start_seconds, audio_stream_index=audio_index, subtitle_stream_index=subtitle_index,
@@ -114,4 +119,5 @@ async def launch(session, start_seconds, *, subtitle_index, audio_index):
         if write_fd is not None:
             os.close(write_fd)
     audio_pipe = None if read_fd is None else await AudioPipe.open(read_fd)
-    return Pipeline(process, audio_pipe, transcode_feed.start(url, process.stdin), play_session_id, frame_byte_size(width, height))
+    feed_task = transcode_feed.start(url, process.stdin, first_chunk_seconds=first_chunk_seconds)
+    return Pipeline(process, audio_pipe, feed_task, play_session_id, frame_byte_size(width, height), restarted=restarted)

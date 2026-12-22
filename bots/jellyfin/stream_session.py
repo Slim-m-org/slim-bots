@@ -33,7 +33,10 @@ UNDERRUN_REPORT_SECONDS = 30  # at most one underrun line per this long, however
 SKIP_DEBOUNCE_SECONDS = 0.4  # a seek goes out once no press has come for this long, so a burst is one restart of the transcode
 SEEK_END_SLACK_SECONDS = 1.0  # a target this close to the end would start a transcode too short to produce a frame, so it is the end
 START_RETRIES = 2  # fresh launches of a transcode that never produced a frame, before the stream counts as dropped
+RESTART_WAITS = (0, 2, 5, 10, 15)  # seconds before each restart of a transcode that died mid-film; long enough in all for Jellyfin itself to restart
+STEADY_SECONDS = 60  # playing this long without a break makes all the restarts available again
 END_TOLERANCE_SECONDS = 15  # how far short of the runtime a clean ffmpeg exit may land and still count as the title ending
+EMPTY_RESTARTS = 2  # restarts in a row that end cleanly with nothing past the last picture, before that is the end: one could be Jellyfin cut off right after a picture
 EXIT_WAIT_SECONDS = 5
 PAUSED_START_HOLD_CHUNKS = 150  # sound read ahead and kept for a seek made while paused: ffmpeg shows no first picture while its sound pipe stays full
 STILL_SECONDS = 0.5  # how often a paused picture is sent again, so whoever joins during the pause sees it and the encoder stays awake
@@ -76,7 +79,7 @@ class WatchSession:
         self._seeking_to = None
         self.tracks_shown = None
         self._frames_seen = False
-        self._start_retries = 0
+        self._dropped = False
         self._segment_started_at = time.monotonic()
         self._video_source = None
         self._audio_source = None
@@ -97,6 +100,10 @@ class WatchSession:
         self.fps = playback_fps(item, jellyfin_core.JELLYFIN_STREAM_FPS)
         self.audio_stream_index = tracks.pick_audio(item, self.audio_choice)
         self._pick_subtitle()
+        self._start_retries = self._restarts = self._empty_restarts = 0  # each title gets all of its own
+        self._working_captions = set()  # all captions that gave a picture of this title, and None: no captions work wherever it played
+        self._recovering = False  # from a drop until the next picture, whatever is launched in between
+        self._captions_given_up = None  # the label of captions left out, until a picture proves the title plays without them
 
     def _pick_subtitle(self):
         """Resolves the standing caption choice against this title, so the captions picked for one episode carry to the next."""
@@ -108,7 +115,7 @@ class WatchSession:
 
     @property
     def position_seconds(self):
-        if self.paused or self.finished:
+        if self.paused or self.finished or self._dropped:
             return self._seek_base
         return self._seek_base + (time.monotonic() - self._segment_started_at)
 
@@ -170,13 +177,25 @@ class WatchSession:
     @property
     def has_picture(self):
         """Whether a transcode is running and has shown a frame."""
-        return self._pipeline is not None and self._frames_seen
+        return self._pipeline is not None and self._frames_seen and not self._dropped
 
-    async def _launch_pipeline(self, start_seconds):
+    async def _launch_pipeline(self, start_seconds, *, restarted=False, first_chunk_seconds=None):
         """Starts a fresh transcode without touching the running one; raises if it cannot."""
         return await pipeline.launch(
             self, start_seconds, subtitle_index=self.subtitle_stream_index, audio_index=self.audio_stream_index,
+            restarted=restarted, first_chunk_seconds=first_chunk_seconds,
         )
+
+    @property
+    def _captions_work(self):
+        """Whether this title gave a picture with the captions chosen now, or at all if none are: a start that fails then means Jellyfin is away.
+        The audio does not count, since captions are read out of the file and burned in the same under every audio track."""
+        return self.subtitle_stream_index in self._working_captions
+
+    def _heard(self, audio_index):
+        """The index of the audio that `audio_index` plays: None is Jellyfin's own pick, which a member can also choose by name."""
+        playing = tracks.playing_audio(self.item, audio_index)
+        return audio_index if playing is None else playing.get("Index")
 
     async def _start_pipeline(self, start_seconds):
         """Replaces the running pipeline only once the new one has launched, so a failed launch leaves playback alone."""
@@ -185,12 +204,24 @@ class WatchSession:
             self._seek_base = start_seconds
             self._segment_started_at = time.monotonic()
             return
-        await self.adopt_pipeline(await self._launch_pipeline(start_seconds), start_seconds)
+        launched = await self._launch_pipeline(
+            start_seconds, restarted=self._recovering and self._captions_work,
+            first_chunk_seconds=pipeline.QUICK_FIRST_CHUNK_SECONDS if self._captions_work else None,
+        )
+        if self.finished:
+            # An emptied call stops the party without the control lock, so it can end while a transcode launches or the old one closes.
+            await launched.close(self.bot.background)
+            return
+        await self.adopt_pipeline(launched, start_seconds)
 
     async def adopt_pipeline(self, launched, start_seconds):
         """Plays `launched`, which starts at `start_seconds`, in place of whatever is running."""
         await self._teardown_pipeline()
+        if self.finished:
+            await launched.close(self.bot.background)
+            return
         self._pipeline = launched
+        launched.start = launched.reached = start_seconds
         self.tracks_shown = self.audio_stream_index, self.subtitle_stream_index
         self._seek_base = start_seconds
         self._segment_started_at = time.monotonic()
@@ -242,13 +273,19 @@ class WatchSession:
                 clock.begin()
                 self._segment_started_at = time.monotonic()
                 self._frames_seen = True
+                self._working_captions |= {None, self.tracks_shown[1]}
+                self._recovering = False
                 self._start_retries = 0
+                self._tell_captions_given_up()
             due = frame_index * frame_interval
             frame_index += 1
             if await wait_for_frame(clock, due, stop=lambda: self.paused):
                 shown = rtc.VideoFrame(width, height, rtc.VideoBufferType.I420, chunk)
                 self._show(shown)
-                self._seek_base, self._segment_started_at = origin + due, time.monotonic()
+                launched.reached = self._seek_base = origin + due
+                self._segment_started_at = time.monotonic()
+                if due >= STEADY_SECONDS:
+                    self._restarts = 0
 
     def _note_underrun(self):
         """An empty sound queue when the next chunk arrives means the read ran dry: counted, and summed on stderr at most every UNDERRUN_REPORT_SECONDS."""
@@ -328,26 +365,65 @@ class WatchSession:
             self._recent_chunks.append(chunk)
             await self._audio_source.capture_frame(frame)
 
+    def _is_over(self, launched):
+        """Whether there is nothing left to bring back for `launched`: another transcode replaced it, or the title or the party ended.
+        An ended episode keeps its last transcode for the still picture while the call waits for Next episode."""
+        return self.finished or self.ended_naturally or launched is not self._pipeline
+
     async def _video_ended(self, ended):
-        """The video pipe closing is the title ending only if ffmpeg exited cleanly near the runtime; anything else dropped."""
-        if self.finished or ended is not self._pipeline:
+        """The video pipe closing is the title ending only near its runtime; anything else is a transcode that dropped."""
+        exit_code = await self._exit_code(ended.process)
+        if self._is_over(ended):
             return
-        if await self._exit_code(ended.process) == 0 and self._near_the_end():
+        nothing_new = exit_code == 0 and ended.restarted and ended.reached - ended.start < 1.5 / float(self.fps)
+        self._empty_restarts = self._empty_restarts + 1 if nothing_new else 0
+        if self._empty_restarts >= EMPTY_RESTARTS or self._played_out(exit_code, ended):
             await self._handle_finished()
             return
-        if not self._frames_seen and self._start_retries < START_RETRIES:
+        self._seek_base, self._dropped = ended.reached, True
+        self._recovering = self._recovering or self._frames_seen
+        if not self._recovering and self._start_retries < START_RETRIES:
             await self._retry_start(ended)
             return
-        if not self._frames_seen and self.subtitle_stream_index is not None:
+        # Captions that worked get the restarts first: Jellyfin is likely away, unless sound did come, which is a place past the last picture.
+        away = self._captions_work and not self._media_clock.pushed
+        self._recovering = self._recovering or away
+        spent = self._restarts >= len(RESTART_WAITS)
+        # Jellyfin can start to refuse captions that worked, so the last launch before the end is one without them.
+        give_up_captions = spent if self._recovering else not self._captions_work
+        if self.subtitle_stream_index is not None and give_up_captions:
             await self._play_without_subtitles(ended)
-            return
-        await self._end_after_drop()
+        elif self._recovering:
+            await self._restart_dropped(ended)
+        else:
+            await self._end_after_drop()
+
+    async def _restart_dropped(self, dropped):
+        """Goes on from the last picture shown with the tracks chosen; one that keeps dying ends the party.
+        The wait is outside the control lock, so a seek, a stop or a track change made meanwhile wins."""
+        if self._restarts < len(RESTART_WAITS):
+            await asyncio.sleep(RESTART_WAITS[self._restarts])
+        async with self.control_lock:
+            if self._is_over(dropped):
+                return
+            if self._restarts >= len(RESTART_WAITS):
+                await self._end_after_drop()
+                return
+            self._restarts += 1
+            self._switch.cancel()
+            print(f"jellyfin stream for {self.title!r} dropped at {format_hms(dropped.reached)}, restart {self._restarts} of {len(RESTART_WAITS)}", file=sys.stderr)
+            try:
+                await self._start_pipeline(dropped.reached)
+            except (StreamError, OSError):
+                await self._end_after_drop()
+                return
+        self.sync_changed(seeked=True)
 
     async def _retry_start(self, failed):
         """A transcode that died before its first frame (Jellyfin refusing or cancelling it, as a burst of seeks does) is
         launched again from where it was meant to start; only a title that keeps failing ends the party."""
         async with self.control_lock:
-            if self.finished or failed is not self._pipeline:
+            if self._is_over(failed):
                 return
             self._start_retries += 1
             print(f"jellyfin stream for {self.title!r} died before its first frame, retrying", file=sys.stderr)
@@ -359,21 +435,33 @@ class WatchSession:
     async def _play_without_subtitles(self, failed):
         """Jellyfin refuses the whole transcode when it cannot burn a track in; the title goes on without it instead of ending."""
         async with self.control_lock:
-            if self.finished or failed is not self._pipeline:
+            if self._is_over(failed):
                 return
-            label, self.subtitle_stream_index, self.subtitle_label = self.subtitle_label, None, None
+            label = self._captions_given_up = self.subtitle_label
+            self.subtitle_stream_index = self.subtitle_label = None
             self._start_retries = 0
-            print(f"jellyfin could not burn in {label!r} for {self.title!r}, playing without subtitles", file=sys.stderr)
+            print(f"jellyfin could not burn in {label!r} for {self.title!r}, trying without subtitles", file=sys.stderr)
             try:
                 await self._start_pipeline(self._seek_base)
             except (StreamError, OSError):
                 await self._end_after_drop()
                 return
-        with contextlib.suppress(Exception):
-            await self.bot.client.send(
-                self.text_channel_id, f"jellyfin could not show the {label} subtitles for **{self.title}**, so it is playing without them.",
-            )
+        self.sync_changed(seeked=True)
         await self.refresh_panel()
+
+    def _tell_captions_given_up(self):
+        """Says so at the first picture, so a Jellyfin that is gone is not blamed on the captions; captions picked since then make it untrue."""
+        label, self._captions_given_up = self._captions_given_up, None
+        if label is None or self.subtitle_stream_index is not None:
+            return
+        self._working_captions = {None}  # what was refused may be every track, as after a library scan that moved them
+        text = f"jellyfin could not show the {label} subtitles for **{self.title}**, so it is playing without them."
+        self.bot.background(self._say(text), name=f"jellyfin-captions-given-up-{self.voice_channel_id}")
+
+    async def _say(self, text):
+        """A note in the text channel; one that cannot be sent is not worth stopping the picture for."""
+        with contextlib.suppress(Exception):
+            await self.bot.client.send(self.text_channel_id, text)
 
     async def _exit_code(self, process):
         try:
@@ -381,9 +469,15 @@ class WatchSession:
         except asyncio.TimeoutError:
             return None
 
-    def _near_the_end(self):
-        """A title with no runtime on record cannot be checked, so a clean exit alone counts."""
-        return not self.duration_seconds or self.duration_seconds - self.position_seconds <= END_TOLERANCE_SECONDS
+    def _played_out(self, exit_code, ended):
+        """Whether picture or sound got to the end, since sound may outlast the picture. A title with no runtime on record cannot be
+        checked, so a clean exit alone counts; a crash is the end only where no frame is left."""
+        if not self.duration_seconds:
+            return exit_code == 0
+        sound = self._media_clock.pushed
+        if exit_code == 0 or (sound and not self._frames_seen):  # ffmpeg also fails when there was sound and not one picture
+            return self.duration_seconds - max(ended.reached, ended.start + sound) <= END_TOLERANCE_SECONDS
+        return self.duration_seconds - ended.reached <= SEEK_END_SLACK_SECONDS
 
     async def _end_after_drop(self):
         """Reports the position it really reached, never `finished`, so a dropped stream neither wipes resume nor marks it watched."""
@@ -400,6 +494,7 @@ class WatchSession:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
         ended, self._pipeline = self._pipeline, None
+        self._dropped = False
         if ended is not None:
             await ended.close(self.bot.background)
         if self._audio_source is not None:
@@ -448,7 +543,7 @@ class WatchSession:
             await self.seek(target)
 
     async def seek(self, seconds):
-        """Restarts the transcode at `seconds` clamped into the title; landing on the end finishes it."""
+        """Restarts the transcode at `seconds` clamped into the title; landing on the end finishes it, and leaving the end goes on with it."""
         self._pending_skip_target = None
         seconds = max(0.0, seconds)
         if self.duration_seconds and seconds >= self.duration_seconds - SEEK_END_SLACK_SECONDS:
@@ -459,6 +554,10 @@ class WatchSession:
             await self._start_pipeline(seconds)
         finally:
             self._seeking_to = None
+        if self.finished:
+            return  # the end came while this launched, and stop() has yet to report whether the title was watched
+        self._cancel_next_timer()
+        self.waiting_next, self.ended_naturally = None, False
         self.sync_changed(seeked=True)
 
     async def set_quality(self, quality: Quality):
@@ -521,8 +620,7 @@ class WatchSession:
         self.audio_choice = tracks.audio_choice_for(self.item, stream_index)
         if remember_for is not None and self.audio_choice is not None:
             await track_prefs.save(self.bot, remember_for, audio=self.audio_choice)
-        heard = tracks.playing_audio(self.item, self.audio_stream_index)
-        before = None if heard is None else heard.get("Index"), self.subtitle_stream_index
+        before = self._heard(self.audio_stream_index), self.subtitle_stream_index
         self.audio_stream_index = stream_index
         if self.caption_choice is None:
             self._pick_subtitle()
@@ -542,8 +640,12 @@ class WatchSession:
         return None
 
     async def _hold_for_next(self, upcoming):
-        """Keeps the call after an episode ends: plays the next one, or waits for a press before leaving."""
+        """Keeps the call after an episode ends: plays the next one, or waits for a press before leaving. A seek back made meanwhile wins."""
         await self._report_progress(self.duration_seconds, finished=True)
+        while self._seeking_to is not None:  # whether the seek leaves the end is known only once it has launched
+            await asyncio.sleep(0.02)
+        if self.finished or not self.ended_naturally:
+            return
         if jellyfin_core.JELLYFIN_AUTOPLAY_NEXT:
             await self.play_item(upcoming)
             await self.refresh_panel()
@@ -567,6 +669,8 @@ class WatchSession:
     async def _handle_finished(self):
         self.ended_naturally = True
         upcoming = await self._upcoming_episode()
+        if not self.ended_naturally:
+            return  # someone went back into the title, or on to another, during the lookup
         if upcoming is not None and not self.finished:
             await self._hold_for_next(upcoming)
             return
