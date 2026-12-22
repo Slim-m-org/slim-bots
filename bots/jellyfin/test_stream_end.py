@@ -693,8 +693,8 @@ def test_a_seek_back_into_an_ended_episode_goes_on_with_it_and_survives_a_drop()
 
 
 def test_a_seek_back_wins_over_an_end_that_is_still_being_worked_out():
-    for slow in ("next_episode", "report_position"):
-        rig = EpisodeRig("endless")
+    for title, slow in ((EpisodeRig, "next_episode"), (EpisodeRig, "report_position"), (DroppedRig, "next_episode")):
+        rig = title("endless")
         module = jellyfin_core if slow == "next_episode" else playback_progress
         real = getattr(module, slow)
 
@@ -711,7 +711,7 @@ def test_a_seek_back_wins_over_an_end_that_is_still_being_worked_out():
             await ending
             return session.finished, session.waiting_next, session.paused
 
-        assert rig.play(body) == (False, None, False), (slow, rig.said())
+        assert rig.play(body) == (False, None, False), (title.__name__, slow, rig.said())
 
 
 def test_a_film_that_ends_while_a_seek_launches_still_counts_as_watched():
