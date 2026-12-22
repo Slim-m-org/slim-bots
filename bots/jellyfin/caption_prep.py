@@ -29,22 +29,24 @@ async def prepare(item_id, stream, seconds=None):
     url = jellyfin_core.build_subtitle_url(item_id, stream)
     last, seconds = None, seconds or PREPARE_SECONDS
     try:
-        async with asyncio.timeout(seconds):
-            async with httpx.AsyncClient(transport=jellyfin_core.TRANSPORT, timeout=httpx.Timeout(None, connect=15), follow_redirects=False) as client:
-                while True:
-                    try:
-                        async with client.stream("GET", url, headers=headers) as response:
-                            if response.status_code == 200:
-                                return None
-                            problem = f"jellyfin answered {response.status_code}"
-                        if response.status_code not in TRY_AGAIN:
-                            return problem
-                    except httpx.TransportError as err:
-                        problem = f"{type(err).__name__}: {err}"
-                    if last is None:
-                        print(f"jellyfin subtitle request failed, asking again: {problem}", file=sys.stderr)
-                    last = problem
-                    await asyncio.sleep(RETRY_SECONDS)
+        async with (
+            asyncio.timeout(seconds),
+            httpx.AsyncClient(transport=jellyfin_core.TRANSPORT, timeout=httpx.Timeout(None, connect=15), follow_redirects=False) as client,
+        ):
+            while True:
+                try:
+                    async with client.stream("GET", url, headers=headers) as response:
+                        if response.status_code == 200:
+                            return None
+                        problem = f"jellyfin answered {response.status_code}"
+                    if response.status_code not in TRY_AGAIN:
+                        return problem
+                except httpx.TransportError as err:
+                    problem = f"{type(err).__name__}: {err}"
+                if last is None:
+                    print(f"jellyfin subtitle request failed, asking again: {problem}", file=sys.stderr)
+                last = problem
+                await asyncio.sleep(RETRY_SECONDS)
     except TimeoutError:
         return f"not ready after {seconds} s" + (f", last: {last}" if last else "")
     except Exception as err:

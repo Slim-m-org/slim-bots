@@ -24,8 +24,7 @@ _superseded = set()  # holds the tasks, which asyncio would otherwise be free to
 
 class ReadAhead:
     """A byte-capped queue between the download and ffmpeg: `put` waits while it is full, `get` gives None once it is closed and empty.
-    `get` raises TimeoutError when it has nothing to give and, data having begun, none has come for STALL_SECONDS.
-    While `starting` says no picture has come yet, silence is left to the first-frame limit."""
+    `get` raises TimeoutError after STALL_SECONDS without data, except while `starting`, when the first-frame limit watches instead."""
 
     def __init__(self, limit, starting=lambda: False):
         self._starting = starting

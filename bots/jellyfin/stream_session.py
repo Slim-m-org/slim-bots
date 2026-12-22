@@ -253,8 +253,8 @@ class WatchSession:
         self._seek_base = start_seconds
         self.captions.request()
         await self.captions.settles_within(loading_screen.PATIENCE_SECONDS)
-        if self._hold is not hold:
-            return  # stopped, moved on, or started meanwhile
+        if self._overtaken(hold):
+            return
         if not self.captions.held_back() or self.floor_lifted:
             await self._end_hold()
             await self._start_pipeline(self._seek_base)
@@ -262,6 +262,10 @@ class WatchSession:
         self._screen_task = self.bot.background(
             loading_screen.show(self, "Loading captions"), name=f"jellyfin-loading-{self.voice_channel_id}",
         )
+
+    def _overtaken(self, hold):
+        """Whether the title was stopped, moved on from, or started since `hold` began."""
+        return self._hold is not hold
 
     async def _end_hold(self):
         if self.holding:
