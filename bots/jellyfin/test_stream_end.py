@@ -502,6 +502,16 @@ def test_captions_that_were_never_shown_still_get_the_long_wait_after_a_seek():
     assert first_data_limits_after(seek_with_new_captions, "endless") == [None, None]
 
 
+def test_captions_that_played_in_one_title_get_the_long_wait_again_in_the_next():
+    async def next_title(session):
+        session.caption_choice = "eng"
+        english = {"Type": "Subtitle", "Index": 2, "Language": "eng"}
+        await session.play_item({**session.item, "Id": "e2", "Name": "Episode 2", "MediaStreams": [*session.item["MediaStreams"], english]})
+        assert session.subtitle_stream_index == 2, "the next title did not start with the same captions"
+
+    assert first_data_limits_after(next_title, "endless") == [None, None]
+
+
 def test_a_seek_that_ends_after_one_picture_is_not_counted_as_a_restart_that_found_nothing():
     rig = DroppedRig("endless", "onepicture")
 
