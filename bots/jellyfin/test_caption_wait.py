@@ -425,5 +425,24 @@ def test_the_screen_is_the_size_asked_for_and_moves_whatever_the_title():
             assert len(first) == len(later) == pipeline.frame_byte_size(width, height) and first != later
 
 
+def inked_rows(screen, width, height):
+    """The top and bottom row of each thing drawn, from the brightness plane."""
+    luma = screen.frame(0.0)[: width * height]
+    lit = [y for y in range(height) if max(luma[y * width : (y + 1) * width]) > 60]
+    starts = [y for y in lit if y - 1 not in lit]
+    return [(top, next(y for y in lit if y >= top and y + 1 not in lit)) for top in starts]
+
+
+def test_the_screen_is_centred_with_the_same_gaps_for_one_title_line_two_or_none():
+    gaps = set()
+    for title, lines in (("Stalker", 1), ("A very long title " * 4, 2), ("", 0)):
+        parts = inked_rows(loading_screen.Screen(1280, 720, title, "Loading captions"), 1280, 720)
+        assert len(parts) == lines + 3, "title lines, heading, bar, time"
+        assert abs(parts[0][0] - (720 - parts[-1][1])) <= 24, f"{lines} lines: {parts}"
+        heading, bar, clock = parts[-3:]
+        gaps.add((bar[0] - heading[0], clock[0] - bar[0]))
+    assert all(abs(a - c) <= 2 and abs(b - d) <= 2 for a, b in gaps for c, d in gaps), gaps
+
+
 if __name__ == "__main__":
     run_module_tests(globals())

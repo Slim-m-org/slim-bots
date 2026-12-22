@@ -21,6 +21,8 @@ GROUND = (27, 33, 48)  # clearly lit, so it cannot be taken for a stalled black 
 INK = (242, 244, 248)
 MUTED = (176, 186, 204)
 TRACK = (70, 80, 104)
+# Heights as shares of the frame: a title line, the space under the title, the heading down to the bar, and the bar with its time.
+LINE, UNDER_TITLE, HEADING, UNDER_BAR = 0.11, 0.04, 0.13, 0.10
 FONT_DIRS = ("/usr/share/fonts", "/usr/local/share/fonts")
 PREFERRED_FONTS = ("DejaVuSans.ttf", "NotoSans-Regular.ttf", "NotoSans[wght].ttf", "LiberationSans-Regular.ttf", "NotoSansCJK")
 
@@ -121,12 +123,14 @@ class Screen:
         draw = ImageDraw.Draw(base)
         title_font, heading_font = _font(title, round(height * 0.085)), _font(heading, round(height * 0.06))
         lines = _lines(title, title_font, width * 0.84) if title else []
-        y = height * 0.42 - len(lines) * height * 0.11 / 2
+        above = len(lines) * LINE + (UNDER_TITLE if lines else 0)
+        y = height * (1 - above - HEADING - UNDER_BAR) / 2
         for line in lines:
             draw.text((width / 2, y), line, font=title_font, fill=INK, anchor="ma")
-            y += height * 0.11
-        draw.text((width / 2, y + height * 0.04), heading, font=heading_font, fill=MUTED, anchor="ma")
-        self._top = (round(height * 0.70) // 2) * 2
+            y += height * LINE
+        y += height * UNDER_TITLE if lines else 0
+        draw.text((width / 2, y), heading, font=heading_font, fill=MUTED, anchor="ma")
+        self._top = (round(y + height * HEADING) // 2) * 2
         self._band = base.crop((0, self._top, width, self._top + (round(height * 0.14) // 2) * 2))
         self._time_font = _font("0:00", round(height * 0.045))
         self._planes = _planes(base)
