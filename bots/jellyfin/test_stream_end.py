@@ -436,7 +436,57 @@ def test_the_last_launch_without_captions_does_not_wait_minutes_for_a_silent_jel
     rig = DroppedRig("midstream", "dead")
     rig.session.subtitle_stream_index, rig.session.subtitle_label = 2, "English"
     rig.play_out()
-    assert not captions_in(rig)[-1] and rig.first_chunk_seconds[-1] == pipeline.RESTART_FIRST_CHUNK_SECONDS, rig.first_chunk_seconds
+    assert not captions_in(rig)[-1] and rig.first_chunk_seconds[-1] == pipeline.QUICK_FIRST_CHUNK_SECONDS, rig.first_chunk_seconds
+
+
+def first_data_limits_after(act, *modes):
+    """How long each launch may wait for its first data when `act(session)` runs in a stall that nobody has noticed yet, with captions 2 showing."""
+    rig = DroppedRig("stall", *modes)
+    rig.session.subtitle_stream_index, rig.session.subtitle_label = 2, "English"
+
+    async def body(session):
+        await rig.until(lambda: session.has_picture)
+        async with session.control_lock:
+            assert not session._dropped, "the stall was noticed before the change"
+            await act(session)
+        await rig.until(lambda: session.finished or session.has_picture)
+
+    rig.play(body)
+    return rig.first_chunk_seconds
+
+
+SHORT_WAIT = pipeline.QUICK_FIRST_CHUNK_SECONDS
+
+
+def test_a_seek_in_a_stall_nobody_noticed_does_not_wait_minutes_for_a_silent_jellyfin():
+    limits = first_data_limits_after(lambda session: session.seek(600.0), "dead")
+    assert len(limits) > 1 + stream_session.START_RETRIES and limits == [None] + [SHORT_WAIT] * (len(limits) - 1), limits
+
+
+def test_a_quality_change_in_a_stall_nobody_noticed_does_not_wait_minutes_for_a_silent_jellyfin():
+    limits = first_data_limits_after(lambda session: session.set_quality(quality.Quality("small", WIDTH, HEIGHT, 90_000)), "endless")
+    assert limits == [None, SHORT_WAIT], limits
+
+
+def test_captions_that_were_never_shown_still_get_the_long_wait_after_a_seek():
+    async def seek_with_new_captions(session):
+        session.subtitle_stream_index = 4
+        await session.seek(600.0)
+
+    assert first_data_limits_after(seek_with_new_captions, "endless") == [None, None]
+
+
+def test_a_seek_that_ends_after_one_picture_is_not_counted_as_a_restart_that_found_nothing():
+    rig = DroppedRig("endless", "onepicture")
+
+    async def body(session):
+        await rig.until(lambda: session.has_picture)
+        async with session.control_lock:
+            await session.seek(600.0)
+        await rig.until(lambda: session.finished)
+
+    rig.play(body)
+    assert len(rig.launches) == 2 + stream_session.EMPTY_RESTARTS, rig.launches
 
 
 def test_a_stall_is_time_the_room_did_not_see_so_it_neither_skips_ahead_nor_finishes_the_film():

@@ -181,11 +181,11 @@ class WatchSession:
         """Whether a transcode is running and has shown a frame."""
         return self._pipeline is not None and self._frames_seen and not self._dropped
 
-    async def _launch_pipeline(self, start_seconds, *, restarted=False):
+    async def _launch_pipeline(self, start_seconds, *, restarted=False, first_chunk_seconds=None):
         """Starts a fresh transcode without touching the running one; raises if it cannot."""
         return await pipeline.launch(
             self, start_seconds, subtitle_index=self.subtitle_stream_index, audio_index=self.audio_stream_index,
-            restarted=restarted,
+            restarted=restarted, first_chunk_seconds=first_chunk_seconds,
         )
 
     @property
@@ -208,8 +208,11 @@ class WatchSession:
             self._seek_base = start_seconds
             self._segment_started_at = time.monotonic()
             return
-        nothing_to_read_out = self._tracks_work or self.subtitle_stream_index is None
-        launched = await self._launch_pipeline(start_seconds, restarted=self._recovering and nothing_to_read_out)
+        nothing_to_read_out = self._tracks_work or (self._recovering and self.subtitle_stream_index is None)
+        launched = await self._launch_pipeline(
+            start_seconds, restarted=self._recovering and nothing_to_read_out,
+            first_chunk_seconds=pipeline.QUICK_FIRST_CHUNK_SECONDS if nothing_to_read_out else None,
+        )
         if self.finished:
             # An emptied call stops the party without the control lock, so it can end while a transcode launches.
             await launched.close(self.bot.background)
