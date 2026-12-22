@@ -468,6 +468,21 @@ def test_a_quality_change_in_a_stall_nobody_noticed_does_not_wait_minutes_for_a_
     assert limits == [None, SHORT_WAIT], limits
 
 
+def test_the_next_title_starts_with_all_its_restarts_and_retries():
+    for counter, then in (("_restarts", ("midstream", "endless")), ("_start_retries", ("dead", "endless"))):
+        rig = DroppedRig("endless", *then)
+
+        async def body(session):
+            await rig.until(lambda: session.has_picture)
+            setattr(session, counter, 99)
+            async with session.control_lock:
+                await session.play_item({**session.item, "Id": "e2", "Name": "Episode 2"})
+            await rig.until(lambda: session.finished or (len(rig.launches) > 2 and session.has_picture))
+            return session.finished
+
+        assert not rig.play(body), f"{counter} used up by one title ended the next one: {rig.said()}"
+
+
 def test_captions_that_were_never_shown_still_get_the_long_wait_after_a_seek():
     async def seek_with_new_captions(session):
         session.subtitle_stream_index = 4

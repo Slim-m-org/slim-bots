@@ -79,9 +79,6 @@ class WatchSession:
         self._seeking_to = None
         self.tracks_shown = None
         self._frames_seen = False
-        self._start_retries = 0
-        self._restarts = 0
-        self._empty_restarts = 0
         self._dropped = False
         self._segment_started_at = time.monotonic()
         self._video_source = None
@@ -103,6 +100,7 @@ class WatchSession:
         self.fps = playback_fps(item, jellyfin_core.JELLYFIN_STREAM_FPS)
         self.audio_stream_index = tracks.pick_audio(item, self.audio_choice)
         self._pick_subtitle()
+        self._start_retries = self._restarts = self._empty_restarts = 0  # each title gets all of its own
         self._working_tracks = None  # the last audio and captions that gave a picture of this title
         self._recovering = False  # from a drop until the next picture, whatever is launched in between
         self._captions_given_up = None  # the label of captions left out, until a picture proves the title plays without them
