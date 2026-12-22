@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""A caption track Jellyfin has not read out of the film yet: what the call sees and what Jellyfin is asked; run directly: python3 test_caption_wait.py."""
+
+import asyncio
+import urllib.parse
+from types import SimpleNamespace
+
+import httpx
+
+import caption_prep
+import controls
+import jellyfin_core
+import loading_screen
+import panel
+import pipeline
+import player_state
+from slimbots.testing import run_module_tests
+from test_resume import Patched
+from test_seek import FrameProcess, Rig
+
+TICKS = 10_000_000
+
+
+def text_track(index=2, language="eng", name="English", **more):
+    return {
+        "Type": "Subtitle", "Index": index, "Language": language, "DisplayTitle": name, "Codec": "subrip",
+        "IsTextSubtitleStream": True, "IsExternal": False, **more,
+    }
+
+
+def film(*subtitles, item_id="m1"):
+    return {
+        "Id": item_id, "Name": "film", "Type": "Movie", "RunTimeTicks": 7_200 * TICKS,
+        "MediaStreams": [{"Type": "Video", "Index": 0}, *(subtitles or (text_track(),))],
+    }
+
+
+class Stdin:
+    def __init__(self, process):
+        self.process = process
+
+    def write(self, _chunk):
+        self.process.show()
+
+    async def drain(self):
+        await asyncio.sleep(0)
+
+    def close(self):
+        pass
+
+
+class Ffmpeg(FrameProcess):
+    """Shows one frame for each piece of transcode it is fed."""
+
+    def __init__(self):
+        super().__init__(pipeline.frame_byte_size(1280, 720))
+        self.stdin = Stdin(self)
+
+    def kill(self):
+        super().kill()
+        self.stdout.feed_eof()
+
+
+class Forever(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b"x"
+        await asyncio.Event().wait()
+
+
+class SlowJellyfin:
+    """As Jellyfin 12.4: a burn-in of an unread text track waits for the extraction, which a dropped connection does not cancel,
+    and its encoding exists, so can be stopped, only once the request is answered."""
+
+    def __init__(self):
+        self.extracted = None
+        self.extraction_status = 200
+        self.unread = set()
+        self.hold_streams = None
+        self.asked = []
+        self.prepared = []
+        self.open = set()
+        self.most_open = 0
+        self.unanswered = 0
+        self.most_unanswered = 0
+        self.stopped = []
+
+    async def handler(self, request):
+        query = dict(urllib.parse.parse_qsl(request.url.query.decode()))
+        if request.method == "DELETE":
+            self.stopped.append(query["playSessionId"])
+            self.open.discard(query["playSessionId"])
+            return httpx.Response(204)
+        if "/Images/" in request.url.path:
+            return httpx.Response(404)
+        if "/Subtitles/" in request.url.path:
+            self.prepared.append(request.url.path)
+            await self.extracted.wait()
+            return httpx.Response(self.extraction_status, content=b"1\n")
+        self.asked.append(query)
+        self.unanswered += 1
+        self.most_unanswered = max(self.most_unanswered, self.unanswered)
+        try:
+            if query.get("SubtitleStreamIndex") in self.unread:
+                await self.extracted.wait()
+            if self.hold_streams is not None:
+                await self.hold_streams.wait()
+        except asyncio.CancelledError:
+            self._encode(query)
+            raise
+        finally:
+            self.unanswered -= 1
+        self._encode(query)
+        return httpx.Response(200, stream=Forever())
+
+    def _encode(self, query):
+        self.open.add(query["PlaySessionId"])
+        self.most_open = max(self.most_open, len(self.open))
+
+    def showing(self):
+        """The subtitle index of every encoding that is running."""
+        return [q.get("SubtitleStreamIndex") for q in self.asked if q["PlaySessionId"] in self.open]
+
+    def starts(self):
+        return [round(int(q["StartTimeTicks"]) / TICKS) for q in self.asked]
+
+
+RTC = SimpleNamespace(
+    VideoFrame=lambda width, height, _kind, data: (width, height, bytes(data[:1]), len(data)),
+    AudioFrame=lambda *a: a, VideoBufferType=SimpleNamespace(I420=0),
+)
+
+
+def scenario(item=None, choice="eng", ready=False):
+    def decorate(test):
+        def wrapper():
+            jellyfin = SlowJellyfin()
+            streams = (item or film())["MediaStreams"]
+            jellyfin.unread = {str(s["Index"]) for s in streams if s.get("IsTextSubtitleStream") and not s.get("IsExternal")}
+            with Patched((jellyfin_core, "SUBTITLE_LANGUAGE", "eng")), Patched((jellyfin_core, "TRANSPORT", httpx.MockTransport(jellyfin.handler))):
+                rig = Rig(item=item or film())
+                real_feed = rig.originals[-1]
+
+                async def launch(*_args, **_kwargs):
+                    return Ffmpeg()
+
+                pipeline.transcode_feed.start = real_feed
+                pipeline.asyncio.create_subprocess_exec = launch
+                rig.voice.rtc = RTC
+                rig.screens = []
+                show = rig.session._show
+                rig.session._show = lambda frame: (rig.screens.append(frame), show(frame))
+                rig.session.caption_choice = choice
+                rig.session._pick_subtitle()
+
+                async def run():
+                    jellyfin.extracted = asyncio.Event()
+                    if ready:
+                        jellyfin.extracted.set()
+                    try:
+                        await test(rig, jellyfin)
+                    finally:
+                        await rig.session.stop(announce=False)
+                        jellyfin.extracted.set()
+                        if jellyfin.hold_streams is not None:
+                            jellyfin.hold_streams.set()
+                        await asyncio.sleep(0.05)
+                try:
+                    rig.run(run())
+                finally:
+                    rig.close()
+        wrapper.__name__ = test.__name__
+        return wrapper
+    return decorate
+
+
+async def until(condition, seconds=10.0):
+    async with asyncio.timeout(seconds):
+        while not condition():
+            await asyncio.sleep(0.02)
+
+
+async def playing(rig, jellyfin, at=600.0):
+    await rig.session.start(at)
+    await until(lambda: jellyfin.open)
+    rig.session._frames_seen = True
+
+
+def captions_state(session):
+    choice = next(c for c in player_state.player(session)["choices"] if c["control_id"] == "jf-captions")
+    return {o["id"]: o["label"] for o in choice["options"]}[choice["selected_id"]]
+
+
+@scenario()
+async def test_the_call_has_a_picture_while_jellyfin_reads_a_caption_track_out_of_the_film(rig, jellyfin):
+    with Patched((type(rig.session), "_pump_video", rig.originals[2])):
+        await rig.session.start(600.0)
+        await until(lambda: rig.screens, seconds=5)
+    assert not jellyfin.extracted.is_set()
+
+
+@scenario()
+async def test_a_start_waits_behind_a_loading_screen_and_asks_for_one_stream_once_the_captions_are_ready(rig, jellyfin):
+    await rig.session.start(600.0)
+    await until(lambda: len(rig.screens) > 3)
+    assert jellyfin.asked == [], "no stream request while Jellyfin reads the track out"
+    assert len(jellyfin.prepared) == 1 and jellyfin.prepared[0].endswith("/Videos/m1/m1/Subtitles/2/Stream.srt")
+    assert rig.screens[-1][:2] == (1280, 720) and rig.screens[-1][2] > b"\x10", "a picture, and not black"
+    assert "loading captions" in panel.panel_text(rig.session) and captions_state(rig.session) == "English (loading)"
+    assert rig.session.position_seconds == 600.0 and rig.session._audio_task is None, "nothing moves and nothing sounds"
+    jellyfin.extracted.set()
+    await until(lambda: jellyfin.showing() == ["2"])
+    assert jellyfin.starts() == [600] and len(jellyfin.asked) == 1, "from its proper start, so nobody misses anything"
+    screens = len(rig.screens)
+    await asyncio.sleep(0.3)
+    assert len(rig.screens) == screens and captions_state(rig.session) == "English"
+
+
+@scenario()
+async def test_ten_seeks_during_the_wait_give_one_request_at_the_last_place(rig, jellyfin):
+    await rig.session.start(0.0)
+    for n in range(1, 11):
+        async with rig.session.control_lock:
+            await rig.session.seek(n * 100)
+    assert jellyfin.asked == []
+    jellyfin.extracted.set()
+    await until(lambda: jellyfin.open)
+    assert jellyfin.starts() == [1000] and len(jellyfin.prepared) == 1
+
+
+@scenario(ready=True)
+async def test_ten_quick_seeks_at_a_slow_jellyfin_give_two_requests_and_one_unanswered(rig, jellyfin):
+    await playing(rig, jellyfin)
+    jellyfin.hold_streams = asyncio.Event()
+    for n in range(1, 11):
+        async with rig.session.control_lock:
+            await rig.session.seek(1000 + n)
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.1)
+    assert len(jellyfin.asked) == 2 and jellyfin.most_unanswered == 1, "the playing one, then the one Jellyfin has not answered"
+    jellyfin.hold_streams.set()
+    await until(lambda: jellyfin.starts()[-1] == 1010 and len(jellyfin.open) == 1)
+    assert jellyfin.starts() == [600, 1001, 1010], "the eight in between never reach Jellyfin"
+    assert jellyfin.asked[1]["PlaySessionId"] in jellyfin.stopped, "the superseded one is stopped once Jellyfin has it"
+    assert jellyfin.most_open <= 2
+
+
+@scenario(ready=True)
+async def test_ten_presses_of_forward_are_one_request(rig, jellyfin):
+    await playing(rig, jellyfin)
+    await asyncio.gather(*(rig.press("fwd") for _ in range(10)))
+    await asyncio.sleep(0.1)
+    assert len(jellyfin.asked) == 2 and 895 <= jellyfin.starts()[-1] <= 905
+
+
+@scenario()
+async def test_captions_off_during_the_wait_starts_the_film_at_once_and_nothing_switches_later(rig, jellyfin):
+    await rig.session.start(600.0)
+    async with rig.session.control_lock:
+        await controls.show_subtitle(rig.session, None)
+    await until(lambda: jellyfin.open)
+    jellyfin.extracted.set()
+    await asyncio.sleep(0.3)
+    assert jellyfin.showing() == [None] and len(jellyfin.asked) == 1 and jellyfin.starts() == [600]
+
+
+@scenario(item=film(text_track(), text_track(3, "spa", "Spanish", IsExternal=True)))
+async def test_a_ready_track_chosen_during_the_wait_starts_the_film_at_once(rig, jellyfin):
+    await rig.session.start(600.0)
+    async with rig.session.control_lock:
+        await controls.show_subtitle(rig.session, rig.session.item["MediaStreams"][2])
+    await until(lambda: jellyfin.showing() == ["3"], seconds=3)
+    assert len(jellyfin.asked) == 1 and len(jellyfin.prepared) == 1
+
+
+@scenario(choice="off")
+async def test_captions_turned_on_mid_film_leave_the_picture_playing_until_they_are_ready(rig, jellyfin):
+    await playing(rig, jellyfin)
+    async with rig.session.control_lock:
+        await controls.show_subtitle(rig.session, rig.session.item["MediaStreams"][1])
+    assert jellyfin.showing() == [None] and len(jellyfin.asked) == 1 and not rig.session.holding
+    assert captions_state(rig.session) == "English (loading)" and "English (loading)" in panel.panel_text(rig.session)
+    async with rig.session.control_lock:
+        await rig.session.seek(900)
+    await until(lambda: jellyfin.starts()[-1] == 900 and jellyfin.showing() == [None])
+    rig.session._frames_seen = True
+    jellyfin.extracted.set()
+    await until(lambda: jellyfin.showing() == ["2"])
+    assert 900 < jellyfin.starts()[-1] < 915 and len(jellyfin.asked) == 3 and len(jellyfin.prepared) == 1
+    assert captions_state(rig.session) == "English"
+
+
+@scenario(choice="off")
+async def test_captions_turned_off_again_before_they_are_ready_never_switch_on(rig, jellyfin):
+    await playing(rig, jellyfin)
+    english = rig.session.item["MediaStreams"][1]
+    for track in (english, None, english, None):
+        async with rig.session.control_lock:
+            await controls.show_subtitle(rig.session, track)
+    jellyfin.extracted.set()
+    await asyncio.sleep(0.5)
+    assert jellyfin.showing() == [None] and len(jellyfin.asked) == 1
+    assert len(jellyfin.prepared) == 1, "one preparation per film and track"
+
+
+async def fails_and_plays_without(rig, jellyfin):
+    await rig.session.start(600.0)
+    await until(lambda: rig.screens or jellyfin.prepared)
+    jellyfin.extracted.set()
+    await until(lambda: jellyfin.open)
+    assert jellyfin.showing() == [None] and jellyfin.starts() == [600]
+    assert "English could not be loaded" in panel.panel_text(rig.session)
+    assert captions_state(rig.session) == "Off, English could not be loaded"
+
+
+@scenario()
+async def test_a_track_jellyfin_cannot_read_is_left_out_and_the_state_says_so(rig, jellyfin):
+    jellyfin.extraction_status = 500
+    await fails_and_plays_without(rig, jellyfin)
+
+
+@scenario()
+async def test_a_track_not_ready_in_time_is_left_out_and_the_state_says_so(rig, jellyfin):
+    with Patched((caption_prep, "PREPARE_SECONDS", 1.5)):
+        await rig.session.start(600.0)
+        await until(lambda: jellyfin.open)
+    assert jellyfin.showing() == [None] and "English could not be loaded" in panel.panel_text(rig.session)
+
+
+@scenario(ready=True)
+async def test_a_track_already_read_starts_the_film_with_captions_and_no_loading_screen(rig, jellyfin):
+    await rig.session.start(600.0)
+    await until(lambda: jellyfin.open)
+    assert jellyfin.showing() == ["2"] and len(jellyfin.asked) == 1 and rig.screens == [] and not rig.session.holding
+
+
+@scenario(item=film(text_track(IsExternal=True)))
+async def test_an_external_caption_file_is_not_waited_for(rig, jellyfin):
+    await rig.session.start(0.0)
+    await until(lambda: jellyfin.open)
+    assert jellyfin.showing() == ["2"] and jellyfin.prepared == []
+
+
+@scenario(item=film(text_track(Codec="PGSSUB", IsTextSubtitleStream=False)))
+async def test_picture_captions_are_not_waited_for(rig, jellyfin):
+    await rig.session.start(0.0)
+    await until(lambda: jellyfin.open)
+    assert jellyfin.showing() == ["2"] and jellyfin.prepared == []
+
+
+@scenario()
+async def test_stopping_during_the_wait_ends_the_screen_and_the_preparation(rig, jellyfin):
+    await rig.session.start(0.0)
+    await until(lambda: rig.screens)
+    tasks = [rig.session._screen_task, *rig.session.captions._tasks.values()]
+    await rig.session.stop(announce=False)
+    await asyncio.sleep(0.05)
+    assert all(t.done() for t in tasks)
+    jellyfin.extracted.set()
+    await asyncio.sleep(0.2)
+    assert jellyfin.asked == []
+
+
+@scenario()
+async def test_the_next_film_during_the_wait_is_not_touched_by_the_last_ones_captions(rig, jellyfin):
+    await rig.session.start(0.0)
+    first = list(rig.session.captions._tasks.values())
+    async with rig.session.control_lock:
+        await rig.session.play_item(film({"Type": "Audio", "Index": 1, "Language": "eng"}, item_id="m2"))
+    await asyncio.sleep(0.05)
+    assert all(t.done() for t in first)
+    jellyfin.extracted.set()
+    await asyncio.sleep(0.3)
+    assert len(jellyfin.asked) == 1 and jellyfin.showing() == [None] and not rig.session.holding
+
+
+@scenario()
+async def test_a_seek_to_the_end_and_back_during_the_wait_does_not_strand_the_party(rig, jellyfin):
+    jellyfin_core.next_episode = lambda *_a, **_k: asyncio.sleep(0, {"Id": "e2", "Name": "next"})
+    await rig.session.start(600.0)
+    async with rig.session.control_lock:
+        await rig.session.seek(7_200.0)
+    async with rig.session.control_lock:
+        await rig.session.seek(900.0)
+    rig.session._frames_seen = True
+    jellyfin.extracted.set()
+    await until(lambda: jellyfin.showing() == ["2"])
+    assert not rig.session.holding
+
+
+@scenario()
+async def test_a_pause_during_the_wait_is_kept_when_the_film_arrives(rig, jellyfin):
+    await rig.session.start(600.0)
+    rig.session.pause()
+    jellyfin.extracted.set()
+    await until(lambda: jellyfin.open)
+    await asyncio.sleep(0.2)
+    assert rig.session.paused and rig.session.position_seconds == 600.0 and jellyfin.starts() == [600]
+
+
+@scenario(choice="off", ready=True)
+async def test_any_slow_first_frame_gets_a_loading_screen_and_a_quick_one_does_not(rig, jellyfin):
+    with Patched((type(rig.session), "_pump_video", rig.originals[2])):
+        await rig.session.start(0.0)
+        await until(lambda: rig.screens)
+        await asyncio.sleep(loading_screen.PATIENCE_SECONDS + 0.3)
+        assert len(rig.screens) == 1, "the film's own frame and no screen"
+        jellyfin.hold_streams = asyncio.Event()
+        async with rig.session.control_lock:
+            await rig.session.seek(900)
+        await asyncio.sleep(loading_screen.PATIENCE_SECONDS - 0.3)
+        assert len(rig.screens) == 1
+        await until(lambda: len(rig.screens) > 3)
+        jellyfin.hold_streams.set()
+        await asyncio.sleep(0.5)
+        shown = len(rig.screens)
+        await asyncio.sleep(0.3)
+        assert len(rig.screens) == shown, "gone once the film is there"
+
+
+def test_the_screen_is_the_size_asked_for_and_moves_whatever_the_title():
+    for width, height in ((854, 480), (1280, 720), (1920, 1080)):
+        for title in ("film", "A very long title " * 12, "\u5343\u3068\u5343\u5c0b\u306e\u795e\u96a0\u3057", "\U000e0000"):
+            screen = loading_screen.Screen(width, height, title, "Loading captions")
+            first, later = screen.frame(0.0), screen.frame(1.0)
+            assert len(first) == len(later) == pipeline.frame_byte_size(width, height) and first != later
+
+
+if __name__ == "__main__":
+    run_module_tests(globals())

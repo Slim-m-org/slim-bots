@@ -145,7 +145,7 @@ posted publicly instead, so an error is never lost.
   There are up to five restarts, after 0, 2, 5, 10 and 15 seconds, which covers Jellyfin itself restarting, and a minute of steady playback makes all five available again.
   When they run out with captions on, one last launch goes without them, since Jellyfin can start to refuse captions that worked, for example after a library scan moved the tracks.
   If that gives no picture either, or there were no captions, the party stops with "the stream dropped", reports the position it reached, and leaves the title unwatched; `!watch` resumes it.
-  Silence counts once `ffmpeg` has had nothing to read for 15 seconds, so whatever was read ahead plays first. Before the first data the wait stays at five minutes, since the first use of a caption track needs it, or 30 seconds for any start, a seek or a quality change included, once the title has played with the same captions at any time, or has played at all and captions are off.
+  Silence counts once `ffmpeg` has had nothing to read for 15 seconds, so whatever was read ahead plays first. Before the first data the wait stays at five minutes, in case Jellyfin has to read the captions out again, or 30 seconds for any start, a seek or a quality change included, once the title has played with the same captions at any time, or has played at all and captions are off.
   The room's position holds still from the drop until the restart.
   A seek, a quality change or another track picked before the picture is back starts at once and then uses the restarts that are left, so it neither ends the party nor costs the captions while any are left.
   New captions picked in that time are given up only once the restarts have run out.
@@ -154,6 +154,8 @@ posted publicly instead, so an error is never lost.
   New captions are given up after those two launches instead, and the restarts are used without them. Once the title plays without captions that were given up, every caption track counts as new again.
   A title with no audio stream keeps playing its video in silence.
 - Skips: Back and Forward presses fold into one seek to where they add up, which goes out once none has come for 0.4 seconds, so a burst costs one transcode instead of one per press.
+- Only one stream request is unanswered at a time: a newer one waits its turn and only the newest is ever sent.
+  A replaced request that Jellyfin has not answered is stopped as soon as it is, since there is nothing to stop before that and a dropped connection does not cancel it.
 - A replaced transcode is ended at Jellyfin at once (`DELETE /Videos/ActiveEncodings`, which needs the device and play session the stream was asked for with).
   Left alone, Jellyfin keeps encoding for another 10 seconds after the last read, so ten seeks had up to ten 4K transcodes sharing one GPU and each new one started slower.
 - The transcode is read up to 48 MB ahead (`transcode_feed.ReadAhead`, about 12 seconds at 30 Mbps), so a hiccup is not seen and a pause loads ahead.
@@ -178,7 +180,15 @@ posted publicly instead, so an error is never lost.
   A title whose only track in the language is signs or forced stays without captions rather than showing a track that is not the dialogue.
 - `!audio [language|next]` - alone, lists the audio tracks and which one plays; with a language or `next` it restarts the transcode on that track (`AudioStreamIndex`).
 - Changing captions or audio does not stop the picture (`track_switch.py`): the new transcode starts 2.5 seconds ahead while the old one plays on, and takes over when the room gets there.
-  The first use of a caption track can take minutes on a large file while Jellyfin reads it out, and the old picture plays through that too.
+  A choice that is not ready yet changes nothing on screen until it is.
+- Jellyfin reads an embedded text track out of the whole film before it can burn it in (85 seconds for an 11.8 GB file), and answers no stream request for it until then.
+  So the bot first asks for the track through the subtitle endpoint (`caption_prep.py`), which fills the same cache, and asks for no burned-in stream before that answers.
+  At the start of a title the call shows a loading screen (`loading_screen.py`) with the title, and the film begins with captions from its proper place; "captions off" or a ready track ends the wait at once.
+  Mid-film the picture plays on, the player and panel say the track is loading, and it comes on where the film is.
+  After 10 minutes, or if Jellyfin fails, the title goes on without the track, the reason is logged and the player and panel say so.
+  External caption files and picture tracks (PGS, VobSub) need no such reading and are not waited for.
+- Any other wait of more than a second for a first frame shows the same screen with "Loading".
+  It draws with the fonts installed on the host; a title in a script none of them has is left off the screen (on Debian, `fonts-noto-cjk` covers Chinese, Japanese and Korean).
 - A stream with burned-in subtitles is asked for with `CopyTimestamps=true`.
   Without it Jellyfin 12 stamps the sound from zero and the picture from the seek position for a text track, so captions turned on 41 minutes in froze the picture on one frame.
 - When Jellyfin refuses to start a stream with a subtitle track, the title goes on without subtitles and the bot says so in the channel once there is a picture.

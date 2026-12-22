@@ -15,8 +15,10 @@ from slimbots.media import PCM_SAMPLE_RATE as AUDIO_SAMPLE_RATE
 from slimbots.media import format_hms
 from slimbots.voice import watch_empty
 
+import caption_prep
 import dock_state
 import jellyfin_core
+import loading_screen
 import pipeline
 import playback_progress
 import track_prefs
@@ -51,6 +53,10 @@ class WatchSession:
         self.voice_channel_id = voice_channel_id
         self.audio_choice = audio_choice
         self.caption_choice = caption_choice
+        self.captions = caption_prep.CaptionPrep(self)
+        self.request_gate = asyncio.Semaphore(1)  # one unanswered stream request at Jellyfin at a time
+        self.holding = False
+        self._screen_task = None
         self._set_item(item)
         self.started_by_id = started_by_id
         self.voice_session = voice_session
@@ -77,7 +83,6 @@ class WatchSession:
         self._pending_skip_target = None
         self._skip_presses = 0
         self._seeking_to = None
-        self.tracks_shown = None
         self._frames_seen = False
         self._dropped = False
         self._segment_started_at = time.monotonic()
@@ -100,6 +105,7 @@ class WatchSession:
         self.fps = playback_fps(item, jellyfin_core.JELLYFIN_STREAM_FPS)
         self.audio_stream_index = tracks.pick_audio(item, self.audio_choice)
         self._pick_subtitle()
+        self.tracks_shown = None
         self._start_retries = self._restarts = self._empty_restarts = 0  # each title gets all of its own
         self._working_captions = set()  # all captions that gave a picture of this title, and None: no captions work wherever it played
         self._recovering = False  # from a drop until the next picture, whatever is launched in between
@@ -115,7 +121,7 @@ class WatchSession:
 
     @property
     def position_seconds(self):
-        if self.paused or self.finished or self._dropped:
+        if self.paused or self.finished or self._dropped or self.holding:
             return self._seek_base
         return self._seek_base + (time.monotonic() - self._segment_started_at)
 
@@ -164,7 +170,7 @@ class WatchSession:
 
     async def start(self, start_seconds=0.0):
         await self._publish()
-        await self._start_pipeline(start_seconds)
+        await self._begin_title(start_seconds)
         self._monitor_task = self.bot.background(self._monitor_loop(), name=f"jellyfin-watch-monitor-{self.voice_channel_id}")
         self.sync = WatchSync(self)
         self.sync.start()
@@ -182,7 +188,7 @@ class WatchSession:
     async def _launch_pipeline(self, start_seconds, *, restarted=False, first_chunk_seconds=None):
         """Starts a fresh transcode without touching the running one; raises if it cannot."""
         return await pipeline.launch(
-            self, start_seconds, subtitle_index=self.subtitle_stream_index, audio_index=self.audio_stream_index,
+            self, start_seconds, subtitle_index=self.captions.burned_index(), audio_index=self.audio_stream_index,
             restarted=restarted, first_chunk_seconds=first_chunk_seconds,
         )
 
@@ -190,7 +196,7 @@ class WatchSession:
     def _captions_work(self):
         """Whether this title gave a picture with the captions chosen now, or at all if none are: a start that fails then means Jellyfin is away.
         The audio does not count, since captions are read out of the file and burned in the same under every audio track."""
-        return self.subtitle_stream_index in self._working_captions
+        return self.captions.burned_index() in self._working_captions
 
     def _heard(self, audio_index):
         """The index of the audio that `audio_index` plays: None is Jellyfin's own pick, which a member can also choose by name."""
@@ -199,7 +205,7 @@ class WatchSession:
 
     async def _start_pipeline(self, start_seconds):
         """Replaces the running pipeline only once the new one has launched, so a failed launch leaves playback alone."""
-        if self.floor_lifted:
+        if self.floor_lifted or self.holding:
             await self._teardown_pipeline()
             self._seek_base = start_seconds
             self._segment_started_at = time.monotonic()
@@ -222,7 +228,7 @@ class WatchSession:
             return
         self._pipeline = launched
         launched.start = launched.reached = start_seconds
-        self.tracks_shown = self.audio_stream_index, self.subtitle_stream_index
+        self.tracks_shown = self.audio_stream_index, launched.subtitle_index
         self._seek_base = start_seconds
         self._segment_started_at = time.monotonic()
         self._frames_seen = False
@@ -230,6 +236,75 @@ class WatchSession:
         self._media_clock = MediaClock(self._audio_source, now=time.monotonic)
         self._video_task = asyncio.create_task(self._pump_video(launched), name="jellyfin-video-pump")
         self._audio_task = asyncio.create_task(self._pump_audio(launched.audio_pipe), name="jellyfin-audio-pump")
+
+    async def _begin_title(self, start_seconds):
+        """Starts a title, behind a loading screen and with no stream asked for while its captions are not ready."""
+        self.captions.request()
+        await self.captions.settles_within(loading_screen.PATIENCE_SECONDS)
+        if not self.captions.held_back() or self.floor_lifted:
+            await self._start_pipeline(start_seconds)
+            return
+        self.holding = True
+        self._seek_base = start_seconds
+        self._screen_task = self.bot.background(
+            loading_screen.show(self, "Loading captions"), name=f"jellyfin-loading-{self.voice_channel_id}",
+        )
+
+    async def _end_hold(self):
+        self.holding = False
+        task, self._screen_task = self._screen_task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _apply_tracks(self):
+        """Brings the picture in line with the tracks chosen, as far as the captions are ready. Call with the control lock held."""
+        self.captions.request()
+        await self.captions.settles_within(loading_screen.PATIENCE_SECONDS)
+        if self.holding:
+            if not self.captions.held_back():
+                await self._end_hold()
+                try:
+                    await self._start_pipeline(self._seek_base)
+                except (StreamError, OSError):
+                    await self._end_after_drop()
+                    return
+        elif self.tracks_shown and (self._heard(self.tracks_shown[0]), self.tracks_shown[1]) == (
+            self._heard(self.audio_stream_index), self.captions.burned_index(),
+        ):
+            self._switch.cancel()  # already on screen, or the picture plays on as it is until the captions are ready
+        else:
+            await self._switch.begin(self.position_seconds)
+        self.sync_changed()
+
+    async def captions_settled(self, item_id):
+        """A track is ready, or could not be: nothing happens if the party has moved on meanwhile."""
+        async with self.control_lock:
+            if self.finished or item_id != self.item_id:
+                return
+            try:
+                if not self.ended_naturally and (self.holding or not self.floor_lifted):
+                    await self._apply_tracks()
+            except (StreamError, OSError):
+                await self._end_after_drop()
+                return
+        self.sync_changed()
+        await self.refresh_panel()
+
+    async def _await_first_frame(self, launched):
+        """Waits for a transcode's first frame, with the loading screen up once that takes long enough to notice."""
+        waiting = asyncio.ensure_future(launched.ready())
+        screen = None
+        try:
+            done, _ = await asyncio.wait({waiting}, timeout=loading_screen.PATIENCE_SECONDS)
+            if not done:
+                screen = asyncio.ensure_future(loading_screen.show(self, "Loading"))
+                await waiting
+        finally:
+            for task in (waiting, screen):
+                if task is not None:
+                    task.cancel()
+            await asyncio.gather(*(t for t in (waiting, screen) if t is not None), return_exceptions=True)
 
     def _show(self, frame):
         self._video_source.capture_frame(frame, timestamp_us=int(time.monotonic() * 1_000_000))
@@ -257,6 +332,8 @@ class WatchSession:
         origin = self._seek_base
         frame_index = 0
         shown = None
+        if launched.first_frame is None:
+            await self._await_first_frame(launched)
         while True:
             try:
                 if self.paused:
@@ -391,7 +468,7 @@ class WatchSession:
         spent = self._restarts >= len(RESTART_WAITS)
         # Jellyfin can start to refuse captions that worked, so the last launch before the end is one without them.
         give_up_captions = spent if self._recovering else not self._captions_work
-        if self.subtitle_stream_index is not None and give_up_captions:
+        if self.captions.burned_index() is not None and give_up_captions:
             await self._play_without_subtitles(ended)
         elif self._recovering:
             await self._restart_dropped(ended)
@@ -590,12 +667,14 @@ class WatchSession:
         """Moves the party to another title on the same call, keeping the published share."""
         await self._report_progress(self.position_seconds, finished=self.ended_naturally)
         self._cancel_next_timer()
+        self.captions.cancel()
+        await self._end_hold()
         await self._teardown_pipeline()
         self._set_item(item)
         self.waiting_next = None
         self.ended_naturally = False
         self.paused = False
-        await self._start_pipeline(start_seconds)
+        await self._begin_title(start_seconds)
         self.sync_changed()
 
     async def refresh_panel(self):
@@ -604,19 +683,18 @@ class WatchSession:
         await dock_state.sync(self.bot)
 
     async def set_subtitle(self, stream_index, label, remember_for=None):
-        position = self.position_seconds
         self.caption_choice = tracks.caption_choice_for(self.item, stream_index)
         if remember_for is not None and self.caption_choice is not None:
             await track_prefs.save(self.bot, remember_for, captions=self.caption_choice)
         changed = stream_index != self.subtitle_stream_index
+        self.captions.forget_failure()
         self.subtitle_stream_index = stream_index
         self.subtitle_label = label
         if changed:
-            await self._switch.begin(position)
+            await self._apply_tracks()
 
     async def set_audio(self, stream_index, remember_for=None):
         """Plays another audio track from here; captions the bot chose for the old track are chosen again for the new one."""
-        position = self.position_seconds
         self.audio_choice = tracks.audio_choice_for(self.item, stream_index)
         if remember_for is not None and self.audio_choice is not None:
             await track_prefs.save(self.bot, remember_for, audio=self.audio_choice)
@@ -625,7 +703,7 @@ class WatchSession:
         if self.caption_choice is None:
             self._pick_subtitle()
         if before != (stream_index, self.subtitle_stream_index):
-            await self._switch.begin(position)
+            await self._apply_tracks()
 
     def _cancel_next_timer(self):
         timer, self._next_timer = self._next_timer, None
@@ -667,6 +745,7 @@ class WatchSession:
             await self._end_after_finish()
 
     async def _handle_finished(self):
+        await self._end_hold()  # an ended title waits for nothing, and a seek back must not land in a hold nobody releases
         self.ended_naturally = True
         upcoming = await self._upcoming_episode()
         if not self.ended_naturally:
@@ -697,6 +776,8 @@ class WatchSession:
         if monitor is not None and monitor is not asyncio.current_task():
             monitor.cancel()
         self._cancel_next_timer()
+        self.captions.cancel()
+        await self._end_hold()
         await self._teardown_pipeline()
         await self._report_progress(final_position, finished=self.ended_naturally)
         await self.direct_host.stop()
@@ -725,8 +806,8 @@ class WatchSession:
         embed.add_field("position", format_hms(self.position_seconds), inline=True)
         if self.duration_seconds:
             embed.add_field("duration", format_hms(self.duration_seconds), inline=True)
-        embed.add_field("state", "paused" if self.paused else "playing", inline=True)
+        embed.add_field("state", "paused" if self.paused else "loading" if self.holding else "playing", inline=True)
         embed.add_field("quality", self.quality.describe(), inline=True)
-        if self.subtitle_label:
-            embed.add_field("subtitles", self.subtitle_label, inline=True)
+        if self.captions.label():
+            embed.add_field("subtitles", self.captions.label(), inline=True)
         return embed

@@ -122,7 +122,9 @@ async def run_subs(ctx, language):
             await answers.tell(ctx, ENDED)
             return
         await controls.show_subtitle(session, track, ctx.author.id)
-    await answers.tell(ctx, "subtitles off." if track is None else f"subtitles set to {session.subtitle_label}.")
+    failed = session.captions.failed_name()
+    said = f"{failed} subtitles could not be loaded." if failed else f"subtitles set to {session.captions.label()}."
+    await answers.tell(ctx, "subtitles off." if track is None else said)
     await answers.tidy(ctx)
     await session.refresh_panel()
 

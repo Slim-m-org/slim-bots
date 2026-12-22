@@ -59,12 +59,13 @@ class Pipeline:
     """A launched transcode. `first_frame` is the one frame `ready` read to learn that it works, for the pump to show first,
     `start` the place in the title it begins at, `reached` that of the last frame shown, and `restarted` says it replaces a dead one that was playing with these captions."""
 
-    def __init__(self, process, audio_pipe, feed_task, play_session_id, frame_bytes, *, restarted=False):
+    def __init__(self, process, audio_pipe, feed_task, play_session_id, frame_bytes, *, subtitle_index=None, restarted=False):
         self.process = process
         self.audio_pipe = audio_pipe
         self.first_frame = None
         self.start = self.reached = 0.0
         self.restarted = restarted
+        self.subtitle_index = subtitle_index
         self._feed_task = feed_task
         self._play_session_id = play_session_id
         self._frame_bytes = frame_bytes
@@ -119,5 +120,7 @@ async def launch(session, start_seconds, *, subtitle_index, audio_index, restart
         if write_fd is not None:
             os.close(write_fd)
     audio_pipe = None if read_fd is None else await AudioPipe.open(read_fd)
-    feed_task = transcode_feed.start(url, process.stdin, first_chunk_seconds=first_chunk_seconds)
-    return Pipeline(process, audio_pipe, feed_task, play_session_id, frame_byte_size(width, height), restarted=restarted)
+    feed_task = transcode_feed.start(url, process.stdin, first_chunk_seconds=first_chunk_seconds, gate=session.request_gate)
+    return Pipeline(
+        process, audio_pipe, feed_task, play_session_id, frame_byte_size(width, height), subtitle_index=subtitle_index, restarted=restarted,
+    )

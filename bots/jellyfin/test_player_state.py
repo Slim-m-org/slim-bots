@@ -31,6 +31,7 @@ def party(item, *, subtitle=None, heard=None, duration=7200.0):
     return SimpleNamespace(
         item=item, tracks_shown=(heard, subtitle), audio_stream_index=heard, subtitle_stream_index=subtitle,
         quality=quality.PRESETS["high"], duration_seconds=duration,
+        captions=SimpleNamespace(failed_name=lambda: None, preparing=lambda: False),
     )
 
 

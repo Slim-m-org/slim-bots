@@ -6,16 +6,20 @@ import asyncio
 import collections
 import contextlib
 import sys
+import urllib.parse
 
 import httpx
 
 import jellyfin_core
 
 CONNECT_SECONDS = 15
-READ_SECONDS = 300  # the first use of a caption track waits for Jellyfin to read it out of the whole file
+READ_SECONDS = 300  # a burn-in whose track has left Jellyfin's cache waits for it to be read out of the whole file again
 STALL_SECONDS = 15  # how long ffmpeg may go without data once a transcode has begun; Jellyfin writes it in pieces of up to 5 s of film
 AHEAD_BYTES = 48 * 1024 * 1024  # about 12 s of a 30 Mbps copy, so a hiccup between Jellyfin and here is not seen and a pause loads ahead
 STOP_SECONDS = 10
+SUPERSEDED_SECONDS = 30  # how long an unanswered request nobody wants is waited for, to stop its transcode once it exists
+
+_superseded = set()  # holds the tasks, which asyncio would otherwise be free to collect
 
 
 class ReadAhead:
@@ -59,14 +63,46 @@ def _headers():
     return {"Authorization": jellyfin_core.jellyfin_auth_header(), "User-Agent": jellyfin_core.USER_AGENT, "Accept-Encoding": "identity"}
 
 
-async def _download(url, ahead):
-    """Reads the body into `ahead`; a cut connection only closes it, so what was read ahead still plays."""
-    timeout = httpx.Timeout(READ_SECONDS, connect=CONNECT_SECONDS)
+async def _stop_when_answered(url, client, asked):
+    """Jellyfin has no transcode to stop until it answers, and goes on to start one for a request whose connection was dropped."""
     try:
-        async with (
-            httpx.AsyncClient(transport=jellyfin_core.TRANSPORT, timeout=timeout, follow_redirects=False) as client,
-            client.stream("GET", url, headers=_headers()) as response,
-        ):
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(SUPERSEDED_SECONDS):
+                await (await asked).aclose()
+        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        if "PlaySessionId" in query:
+            await stop_encoding(query["PlaySessionId"])
+    finally:
+        await client.aclose()
+
+
+async def _ask(url, gate):
+    """Sends the request once `gate` lets it, which is when the one before it has been answered; cancelled while waiting it is never sent."""
+    if gate is not None:
+        await gate.acquire()
+    client = httpx.AsyncClient(
+        transport=jellyfin_core.TRANSPORT, timeout=httpx.Timeout(READ_SECONDS, connect=CONNECT_SECONDS), follow_redirects=False,
+    )
+    asked = asyncio.ensure_future(client.send(client.build_request("GET", url, headers=_headers()), stream=True))
+    if gate is not None:
+        asked.add_done_callback(lambda _: gate.release())
+    try:
+        return client, await asyncio.shield(asked)
+    except asyncio.CancelledError:
+        reaper = asyncio.create_task(_stop_when_answered(url, client, asked), name="jellyfin-stop-superseded")
+        _superseded.add(reaper)
+        reaper.add_done_callback(_superseded.discard)
+        raise
+    except BaseException:
+        await client.aclose()
+        raise
+
+
+async def _download(url, ahead, gate):
+    """Reads the body into `ahead`; a cut connection only closes it, so what was read ahead still plays."""
+    try:
+        client, response = await _ask(url, gate)
+        async with contextlib.aclosing(client), contextlib.aclosing(response):
             if response.status_code != 200:
                 print(f"jellyfin answered the transcode request with {response.status_code}", file=sys.stderr)
                 return
@@ -84,11 +120,11 @@ async def _write(ahead, stdin):
         await stdin.drain()
 
 
-async def feed(url, stdin, *, first_chunk_seconds=None):
+async def feed(url, stdin, *, first_chunk_seconds=None, gate=None):
     """Streams the transcode at `url` into `stdin`, reading ahead of it, and closes it when the body ends, fails or goes silent.
     ffmpeg reads either as the end of its input, so the session sees a dropped stream or a start that never produced a frame."""
     ahead = ReadAhead(AHEAD_BYTES, first_chunk_seconds)
-    tasks = [asyncio.ensure_future(_download(url, ahead)), asyncio.ensure_future(_write(ahead, stdin))]
+    tasks = [asyncio.ensure_future(_download(url, ahead, gate)), asyncio.ensure_future(_write(ahead, stdin))]
     try:
         await asyncio.gather(*tasks)
     except TimeoutError:
@@ -103,9 +139,9 @@ async def feed(url, stdin, *, first_chunk_seconds=None):
             stdin.close()
 
 
-def start(url, stdin, *, first_chunk_seconds=None):
+def start(url, stdin, *, first_chunk_seconds=None, gate=None):
     """The feed as a task; the session cancels it with the pipeline it belongs to."""
-    return asyncio.create_task(feed(url, stdin, first_chunk_seconds=first_chunk_seconds), name="jellyfin-transcode-feed")
+    return asyncio.create_task(feed(url, stdin, first_chunk_seconds=first_chunk_seconds, gate=gate), name="jellyfin-transcode-feed")
 
 
 async def stop_encoding(play_session_id):
