@@ -24,7 +24,7 @@ _superseded = set()  # holds the tasks, which asyncio would otherwise be free to
 
 class ReadAhead:
     """A byte-capped queue between the download and ffmpeg: `put` waits while it is full, `get` gives None once it is closed and empty.
-    `get` raises TimeoutError when it has nothing to give and none has come for STALL_SECONDS, or for the time `allow` gave at the start."""
+    `get` raises TimeoutError when it has nothing to give and, data having begun, none has come for STALL_SECONDS."""
 
     def __init__(self, limit):
         self._limit = limit
@@ -33,11 +33,6 @@ class ReadAhead:
         self._closed = False
         self._changed = asyncio.Condition()
         self._quiet_until = None
-
-    def allow(self, first_seconds):
-        """Starts the clock on the first data, if nothing has arrived yet."""
-        if first_seconds is not None and self._quiet_until is None:
-            self._quiet_until = asyncio.get_running_loop().time() + first_seconds
 
     async def put(self, chunk):
         async with self._changed:
@@ -81,17 +76,36 @@ async def _stop_when_answered(url, client, asked):
         await client.aclose()
 
 
-async def _ask(url, gate, sent):
-    """Sends the request once `gate` lets it, which is when the one before it has been answered; cancelled while waiting it is never sent."""
-    if gate is not None:
-        await gate.acquire()
-    sent.set()
+class Turn:
+    """One request's place at the gate, and `sent` once it is Jellyfin's to answer."""
+
+    def __init__(self, gate=None):
+        self._gate = gate
+        self._held = False
+        self.sent = asyncio.Event()
+
+    async def take(self):
+        if self._gate is not None:
+            await self._gate.acquire()
+            self._held = True
+        self.sent.set()
+
+    def give_back(self):
+        """Lets the next request go; a second call does nothing."""
+        if self._held:
+            self._held = False
+            self._gate.release()
+
+
+async def _ask(url, turn):
+    """Sends the request once the gate lets it, which is when the one before it has been answered or given up on; cancelled while
+    waiting it is never sent."""
+    await turn.take()
     client = httpx.AsyncClient(
         transport=jellyfin_core.TRANSPORT, timeout=httpx.Timeout(READ_SECONDS, connect=CONNECT_SECONDS), follow_redirects=False,
     )
     asked = asyncio.ensure_future(client.send(client.build_request("GET", url, headers=_headers()), stream=True))
-    if gate is not None:
-        asked.add_done_callback(lambda _: gate.release())
+    asked.add_done_callback(lambda _: turn.give_back())
     try:
         return client, await asyncio.shield(asked)
     except asyncio.CancelledError:
@@ -104,10 +118,10 @@ async def _ask(url, gate, sent):
         raise
 
 
-async def _download(url, ahead, gate, sent):
+async def _download(url, ahead, turn):
     """Reads the body into `ahead`; a cut connection only closes it, so what was read ahead still plays."""
     try:
-        client, response = await _ask(url, gate, sent)
+        client, response = await _ask(url, turn)
         async with contextlib.aclosing(client), contextlib.aclosing(response):
             if response.status_code != 200:
                 print(f"jellyfin answered the transcode request with {response.status_code}", file=sys.stderr)
@@ -117,25 +131,22 @@ async def _download(url, ahead, gate, sent):
     except Exception as err:
         print(f"jellyfin transcode download ended: {type(err).__name__}: {err}", file=sys.stderr)
     finally:
-        sent.set()
         await ahead.close()
 
 
-async def _write(ahead, stdin, sent, first_chunk_seconds):
-    await sent.wait()  # time spent behind an earlier request is not time Jellyfin has had for this one
-    ahead.allow(first_chunk_seconds)
+async def _write(ahead, stdin):
     while (chunk := await ahead.get()) is not None:
         stdin.write(chunk)
         await stdin.drain()
 
 
-async def feed(url, stdin, *, first_chunk_seconds=None, gate=None):
+async def feed(url, stdin, *, turn=None):
     """Streams the transcode at `url` into `stdin`, reading ahead of it, and closes it when the body ends, fails or goes silent.
     ffmpeg reads either as the end of its input, so the session sees a dropped stream or a start that never produced a frame."""
-    ahead, sent = ReadAhead(AHEAD_BYTES), asyncio.Event()
+    ahead = ReadAhead(AHEAD_BYTES)
     tasks = [
-        asyncio.ensure_future(_download(url, ahead, gate, sent)),
-        asyncio.ensure_future(_write(ahead, stdin, sent, first_chunk_seconds)),
+        asyncio.ensure_future(_download(url, ahead, turn or Turn())),
+        asyncio.ensure_future(_write(ahead, stdin)),
     ]
     try:
         await asyncio.gather(*tasks)
@@ -151,9 +162,9 @@ async def feed(url, stdin, *, first_chunk_seconds=None, gate=None):
             stdin.close()
 
 
-def start(url, stdin, *, first_chunk_seconds=None, gate=None):
+def start(url, stdin, *, turn=None):
     """The feed as a task; the session cancels it with the pipeline it belongs to."""
-    return asyncio.create_task(feed(url, stdin, first_chunk_seconds=first_chunk_seconds, gate=gate), name="jellyfin-transcode-feed")
+    return asyncio.create_task(feed(url, stdin, turn=turn), name="jellyfin-transcode-feed")
 
 
 async def stop_encoding(play_session_id):

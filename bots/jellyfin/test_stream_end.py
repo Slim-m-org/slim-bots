@@ -232,7 +232,6 @@ class DroppedRig(Rig):
         self.start = start
         self.launches = []
         self.urls = []
-        self.first_chunk_seconds = []
         real = self.session._launch_pipeline
         # No sound stream, so a stand-in that goes silent does not hold its first picture for sound.
         self.session.item["MediaStreams"] = [{"Type": "Video", "RealFrameRate": 30}]
@@ -244,7 +243,6 @@ class DroppedRig(Rig):
 
         def feed(url, stdin, **how):
             self.urls.append(url)
-            self.first_chunk_seconds.append(how["first_chunk_seconds"])
             return closed_feed(url, stdin, **how)
 
         self.session._launch_pipeline = launch
@@ -445,42 +443,6 @@ def test_a_note_about_captions_that_cannot_be_sent_does_not_stop_the_bot():
     assert playing and not failures, failures
 
 
-def test_the_last_launch_without_captions_does_not_wait_minutes_for_a_silent_jellyfin():
-    rig = DroppedRig("midstream", "dead")
-    rig.session.subtitle_stream_index, rig.session.subtitle_label = 2, "English"
-    rig.play_out()
-    assert not captions_in(rig)[-1] and rig.first_chunk_seconds[-1] == pipeline.QUICK_FIRST_CHUNK_SECONDS, rig.first_chunk_seconds
-
-
-def first_data_limits_after(act, *modes):
-    """How long each launch may wait for its first data when `act(session)` runs in a stall that nobody has noticed yet, with captions 2 showing."""
-    rig = DroppedRig("stall", *modes)
-    rig.session.subtitle_stream_index, rig.session.subtitle_label = 2, "English"
-
-    async def body(session):
-        await rig.until(lambda: session.has_picture)
-        async with session.control_lock:
-            assert not session._dropped, "the stall was noticed before the change"
-            await act(session)
-        await rig.until(lambda: session.finished or session.has_picture)
-
-    rig.play(body)
-    return rig.first_chunk_seconds
-
-
-SHORT_WAIT = pipeline.QUICK_FIRST_CHUNK_SECONDS
-
-
-def test_a_seek_in_a_stall_nobody_noticed_does_not_wait_minutes_for_a_silent_jellyfin():
-    limits = first_data_limits_after(lambda session: session.seek(600.0), "dead")
-    assert len(limits) > 1 + stream_session.START_RETRIES and limits == [None] + [SHORT_WAIT] * (len(limits) - 1), limits
-
-
-def test_a_quality_change_in_a_stall_nobody_noticed_does_not_wait_minutes_for_a_silent_jellyfin():
-    limits = first_data_limits_after(lambda session: session.set_quality(quality.Quality("small", WIDTH, HEIGHT, 90_000)), "endless")
-    assert limits == [None, SHORT_WAIT], limits
-
-
 def test_the_next_title_starts_with_all_its_restarts_and_retries():
     for counter, then in (("_restarts", ("midstream", "endless")), ("_start_retries", ("dead", "endless"))):
         rig = DroppedRig("endless", *then)
@@ -494,24 +456,6 @@ def test_the_next_title_starts_with_all_its_restarts_and_retries():
             return session.finished
 
         assert not rig.play(body), f"{counter} used up by one title ended the next one: {rig.said()}"
-
-
-def test_captions_that_were_never_shown_still_get_the_long_wait_after_a_seek():
-    async def seek_with_new_captions(session):
-        session.subtitle_stream_index = 4
-        await session.seek(600.0)
-
-    assert first_data_limits_after(seek_with_new_captions, "endless") == [None, None]
-
-
-def test_captions_that_played_in_one_title_get_the_long_wait_again_in_the_next():
-    async def next_title(session):
-        session.caption_choice = "eng"
-        english = {"Type": "Subtitle", "Index": 2, "Language": "eng"}
-        await session.play_item({**session.item, "Id": "e2", "Name": "Episode 2", "MediaStreams": [*session.item["MediaStreams"], english]})
-        assert session.subtitle_stream_index == 2, "the next title did not start with the same captions"
-
-    assert first_data_limits_after(next_title, "endless") == [None, None]
 
 
 def test_a_seek_that_ends_after_one_picture_is_not_counted_as_a_restart_that_found_nothing():
@@ -946,7 +890,6 @@ def test_starts_without_captions_do_not_wait_minutes_once_the_title_has_played()
         await captions_off(session)
 
     rig.play(body)
-    assert rig.first_chunk_seconds == [None, pipeline.QUICK_FIRST_CHUNK_SECONDS], rig.first_chunk_seconds
 
 
 def test_captions_shown_earlier_in_the_title_are_kept_when_jellyfin_goes_away_after_they_come_back():
@@ -968,7 +911,6 @@ def test_captions_shown_earlier_in_the_title_are_kept_when_jellyfin_goes_away_af
     assert rig.play(body, rig.WAITS), rig.said()
     assert (rig.session.subtitle_stream_index, rig.session.subtitle_label) == (2, "English") and not rig.said(), rig.said()
     assert captions_in(rig)[:2] == [True, False] and all(captions_in(rig)[2:]), rig.urls
-    assert rig.first_chunk_seconds == [None] + [SHORT_WAIT] * (len(rig.urls) - 1), rig.first_chunk_seconds
 
 
 def test_captions_that_were_given_up_do_not_use_up_the_restarts_when_picked_again():

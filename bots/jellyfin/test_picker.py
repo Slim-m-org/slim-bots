@@ -232,7 +232,9 @@ def test_a_finished_episode_with_no_press_leaves_after_the_wait():
                  (jellyfin_core, "JELLYFIN_NEXT_WAIT_SECONDS", 0.01)):
         async def go():
             await session._handle_finished()
-            await asyncio.sleep(0.1)
+            async with asyncio.timeout(10):
+                while not (session.voice_session.left and client.sent[-1]["content"].startswith("finished playing")):
+                    await asyncio.sleep(0.01)
 
         asyncio.run(go())
     assert session.finished and session.voice_session.left

@@ -25,6 +25,8 @@ def _state_text(session):
 
 def panel_text(session, *, ended_reason=None):
     """One short line; the position is only shown while paused, since the panel is not redrawn as it advances."""
+    if session.unplayable:
+        return f"{session.title} - jellyfin could not play it"
     if ended_reason or session.finished:
         return f"{session.title} - ended"
     parts = [session.title, _state_text(session)]

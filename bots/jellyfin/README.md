@@ -145,7 +145,7 @@ posted publicly instead, so an error is never lost.
   There are up to five restarts, after 0, 2, 5, 10 and 15 seconds, which covers Jellyfin itself restarting, and a minute of steady playback makes all five available again.
   When they run out with captions on, one last launch goes without them, since Jellyfin can start to refuse captions that worked, for example after a library scan moved the tracks.
   If that gives no picture either, or there were no captions, the party stops with "the stream dropped", reports the position it reached, and leaves the title unwatched; `!watch` resumes it.
-  Silence counts once `ffmpeg` has had nothing to read for 15 seconds, so whatever was read ahead plays first. Before the first data the wait stays at five minutes, in case Jellyfin has to read the captions out again, or 30 seconds for any start, a seek or a quality change included, once the title has played with the same captions at any time, or has played at all and captions are off.
+  Silence counts once `ffmpeg` has had nothing to read for 15 seconds, so whatever was read ahead plays first.
   The room's position holds still from the drop until the restart.
   A seek, a quality change or another track picked before the picture is back starts at once and then uses the restarts that are left, so it neither ends the party nor costs the captions while any are left.
   New captions picked in that time are given up only once the restarts have run out.
@@ -153,8 +153,12 @@ posted publicly instead, so an error is never lost.
   Once the title has played, the restarts follow for any captions it has played with, or none, since then Jellyfin is more likely away than refusing them. Another audio track changes nothing about that.
   New captions are given up after those two launches instead, and the restarts are used without them. Once the title plays without captions that were given up, every caption track counts as new again.
   A title with no audio stream keeps playing its video in silence.
+- A transcode has 20 seconds to give its first picture, counted from when Jellyfin is asked for it, not counting time paused or the reading out of a caption track beforehand.
+  One that does not is stopped and tried once more, not put through the restarts and retries above; captions that never gave a picture are left out of that second try.
+  If the second gives none either, the party stops, the channel and the panel say that jellyfin could not play the title, and the position is kept.
+  An encoder stuck on a file it cannot decode looks like this, so the room is told after about 40 seconds.
 - Skips: Back and Forward presses fold into one seek to where they add up, which goes out once none has come for 0.4 seconds, so a burst costs one transcode instead of one per press.
-- Only one stream request is unanswered at a time: a newer one waits its turn and only the newest is ever sent.
+- Only one stream request is unanswered at a time: a newer one waits its turn and only the newest is ever sent. A request given up for giving no picture no longer counts.
   A replaced request that Jellyfin has not answered is stopped as soon as it is, since there is nothing to stop before that and a dropped connection does not cancel it.
 - A replaced transcode is ended at Jellyfin at once (`DELETE /Videos/ActiveEncodings`, which needs the device and play session the stream was asked for with).
   Left alone, Jellyfin keeps encoding for another 10 seconds after the last read, so ten seeks had up to ten 4K transcodes sharing one GPU and each new one started slower.
