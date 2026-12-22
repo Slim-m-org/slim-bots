@@ -572,6 +572,22 @@ def test_an_audio_track_picked_while_jellyfin_is_away_plays_once_it_is_back():
     assert "AudioStreamIndex=3" in rig.urls[-1] and not rig.said(), (rig.urls, rig.said())
 
 
+def test_picking_the_audio_that_already_plays_does_not_cost_the_captions_when_jellyfin_goes_away():
+    rig = OutageRig("endless")
+    rig.session.audio_stream_index, rig.session.caption_choice = None, "eng"
+    rig.session.item["MediaStreams"] += [
+        {"Type": "Audio", "Index": 1, "IsDefault": True, "Language": "jpn"}, {"Type": "Subtitle", "Index": 2, "Language": "eng"},
+    ]
+
+    async def pick_then_seek(session):
+        await session.set_audio(1)
+        assert len(rig.launches) == 1, "the track that already plays was started again"
+        await session.seek(600.0)
+
+    assert rig.plays_on_after(pick_then_seek), rig.said()
+    assert_captions_kept(rig)
+
+
 def test_seeks_while_jellyfin_stays_away_do_not_add_restarts():
     rig = OutageRig("midstream")
 

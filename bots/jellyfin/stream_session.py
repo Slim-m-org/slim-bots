@@ -190,7 +190,16 @@ class WatchSession:
 
     @property
     def _tracks_work(self):
-        return self._working_tracks == (self.audio_stream_index, self.subtitle_stream_index)
+        """Whether the audio heard and the captions chosen now are the ones that last gave a picture of this title."""
+        if self._working_tracks is None:
+            return False
+        audio_index, subtitle_index = self._working_tracks
+        return subtitle_index == self.subtitle_stream_index and self._heard(audio_index) == self._heard(self.audio_stream_index)
+
+    def _heard(self, audio_index):
+        """The index of the audio that `audio_index` plays: None is Jellyfin's own pick, which a member can also choose by name."""
+        playing = tracks.playing_audio(self.item, audio_index)
+        return audio_index if playing is None else playing.get("Index")
 
     async def _start_pipeline(self, start_seconds):
         """Replaces the running pipeline only once the new one has launched, so a failed launch leaves playback alone."""
@@ -599,8 +608,7 @@ class WatchSession:
         self.audio_choice = tracks.audio_choice_for(self.item, stream_index)
         if remember_for is not None and self.audio_choice is not None:
             await track_prefs.save(self.bot, remember_for, audio=self.audio_choice)
-        heard = tracks.playing_audio(self.item, self.audio_stream_index)
-        before = None if heard is None else heard.get("Index"), self.subtitle_stream_index
+        before = self._heard(self.audio_stream_index), self.subtitle_stream_index
         self.audio_stream_index = stream_index
         if self.caption_choice is None:
             self._pick_subtitle()
