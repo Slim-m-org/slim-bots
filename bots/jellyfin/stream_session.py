@@ -36,6 +36,7 @@ START_RETRIES = 2  # fresh launches of a transcode that never produced a frame, 
 RESTART_WAITS = (0, 2, 5, 10, 15)  # seconds before each restart of a transcode that died mid-film; long enough in all for Jellyfin itself to restart
 STEADY_SECONDS = 60  # playing this long without a break makes all the restarts available again
 END_TOLERANCE_SECONDS = 15  # how far short of the runtime a clean ffmpeg exit may land and still count as the title ending
+EMPTY_RESTARTS = 2  # restarts in a row that end cleanly with nothing past the last picture, before that is the end: one could be Jellyfin cut off right after a picture
 EXIT_WAIT_SECONDS = 5
 PAUSED_START_HOLD_CHUNKS = 150  # sound read ahead and kept for a seek made while paused: ffmpeg shows no first picture while its sound pipe stays full
 STILL_SECONDS = 0.5  # how often a paused picture is sent again, so whoever joins during the pause sees it and the encoder stays awake
@@ -80,6 +81,7 @@ class WatchSession:
         self._frames_seen = False
         self._start_retries = 0
         self._restarts = 0
+        self._empty_restarts = 0
         self._dropped = False
         self._segment_started_at = time.monotonic()
         self._video_source = None
@@ -201,7 +203,7 @@ class WatchSession:
         """Plays `launched`, which starts at `start_seconds`, in place of whatever is running."""
         await self._teardown_pipeline()
         self._pipeline = launched
-        launched.reached = start_seconds
+        launched.start = launched.reached = start_seconds
         self.tracks_shown = self.audio_stream_index, self.subtitle_stream_index
         self._seek_base = start_seconds
         self._segment_started_at = time.monotonic()
@@ -347,7 +349,9 @@ class WatchSession:
         exit_code = await self._exit_code(ended.process)
         if self.finished or ended is not self._pipeline:
             return
-        if self._played_out(exit_code, ended.reached):
+        nothing_new = exit_code == 0 and ended.restarted and ended.reached - ended.start < 1.5 / float(self.fps)
+        self._empty_restarts = self._empty_restarts + 1 if nothing_new else 0
+        if self._empty_restarts >= EMPTY_RESTARTS or self._played_out(exit_code, ended):
             await self._handle_finished()
             return
         self._seek_base, self._dropped = ended.reached, True
@@ -422,11 +426,15 @@ class WatchSession:
         except asyncio.TimeoutError:
             return None
 
-    def _played_out(self, exit_code, reached):
-        """A title with no runtime on record cannot be checked, so a clean exit alone counts; a crash is the end only where no frame is left."""
+    def _played_out(self, exit_code, ended):
+        """Whether picture or sound got to the end, since sound may outlast the picture. A title with no runtime on record cannot be
+        checked, so a clean exit alone counts; a crash is the end only where no frame is left."""
         if not self.duration_seconds:
             return exit_code == 0
-        return self.duration_seconds - reached <= (END_TOLERANCE_SECONDS if exit_code == 0 else SEEK_END_SLACK_SECONDS)
+        sound = self._media_clock.pushed
+        if exit_code == 0 or (sound and not self._frames_seen):  # ffmpeg also fails when there was sound and not one picture
+            return self.duration_seconds - max(ended.reached, ended.start + sound) <= END_TOLERANCE_SECONDS
+        return self.duration_seconds - ended.reached <= SEEK_END_SLACK_SECONDS
 
     async def _end_after_drop(self):
         """Reports the position it really reached, never `finished`, so a dropped stream neither wipes resume nor marks it watched."""

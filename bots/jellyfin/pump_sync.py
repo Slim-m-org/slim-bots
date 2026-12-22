@@ -76,6 +76,11 @@ class MediaClock:
         """The first frame is ready: counting starts here, however long the transcode took to start."""
         self._anchor = (self._now(), 0.0)
 
+    @property
+    def pushed(self):
+        """Seconds of sound handed over so far."""
+        return self._pushed
+
     def push(self, seconds):
         """Call just before handing `seconds` of sound to the source, which counts it from that moment too."""
         self._pushed += seconds

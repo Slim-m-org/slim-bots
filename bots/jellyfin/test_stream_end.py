@@ -22,6 +22,7 @@ from test_resume import Patched
 WIDTH = HEIGHT = 16
 FRAME_BYTES = pipeline.frame_byte_size(WIDTH, HEIGHT)
 FRAMES = 5
+SOUND_SECONDS = 4
 
 STAND_IN = """#!/bin/sh
 audio=/dev/null
@@ -34,6 +35,9 @@ endless) if [ -n "$audio" ]; then cat /dev/zero > "$audio" & fi; exec cat /dev/z
 slowstart) sleep 0.6; if [ -n "$audio" ]; then cat /dev/zero > "$audio" & fi; exec cat /dev/zero;;
 stall) head -c $((FRAME_BYTES * FRAMES)) /dev/zero; sleep 2; exit 0;;
 lateaudio) if [ -n "$audio" ]; then (sleep 0.6; exec cat /dev/zero > "$audio") & fi; exec cat /dev/zero;;
+tail) head -c $((FRAME_BYTES * FRAMES)) /dev/zero; [ -n "$audio" ] && head -c $((192000 * SOUND_SECONDS)) /dev/zero > "$audio"; exit 0;;
+soundonly) head -c $((192000 * SOUND_SECONDS)) /dev/zero > "$audio"; exit 183;;
+onepicture) head -c $FRAME_BYTES /dev/zero; exit 0;;
 *)
   head -c $((FRAME_BYTES * FRAMES)) /dev/zero
   [ "$STAND_IN_MODE" = clean ] && exit 0
@@ -59,7 +63,7 @@ class Rig:
         with open(script, "w") as handle:
             handle.write(STAND_IN)
         os.chmod(script, os.stat(script).st_mode | stat.S_IXUSR)
-        os.environ.update(STAND_IN_MODE=mode, FRAME_BYTES=str(FRAME_BYTES), FRAMES=str(FRAMES))
+        os.environ.update(STAND_IN_MODE=mode, FRAME_BYTES=str(FRAME_BYTES), FRAMES=str(FRAMES), SOUND_SECONDS=str(SOUND_SECONDS))
         self.saved = (pipeline.ffmpeg_binary, playback_progress.report_position, playback_progress.resolve_user_id, jellyfin_core.next_episode)
         self.saved_feed, pipeline.transcode_feed.start = pipeline.transcode_feed.start, closed_feed
         pipeline.ffmpeg_binary = lambda: script
@@ -352,6 +356,41 @@ def test_a_film_that_was_restarted_still_finishes_at_its_real_end():
     rig = DroppedRig("midstream", "clean", start=0.0, runtime_seconds=stream_session.END_TOLERANCE_SECONDS + 1.5 * LAST_FRAME)
     rig.play_out()
     assert len(rig.launches) == 2 and any("finished playing" in text for text in rig.said()), (rig.launches, rig.said())
+
+
+def play_a_sound_tail(mode, start):
+    """A title of SOUND_SECONDS whose picture stops after FRAMES. The end is judged up to 1 s of sound early, which the pipes still hold."""
+    rig = DroppedRig(mode, start=start, runtime_seconds=start + SOUND_SECONDS)
+    rig.session.item["MediaStreams"].append({"Type": "Audio", "Index": 1})
+    rig.play_out((stream_session, "END_TOLERANCE_SECONDS", 1.5))
+    return rig
+
+
+def test_a_title_whose_sound_outlasts_its_picture_ends_once_when_the_sound_does():
+    rig = play_a_sound_tail("tail", start=0.0)
+    assert rig.launches == [0.0], f"the end of the sound was played again: {rig.launches}"
+    assert any("finished playing" in text for text in rig.said()) and rig.reports[-1][1], (rig.said(), rig.reports)
+
+
+def test_a_seek_past_the_last_picture_plays_the_sound_that_is_left_and_ends():
+    rig = play_a_sound_tail("soundonly", start=60.0)
+    assert rig.launches == [60.0] and any("finished playing" in text for text in rig.said()), (rig.launches, rig.said())
+
+
+def test_a_title_shorter_than_its_listed_runtime_ends_after_two_restarts_find_nothing_more():
+    rig = DroppedRig("clean", "onepicture")
+    rig.play_out((stream_session, "RESTART_WAITS", (0,) * 5))
+    assert len(rig.launches) == 3 and any("finished playing" in text for text in rig.said()), (rig.launches, rig.said())
+
+
+def test_one_restart_cut_off_after_a_picture_is_not_the_end_of_the_film():
+    rig = DroppedRig("midstream", "onepicture", "endless")
+
+    async def body(session):
+        await rig.until(lambda: session.finished or (len(rig.launches) > 2 and session.has_picture))
+        return session.finished
+
+    assert not rig.play(body), rig.said()
 
 
 def test_a_crash_on_the_very_last_pictures_is_the_end_of_the_film():

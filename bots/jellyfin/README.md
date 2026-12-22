@@ -137,7 +137,8 @@ posted publicly instead, so an error is never lost.
 - `!pause` / `!resume` - stops or resumes reading the decoded stream;
   ffmpeg blocks on its own full pipe buffer while paused, so it costs almost no
   CPU and resumes exactly where it left off.
-- A title ends only when the video `ffmpeg` exits cleanly within a few seconds of its runtime.
+- A title ends when `ffmpeg` exits cleanly with the picture or the sound within 15 seconds of its runtime, since sound can go on after the last picture.
+  It also ends when two restarts in a row exit cleanly with nothing past the last picture, which is a listed runtime that is too long.
   Any other end of the stream (a cut connection, a crash, Jellyfin going silent) starts the transcode again from the last picture shown, with the same audio and captions; a paused party stays paused.
   There are up to five restarts, after 0, 2, 5, 10 and 15 seconds, which covers Jellyfin itself restarting, and a minute of steady playback makes all five available again.
   When they run out the party stops with "the stream dropped", reports the position it reached, and leaves the title unwatched; `!watch` resumes it.
