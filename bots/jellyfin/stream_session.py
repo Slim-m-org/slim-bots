@@ -513,8 +513,11 @@ class WatchSession:
             try:
                 if self._hangs == 1:
                     await self._teardown_pipeline()
-                    self.captions.forget_ready()
-                    await self._begin_title(self._seek_base)
+                    if hung.subtitle_index is None:  # nothing to read out, and captions still on their way must not hold the picture back
+                        await self._start_pipeline(self._seek_base)
+                    else:
+                        self.captions.forget_ready()
+                        await self._begin_title(self._seek_base)
                 elif self._hangs == 2 and never_shown:
                     self._leave_out_subtitles()
                     await self._start_pipeline(self._seek_base)

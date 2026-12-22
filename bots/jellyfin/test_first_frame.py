@@ -8,6 +8,7 @@ import time
 
 import httpx
 
+import caption_prep
 import jellyfin_core
 import loading_screen
 import panel
@@ -386,6 +387,72 @@ async def test_a_hang_that_a_seek_has_overtaken_is_not_counted(rig, jellyfin):
             await rig.session.seek(900.0)
         await asyncio.sleep(0.6)
         assert rig.session._hangs == 0 and not rig.session.finished
+
+
+@scenario(choice="off")
+async def test_a_seek_during_a_read_out_is_not_held_back_by_it_after_a_miss(rig, jellyfin):
+    with limited(rig):
+        await rig.session.start(100.0)
+        await until(lambda: rig.session.has_picture)
+        async with rig.session.control_lock:
+            await rig.session.set_subtitle(2, "English")
+        jellyfin.silent = lambda _query: len(jellyfin.asked) == 2
+        async with rig.session.control_lock:
+            await rig.session.seek(3_000.0)
+        await until(lambda: rig.session.has_picture and len(jellyfin.asked) == 3, seconds=5)
+        assert not jellyfin.extracted.is_set() and jellyfin.showing() == [None], jellyfin.showing()
+    assert jellyfin.starts() == [100, 3_000, 3_000] and not rig.session.holding
+
+
+@scenario()
+async def test_a_first_read_out_keeps_its_long_wait(rig, jellyfin):
+    with limited(rig), Patched((caption_prep, "AGAIN_SECONDS", 0.3)):
+        await rig.session.start(600.0)
+        await asyncio.sleep(1.0)
+        jellyfin.extracted.set()
+        await until(lambda: rig.session.has_picture, seconds=5)
+    assert jellyfin.showing() == ["2"] and said(rig) == []
+
+
+@scenario(ready=True)
+async def test_a_second_read_out_is_given_less_time(rig, jellyfin):
+    jellyfin.silent = lambda _query: len(jellyfin.asked) == 1
+    with limited(rig), Patched((caption_prep, "AGAIN_SECONDS", 0.5)):
+        await rig.session.start(600.0)
+        await until(lambda: jellyfin.asked)
+        jellyfin.extracted.clear()
+        await until(lambda: rig.session.has_picture, seconds=6)
+    assert jellyfin.showing() == [None] and len(jellyfin.prepared) == 2
+
+
+@scenario(choice="off", ready=True)
+async def test_a_second_read_out_at_a_change_is_given_less_time(rig, jellyfin):
+    with limited(rig), Patched((caption_prep, "AGAIN_SECONDS", 0.5)):
+        await rig.session.start(100.0)
+        await until(lambda: rig.session.has_picture)
+        jellyfin.silent = lambda query: "SubtitleStreamIndex" in query
+        async with rig.session.control_lock:
+            await rig.session.set_subtitle(2, "English")
+        await until(lambda: len(jellyfin.asked) == 2)
+        jellyfin.extracted.clear()
+        await until(lambda: said(rig), seconds=8)
+    assert len(jellyfin.asked) == 3 and rig.session.has_picture
+
+
+@scenario(choice="off", ready=True)
+async def test_a_stop_that_is_never_answered_holds_the_next_try_only_for_its_limit(rig, jellyfin):
+    real = jellyfin.handler
+
+    async def handler(request):
+        if request.method == "DELETE":
+            await asyncio.Event().wait()
+        return await real(request)
+
+    jellyfin.silent = lambda _query: len(jellyfin.asked) == 1
+    with limited(rig), Patched((jellyfin_core, "TRANSPORT", httpx.MockTransport(handler))), \
+            Patched((transcode_feed, "STOP_SECONDS", 0.4)):
+        await rig.session.start(600.0)
+        await until(lambda: rig.session.has_picture, seconds=5)
 
 
 async def limits_of_launches(rig, act):

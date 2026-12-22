@@ -118,7 +118,9 @@ class Pipeline:
 
     async def stopped(self):
         """Waits until Jellyfin has been told to end this one, and only then lets the next request go, answered or not."""
-        await transcode_feed.stop_encoding(self._play_session_id)
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(transcode_feed.STOP_SECONDS):  # the client's own limit is for each step, not the whole
+                await transcode_feed.stop_encoding(self._play_session_id)
         if self._turn is not None:
             self._turn.give_back()
 

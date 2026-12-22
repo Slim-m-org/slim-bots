@@ -159,7 +159,7 @@ posted publicly instead, so an error is never lost.
   If it gives none either and the captions never gave a picture, a last try goes without them with 20 seconds.
   After that the party stops, the channel and the panel say that jellyfin could not play the title, and the position is kept.
   An encoder stuck on a file it cannot decode looks like this, so the room is told after about 95 seconds, or 115 with captions never shown.
-  A caption or audio change that gets no picture in either try is undone and said so, while the old picture plays on.
+  A caption or audio change made while the film is playing that gets no picture in either try is undone and said so, while the old picture plays on.
 - Skips: Back and Forward presses fold into one seek to where they add up, which goes out once none has come for 0.4 seconds, so a burst costs one transcode instead of one per press.
 - Only one stream request is unanswered at a time: a newer one waits its turn and only the newest is ever sent. A request given up for giving no picture stops counting once Jellyfin has been told to end it.
   A replaced request that Jellyfin has not answered is stopped as soon as it is, since there is nothing to stop before that and a dropped connection does not cancel it.
