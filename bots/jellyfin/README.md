@@ -144,7 +144,10 @@ posted publicly instead, so an error is never lost.
   When they run out the party stops with "the stream dropped", reports the position it reached, and leaves the title unwatched; `!watch` resumes it.
   Silence counts once `ffmpeg` has had nothing to read for 15 seconds, so whatever was read ahead plays first. Before the first data the wait stays at five minutes, since the first use of a caption track needs it, or 30 seconds in a restart.
   The room's position holds still from the drop until the restart.
+  A seek, a quality change or another track picked before the picture is back starts at once and then uses the restarts that are left, so it neither ends the party nor costs the captions.
+  New captions picked in that time are given up only once the restarts have run out.
   A transcode that dies before its first frame is launched again from the same position up to twice first, since Jellyfin refusing one is what a burst of seeks does.
+  With tracks that already gave a picture, the restarts follow, since then Jellyfin is away and not refusing the captions.
   A title with no audio stream keeps playing its video in silence.
 - Skips: Back and Forward presses fold into one seek to where they add up, which goes out once none has come for 0.4 seconds, so a burst costs one transcode instead of one per press.
 - A replaced transcode is ended at Jellyfin at once (`DELETE /Videos/ActiveEncodings`, which needs the device and play session the stream was asked for with).

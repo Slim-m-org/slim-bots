@@ -103,6 +103,8 @@ class WatchSession:
         self.fps = playback_fps(item, jellyfin_core.JELLYFIN_STREAM_FPS)
         self.audio_stream_index = tracks.pick_audio(item, self.audio_choice)
         self._pick_subtitle()
+        self._working_tracks = None  # the last audio and captions that gave a picture of this title
+        self._recovering = False  # from a drop until the next picture, whatever is launched in between
 
     def _pick_subtitle(self):
         """Resolves the standing caption choice against this title, so the captions picked for one episode carry to the next."""
@@ -185,14 +187,18 @@ class WatchSession:
             restarted=restarted,
         )
 
-    async def _start_pipeline(self, start_seconds, *, restarted=False):
+    @property
+    def _tracks_work(self):
+        return self._working_tracks == (self.audio_stream_index, self.subtitle_stream_index)
+
+    async def _start_pipeline(self, start_seconds):
         """Replaces the running pipeline only once the new one has launched, so a failed launch leaves playback alone."""
         if self.floor_lifted:
             await self._teardown_pipeline()
             self._seek_base = start_seconds
             self._segment_started_at = time.monotonic()
             return
-        launched = await self._launch_pipeline(start_seconds, restarted=restarted)
+        launched = await self._launch_pipeline(start_seconds, restarted=self._recovering and self._tracks_work)
         if self.finished:
             # An emptied call stops the party without the control lock, so it can end while a transcode launches.
             await launched.close(self.bot.background)
@@ -255,6 +261,7 @@ class WatchSession:
                 clock.begin()
                 self._segment_started_at = time.monotonic()
                 self._frames_seen = True
+                self._working_tracks, self._recovering = self.tracks_shown, False
                 self._start_retries = 0
             due = frame_index * frame_interval
             frame_index += 1
@@ -355,14 +362,19 @@ class WatchSession:
             await self._handle_finished()
             return
         self._seek_base, self._dropped = ended.reached, True
-        if self._frames_seen or ended.restarted:
-            await self._restart_dropped(ended)
-            return
-        if self._start_retries < START_RETRIES:
+        self._recovering = self._recovering or self._frames_seen
+        if not self._recovering and self._start_retries < START_RETRIES:
             await self._retry_start(ended)
             return
-        if self.subtitle_stream_index is not None:
+        # Tracks that worked are not what fails now: Jellyfin is away, unless sound did come, which is a place past the last picture.
+        away = self._tracks_work and not self._media_clock.pushed
+        spent = self._restarts >= len(RESTART_WAITS)
+        if self.subtitle_stream_index is not None and not self._tracks_work and (spent or not self._recovering):
             await self._play_without_subtitles(ended)
+            return
+        if self._recovering or away:
+            self._recovering = True
+            await self._restart_dropped(ended)
             return
         await self._end_after_drop()
 
@@ -380,9 +392,8 @@ class WatchSession:
             self._restarts += 1
             self._switch.cancel()
             print(f"jellyfin stream for {self.title!r} dropped at {format_hms(dropped.reached)}, restart {self._restarts} of {len(RESTART_WAITS)}", file=sys.stderr)
-            same_tracks = self.tracks_shown == (self.audio_stream_index, self.subtitle_stream_index)
             try:
-                await self._start_pipeline(dropped.reached, restarted=same_tracks)
+                await self._start_pipeline(dropped.reached)
             except (StreamError, OSError):
                 await self._end_after_drop()
                 return

@@ -225,6 +225,7 @@ class DroppedRig(Rig):
 
     def __init__(self, *modes, start=120.0, runtime_seconds=7200):
         super().__init__(modes[0], runtime_seconds)
+        self.modes = modes
         self.start = start
         self.launches = []
         self.urls = []
@@ -233,7 +234,7 @@ class DroppedRig(Rig):
         self.session.item["MediaStreams"] = [{"Type": "Video", "RealFrameRate": 30}]
 
         async def launch(start_seconds, **how):
-            os.environ["STAND_IN_MODE"] = modes[min(len(self.launches), len(modes) - 1)]
+            os.environ["STAND_IN_MODE"] = self.next_mode()
             self.launches.append(start_seconds)
             return await real(start_seconds, **how)
 
@@ -243,6 +244,9 @@ class DroppedRig(Rig):
 
         self.session._launch_pipeline = launch
         pipeline.transcode_feed.start = feed
+
+    def next_mode(self):
+        return self.modes[min(len(self.launches), len(self.modes) - 1)]
 
     async def until(self, reached, timeout=8.0):
         deadline = time.monotonic() + timeout
@@ -411,6 +415,98 @@ def test_a_seek_while_a_restart_waits_wins_and_only_one_transcode_runs():
 
     assert not rig.play(body, (stream_session, "RESTART_WAITS", (0.4,)))
     assert rig.launches == [120.0, 600.0], rig.launches
+
+
+class OutageRig(DroppedRig):
+    """A party with audio 1 and captions 2, in `first` mode until `away` is called; Jellyfin then refuses every launch until its time is up."""
+
+    WAITS = (stream_session, "RESTART_WAITS", (0, 0.3, 0.4, 0.5))
+
+    def __init__(self, first):
+        super().__init__(first)
+        self.back_at = time.monotonic() + 3600
+        self.session.audio_stream_index, self.session.subtitle_stream_index, self.session.subtitle_label = 1, 2, "English"
+
+    def next_mode(self):
+        if not self.launches:
+            return self.modes[0]
+        return "endless" if time.monotonic() >= self.back_at else "dead"
+
+    def plays_on_after(self, act):
+        """Whether the party has a picture again after `act(session)` during an outage of 0.6 seconds."""
+        async def body(session):
+            await self.until(lambda: session.has_picture)
+            if self.modes[0] == "midstream":
+                await self.until(lambda: session._dropped and len(self.launches) > 1)
+            self.back_at = time.monotonic() + 0.6
+            async with session.control_lock:
+                await act(session)
+            await self.until(lambda: session.finished or (time.monotonic() > self.back_at and session.has_picture))
+            return session.has_picture and not session.finished
+
+        return self.play(body, self.WAITS)
+
+
+def assert_captions_kept(rig):
+    assert (rig.session.subtitle_stream_index, rig.session.subtitle_label) == (2, "English"), rig.said()
+    assert all("SubtitleStreamIndex=2" in url for url in rig.urls) and not rig.said(), (rig.urls, rig.said())
+
+
+def test_a_seek_while_jellyfin_is_away_waits_for_it_and_keeps_the_captions():
+    rig = OutageRig("midstream")
+    assert rig.plays_on_after(lambda session: session.seek(600.0)), rig.said()
+    assert rig.launches[-1] == 600.0 and len(rig.launches) <= 7, rig.launches
+    assert_captions_kept(rig)
+
+
+def test_a_seek_made_before_anyone_saw_jellyfin_go_away_waits_for_it_too():
+    rig = OutageRig("endless")
+    assert rig.plays_on_after(lambda session: session.seek(600.0)), rig.said()
+    assert set(rig.launches) == {120.0, 600.0}, rig.launches
+    assert_captions_kept(rig)
+
+
+def test_a_quality_change_while_jellyfin_is_away_waits_for_it_and_keeps_the_captions():
+    rig = OutageRig("midstream")
+    assert rig.plays_on_after(lambda session: session.set_quality(quality.Quality("small", WIDTH, HEIGHT, 90_000))), rig.said()
+    assert_captions_kept(rig)
+
+
+def test_an_audio_track_picked_while_jellyfin_is_away_plays_once_it_is_back():
+    rig = OutageRig("midstream")
+    assert rig.plays_on_after(lambda session: session.set_audio(3)), rig.said()
+    assert "AudioStreamIndex=3" in rig.urls[-1] and not rig.said(), (rig.urls, rig.said())
+
+
+def test_seeks_while_jellyfin_stays_away_do_not_add_restarts():
+    rig = OutageRig("midstream")
+
+    async def body(session):
+        for place in (600.0, 700.0, 800.0):
+            await rig.until(lambda: session._dropped)
+            async with session.control_lock:
+                await session.seek(place)
+        await rig.until(lambda: session.finished)
+        return session.finished
+
+    assert rig.play(body, rig.WAITS), "the party went on restarting"
+    assert len(rig.launches) <= 1 + 3 + len(rig.WAITS[2]), rig.launches
+    assert not any("without" in text for text in rig.said()) and not rig.reports[-1][1], (rig.said(), rig.reports)
+
+
+def test_new_captions_jellyfin_refuses_are_given_up_once_the_restarts_are_spent():
+    rig = OutageRig("midstream")
+    rig.next_mode = lambda: "midstream" if not rig.launches else "dead" if len(rig.launches) == 1 or rig.session.subtitle_stream_index == 4 else "endless"
+
+    async def body(session):
+        await rig.until(lambda: session._dropped and len(rig.launches) > 1)
+        async with session.control_lock:
+            await session.set_subtitle(4, "French")
+        await rig.until(lambda: session.finished or session.has_picture)
+        return session.finished
+
+    assert not rig.play(body, rig.WAITS), rig.said()
+    assert rig.session.subtitle_stream_index is None and any("French" in text for text in rig.said()), rig.said()
 
 
 def test_the_place_holds_still_while_a_restart_waits():
