@@ -56,7 +56,10 @@ class WatchSession:
         self.captions = caption_prep.CaptionPrep(self)
         self.request_gate = asyncio.Semaphore(1)  # one unanswered stream request at Jellyfin at a time
         self.holding = False
+        self._hold = None  # stands for the hold in force, so a start that was overtaken can tell
         self._screen_task = None
+        self.artwork = {}
+        self.film_on_screen = False
         self._set_item(item)
         self.started_by_id = started_by_id
         self.voice_session = voice_session
@@ -106,6 +109,7 @@ class WatchSession:
         self.audio_stream_index = tracks.pick_audio(item, self.audio_choice)
         self._pick_subtitle()
         self.tracks_shown = None
+        self.film_on_screen = False  # what is left of the last title is not this one's picture
         self._start_retries = self._restarts = self._empty_restarts = 0  # each title gets all of its own
         self._working_captions = set()  # all captions that gave a picture of this title, and None: no captions work wherever it played
         self._recovering = False  # from a drop until the next picture, whatever is launched in between
@@ -137,6 +141,7 @@ class WatchSession:
                 return
             self._seek_base = self.position_seconds
             self._segment_started_at = time.monotonic()
+            await self._end_hold()  # everyone plays the title themselves, so nothing is left to wait for
             await self._teardown_pipeline()
             await self.voice_session.unpublish_screen_share()
             self.floor_lifted = True
@@ -158,6 +163,7 @@ class WatchSession:
                 raise
 
     async def _publish(self):
+        self.film_on_screen = False
         width, height = self.quality.frame_size
         self._video_source, self._audio_source = await self.voice_session.publish_screen_share(
             width=width, height=height,
@@ -239,19 +245,26 @@ class WatchSession:
 
     async def _begin_title(self, start_seconds):
         """Starts a title, behind a loading screen and with no stream asked for while its captions are not ready."""
-        self.captions.request()
-        await self.captions.settles_within(loading_screen.PATIENCE_SECONDS)
-        if not self.captions.held_back() or self.floor_lifted:
-            await self._start_pipeline(start_seconds)
-            return
+        # The title is held at its starting place from here, so whatever comes during the wait reads this one and not the last.
+        hold = self._hold = object()
         self.holding = True
         self._seek_base = start_seconds
+        self.captions.request()
+        await self.captions.settles_within(loading_screen.PATIENCE_SECONDS)
+        if self.finished or self._hold is not hold:
+            return  # stopped, moved on, or started meanwhile
+        if not self.captions.held_back() or self.floor_lifted:
+            await self._end_hold()
+            await self._start_pipeline(self._seek_base)
+            return
         self._screen_task = self.bot.background(
             loading_screen.show(self, "Loading captions"), name=f"jellyfin-loading-{self.voice_channel_id}",
         )
 
     async def _end_hold(self):
-        self.holding = False
+        if self.holding:
+            self._segment_started_at = time.monotonic()
+        self.holding, self._hold = False, None
         task, self._screen_task = self._screen_task, None
         if task is not None:
             task.cancel()
@@ -293,10 +306,13 @@ class WatchSession:
 
     async def _await_first_frame(self, launched):
         """Waits for a transcode's first frame, with the loading screen up once that takes long enough to notice."""
+        patience = loading_screen.FILM_PATIENCE_SECONDS if self.film_on_screen else loading_screen.PATIENCE_SECONDS
         waiting = asyncio.ensure_future(launched.ready())
         screen = None
         try:
-            done, _ = await asyncio.wait({waiting}, timeout=loading_screen.PATIENCE_SECONDS)
+            done, _ = await asyncio.wait({waiting}, timeout=patience)
+            while not done and self.paused and self.film_on_screen:  # a paused still is what the room asked to look at
+                done, _ = await asyncio.wait({waiting}, timeout=0.2)
             if not done:
                 screen = asyncio.ensure_future(loading_screen.show(self, "Loading"))
                 await waiting
@@ -317,6 +333,7 @@ class WatchSession:
             width, height = self.quality.frame_size
             frame = self.voice_session.rtc.VideoFrame(width, height, self.voice_session.rtc.VideoBufferType.I420, launched.first_frame)
         self._show(frame)
+        self.film_on_screen = True
         until = time.monotonic() + STILL_SECONDS
         while self.paused and time.monotonic() < until:
             await asyncio.sleep(0.1)
@@ -359,6 +376,7 @@ class WatchSession:
             if await wait_for_frame(clock, due, stop=lambda: self.paused):
                 shown = rtc.VideoFrame(width, height, rtc.VideoBufferType.I420, chunk)
                 self._show(shown)
+                self.film_on_screen = True
                 launched.reached = self._seek_base = origin + due
                 self._segment_started_at = time.monotonic()
                 if due >= STEADY_SECONDS:
@@ -455,7 +473,7 @@ class WatchSession:
         nothing_new = exit_code == 0 and ended.restarted and ended.reached - ended.start < 1.5 / float(self.fps)
         self._empty_restarts = self._empty_restarts + 1 if nothing_new else 0
         if self._empty_restarts >= EMPTY_RESTARTS or self._played_out(exit_code, ended):
-            await self._handle_finished()
+            await self._handle_finished(locked=False)
             return
         self._seek_base, self._dropped = ended.reached, True
         self._recovering = self._recovering or self._frames_seen
@@ -717,7 +735,7 @@ class WatchSession:
             return await jellyfin_core.next_episode(self.item, user_id)
         return None
 
-    async def _hold_for_next(self, upcoming):
+    async def _hold_for_next(self, upcoming, locked):
         """Keeps the call after an episode ends: plays the next one, or waits for a press before leaving. A seek back made meanwhile wins."""
         await self._report_progress(self.duration_seconds, finished=True)
         while self._seeking_to is not None:  # whether the seek leaves the end is known only once it has launched
@@ -725,8 +743,7 @@ class WatchSession:
         if self.finished or not self.ended_naturally:
             return
         if jellyfin_core.JELLYFIN_AUTOPLAY_NEXT:
-            await self.play_item(upcoming)
-            await self.refresh_panel()
+            await self._autoplay(upcoming, locked)
             return
         self.waiting_next = upcoming
         self.paused = True
@@ -739,19 +756,28 @@ class WatchSession:
                 self.text_channel_id, f"finished **{self.title}**. next up: **{upcoming.get('Name')}** - press Next episode on the panel.",
             )
 
+    async def _autoplay(self, upcoming, locked):
+        """Plays the next episode under the control lock, which `locked` says the caller already has; a press that got it first wins."""
+        ended = self.item_id
+        async with contextlib.nullcontext() if locked else self.control_lock:
+            if self.finished or not self.ended_naturally or self.item_id != ended:
+                return
+            await self.play_item(upcoming)
+        await self.refresh_panel()
+
     async def _leave_after_wait(self):
         await asyncio.sleep(jellyfin_core.JELLYFIN_NEXT_WAIT_SECONDS)
         if self.waiting_next is not None and not self.finished:
             await self._end_after_finish()
 
-    async def _handle_finished(self):
+    async def _handle_finished(self, *, locked=True):
         await self._end_hold()  # an ended title waits for nothing, and a seek back must not land in a hold nobody releases
         self.ended_naturally = True
         upcoming = await self._upcoming_episode()
         if not self.ended_naturally:
             return  # someone went back into the title, or on to another, during the lookup
         if upcoming is not None and not self.finished:
-            await self._hold_for_next(upcoming)
+            await self._hold_for_next(upcoming, locked)
             return
         await self._end_after_finish()
 
@@ -777,6 +803,8 @@ class WatchSession:
             monitor.cancel()
         self._cancel_next_timer()
         self.captions.cancel()
+        for task in self.artwork.values():
+            task.cancel()
         await self._end_hold()
         await self._teardown_pipeline()
         await self._report_progress(final_position, finished=self.ended_naturally)

@@ -7,14 +7,20 @@ import contextlib
 import functools
 import glob
 import io
+import sys
 import time
-
-from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 
 import jellyfin_core
 from slimbots.media import format_hms
+from slimbots.web import ServiceError
+
+try:
+    from PIL import Image, ImageDraw, ImageEnhance, ImageFont
+except ImportError:  # the party runs without the picture; only this screen needs Pillow
+    Image = None
 
 PATIENCE_SECONDS = 1.0  # a wait shorter than this shows nothing, so a quick start never flashes the screen
+FILM_PATIENCE_SECONDS = 4.0  # over a film frame the wait is kinder than a flash: a seek in a 4K film takes up to 2 s
 FRAMES_PER_SECOND = 10
 SWEEP_SECONDS = 2.4
 GROUND = (27, 33, 48)  # clearly lit, so it cannot be taken for a stalled black picture
@@ -155,26 +161,48 @@ class Screen:
         return b"".join(plane.tobytes() for plane in self._planes)
 
 
-async def artwork_for(item):
+async def _fetch_artwork(item):
     """The backdrop of the title or its series, else its poster; None where Jellyfin has neither."""
+    why = "none listed"
     for path in (f"/Items/{item.get('SeriesId') or item['Id']}/Images/Backdrop/0", f"/Items/{item['Id']}/Images/Primary"):
-        with contextlib.suppress(Exception):
-            found = await jellyfin_core.jf_get_bytes(path)
+        try:
+            found = await jellyfin_core.service().get_bytes(path)
             if found:
                 return found
+        except (ServiceError, OSError) as err:
+            why = type(err).__name__
+    print(f"no artwork for {item.get('Name')!r} ({why})", file=sys.stderr)
     return None
 
 
+def artwork_for(session):
+    """This title's artwork, fetched once however often its screen comes up."""
+    task = session.artwork.get(session.item_id)
+    if task is None:
+        task = session.artwork[session.item_id] = asyncio.ensure_future(_fetch_artwork(session.item))
+    return asyncio.shield(task)
+
+
 async def show(session, heading):
-    """Sends the screen until cancelled; the artwork joins when it arrives, and a new quality gets a screen of its own size."""
+    """Sends the screen until cancelled; a failure to draw costs the picture, never the party or the bot."""
+    if Image is None:
+        return
+    try:
+        await _show(session, heading)
+    except Exception as err:
+        print(f"jellyfin loading screen failed: {type(err).__name__}: {err}", file=sys.stderr)
+
+
+async def _show(session, heading):
+    """The artwork joins when it arrives, and a new quality gets a screen of its own size."""
     since = time.monotonic()
-    art = asyncio.ensure_future(artwork_for(session.item))
+    art = artwork_for(session)
     screen = made_for = None
     try:
         while True:
             key = session.quality.frame_size, art.done()
             if key != made_for:
-                artwork = art.result() if art.done() else None
+                artwork = art.result() if art.done() and not art.exception() else None
                 screen = await asyncio.to_thread(Screen, *key[0], session.title, heading, artwork)
                 made_for = key
             width, height = key[0]
@@ -183,6 +211,7 @@ async def show(session, heading):
             # A quality change or direct play replaces or removes the source under this.
             with contextlib.suppress(Exception):
                 session._show(rtc.VideoFrame(width, height, rtc.VideoBufferType.I420, data))
+                session.film_on_screen = False
             await asyncio.sleep(1 / FRAMES_PER_SECOND)
     finally:
         art.cancel()

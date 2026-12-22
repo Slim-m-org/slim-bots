@@ -12,6 +12,9 @@ import tracks
 
 # The measured case took 85 s for 11.8 GB, so this covers a film of about 80 GB; Jellyfin itself gives up after 30 minutes.
 PREPARE_SECONDS = 600
+RETRY_SECONDS = 5
+# A proxy that stops waiting, or a Jellyfin restarting, says nothing about the track, so it is asked for again.
+TRY_AGAIN = (502, 503, 504, 524)
 
 
 def needs_preparation(stream):
@@ -22,13 +25,27 @@ def needs_preparation(stream):
 async def prepare(item_id, stream):
     """None once Jellyfin has the track ready, else why it does not. Jellyfin goes on reading even if this stops waiting."""
     headers = {"Authorization": jellyfin_core.jellyfin_auth_header(), "User-Agent": jellyfin_core.USER_AGENT}
+    url = jellyfin_core.build_subtitle_url(item_id, stream)
+    last = None
     try:
         async with asyncio.timeout(PREPARE_SECONDS):
             async with httpx.AsyncClient(transport=jellyfin_core.TRANSPORT, timeout=httpx.Timeout(None, connect=15), follow_redirects=False) as client:
-                async with client.stream("GET", jellyfin_core.build_subtitle_url(item_id, stream), headers=headers) as response:
-                    return None if response.status_code == 200 else f"jellyfin answered {response.status_code}"
+                while True:
+                    try:
+                        async with client.stream("GET", url, headers=headers) as response:
+                            if response.status_code == 200:
+                                return None
+                            problem = f"jellyfin answered {response.status_code}"
+                        if response.status_code not in TRY_AGAIN:
+                            return problem
+                    except httpx.TransportError as err:
+                        problem = f"{type(err).__name__}: {err}"
+                    if last is None:
+                        print(f"jellyfin subtitle request failed, asking again: {problem}", file=sys.stderr)
+                    last = problem
+                    await asyncio.sleep(RETRY_SECONDS)
     except TimeoutError:
-        return f"not ready after {PREPARE_SECONDS} s"
+        return f"not ready after {PREPARE_SECONDS} s" + (f", last: {last}" if last else "")
     except Exception as err:
         return f"{type(err).__name__}: {err}"
 

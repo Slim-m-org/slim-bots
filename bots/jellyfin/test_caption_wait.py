@@ -2,6 +2,11 @@
 """A caption track Jellyfin has not read out of the film yet: what the call sees and what Jellyfin is asked; run directly: python3 test_caption_wait.py."""
 
 import asyncio
+import contextlib
+import io
+import subprocess
+import sys
+import time
 import urllib.parse
 from types import SimpleNamespace
 
@@ -13,7 +18,10 @@ import jellyfin_core
 import loading_screen
 import panel
 import pipeline
+import playback_progress
 import player_state
+import quality
+import transcode_feed
 from slimbots.testing import run_module_tests
 from test_resume import Patched
 from test_seek import FrameProcess, Rig
@@ -46,7 +54,9 @@ class Stdin:
         await asyncio.sleep(0)
 
     def close(self):
-        pass
+        if not self.process.stdout.at_eof():  # ffmpeg ends when its input does
+            self.process.returncode = 1
+            self.process.stdout.feed_eof()
 
 
 class Ffmpeg(FrameProcess):
@@ -83,6 +93,7 @@ class SlowJellyfin:
         self.unanswered = 0
         self.most_unanswered = 0
         self.stopped = []
+        self.images = 0
 
     async def handler(self, request):
         query = dict(urllib.parse.parse_qsl(request.url.query.decode()))
@@ -91,11 +102,17 @@ class SlowJellyfin:
             self.open.discard(query["playSessionId"])
             return httpx.Response(204)
         if "/Images/" in request.url.path:
+            self.images += 1
             return httpx.Response(404)
         if "/Subtitles/" in request.url.path:
             self.prepared.append(request.url.path)
             await self.extracted.wait()
-            return httpx.Response(self.extraction_status, content=b"1\n")
+            status = self.extraction_status
+            if isinstance(status, list):
+                status = status.pop(0) if len(status) > 1 else status[0]
+            if status is None:
+                raise httpx.RemoteProtocolError("server disconnected", request=request)
+            return httpx.Response(status, content=b"1\n")
         self.asked.append(query)
         self.unanswered += 1
         self.most_unanswered = max(self.most_unanswered, self.unanswered)
@@ -192,7 +209,7 @@ def captions_state(session):
 
 @scenario()
 async def test_the_call_has_a_picture_while_jellyfin_reads_a_caption_track_out_of_the_film(rig, jellyfin):
-    with Patched((type(rig.session), "_pump_video", rig.originals[2])):
+    with real_pump(rig):
         await rig.session.start(600.0)
         await until(lambda: rig.screens, seconds=5)
     assert not jellyfin.extracted.is_set()
@@ -397,24 +414,274 @@ async def test_a_pause_during_the_wait_is_kept_when_the_film_arrives(rig, jellyf
     assert rig.session.paused and rig.session.position_seconds == 600.0 and jellyfin.starts() == [600]
 
 
+@contextlib.contextmanager
+def real_pump(rig):
+    """Both pumps, since a picture waits a few seconds for sound that an idled one never says is missing."""
+    with Patched((type(rig.session), "_pump_video", rig.originals[2])), Patched((type(rig.session), "_pump_audio", rig.originals[3])):
+        yield
+
+
+def is_screen(frame):
+    return frame[2] > b"\x10"
+
+
 @scenario(choice="off", ready=True)
-async def test_any_slow_first_frame_gets_a_loading_screen_and_a_quick_one_does_not(rig, jellyfin):
-    with Patched((type(rig.session), "_pump_video", rig.originals[2])):
+async def test_a_slow_start_gets_a_loading_screen_after_a_second_and_a_seek_over_the_film_after_four(rig, jellyfin):
+    jellyfin.hold_streams = asyncio.Event()
+    with real_pump(rig):
         await rig.session.start(0.0)
-        await until(lambda: rig.screens)
-        await asyncio.sleep(loading_screen.PATIENCE_SECONDS + 0.3)
-        assert len(rig.screens) == 1, "the film's own frame and no screen"
+        await asyncio.sleep(0.7)
+        assert rig.screens == []
+        await until(lambda: rig.screens, seconds=1.5)
+        jellyfin.hold_streams.set()
+        await until(lambda: not is_screen(rig.screens[-1]))
+        await asyncio.sleep(0.3)
         jellyfin.hold_streams = asyncio.Event()
+        rig.screens.clear()
         async with rig.session.control_lock:
             await rig.session.seek(900)
-        await asyncio.sleep(loading_screen.PATIENCE_SECONDS - 0.3)
-        assert len(rig.screens) == 1
-        await until(lambda: len(rig.screens) > 3)
+        await asyncio.sleep(2.5)
+        assert rig.screens == [], "an ordinary seek keeps the last film frame up"
+        await until(lambda: len(rig.screens) > 3, seconds=3)
         jellyfin.hold_streams.set()
-        await asyncio.sleep(0.5)
+        await until(lambda: not is_screen(rig.screens[-1]))
         shown = len(rig.screens)
         await asyncio.sleep(0.3)
         assert len(rig.screens) == shown, "gone once the film is there"
+
+
+@scenario(choice="off", ready=True)
+async def test_a_paused_still_is_never_replaced_by_the_loading_screen(rig, jellyfin):
+    with real_pump(rig), Patched((loading_screen, "FILM_PATIENCE_SECONDS", 0.3)):
+        await rig.session.start(0.0)
+        await until(lambda: rig.screens)
+        rig.session.pause()
+        await asyncio.sleep(0.3)
+        jellyfin.hold_streams = asyncio.Event()
+        rig.screens.clear()
+        async with rig.session.control_lock:
+            await rig.session.seek(900)
+        await asyncio.sleep(1.5)
+        assert not any(is_screen(f) for f in rig.screens)
+        jellyfin.hold_streams.set()
+        await until(lambda: rig.screens)
+
+
+@scenario(choice="off", ready=True)
+async def test_artwork_is_asked_for_once_a_title_and_its_absence_logged_once(rig, jellyfin):
+    log = io.StringIO()
+    with contextlib.redirect_stderr(log):
+        for _ in range(3):
+            shown = len(rig.screens)
+            await rig.session._publish()
+            screen = asyncio.ensure_future(loading_screen.show(rig.session, "Loading"))
+            await until(lambda: len(rig.screens) > shown + 2)
+            screen.cancel()
+    assert jellyfin.images == 2, "the backdrop, then the poster, once between them"
+    assert log.getvalue().count("\n") == 1 and "no artwork for 'film'" in log.getvalue(), log.getvalue()
+
+
+class Undrawable:
+    def __init__(self, *_args):
+        raise ValueError("cannot draw")
+
+
+@scenario()
+async def test_a_screen_that_cannot_be_drawn_costs_the_picture_and_not_the_bot(rig, jellyfin):
+    with Patched((loading_screen, "Screen", Undrawable)):
+        await rig.session.start(600.0)
+        await asyncio.sleep(0.3)
+        assert rig.session.bot._fatal_error is None and rig.session.holding
+        jellyfin.extracted.set()
+        await until(lambda: jellyfin.showing() == ["2"])
+
+
+def test_the_bot_runs_without_pillow():
+    code = (
+        "import sys, asyncio; sys.modules['PIL'] = None; import bot, loading_screen; "
+        "assert loading_screen.Image is None; asyncio.run(loading_screen.show(None, 'Loading'))"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+
+
+async def moving_on(rig, jellyfin):
+    """A party well into one film, moving to a next whose captions are not ready: returns inside the quiet second."""
+    rig.session.caption_choice = "off"
+    rig.session._pick_subtitle()
+    await rig.session.start(5_000.0)
+    await until(lambda: jellyfin.open)
+    rig.session.caption_choice = "eng"
+
+    async def move():
+        async with rig.session.control_lock:
+            await rig.session.play_item(film(item_id="m2"))
+
+    moving = asyncio.ensure_future(move())
+    await asyncio.sleep(0.3)
+    return moving
+
+
+@scenario()
+async def test_a_stop_just_after_the_next_film_is_picked_saves_its_own_start_and_draws_nothing(rig, jellyfin):
+    reports = []
+
+    async def report(item_id, seconds, **_how):
+        reports.append((item_id, round(seconds)))
+
+    with Patched((playback_progress, "report_position", report)):
+        moving = await moving_on(rig, jellyfin)
+        await rig.session.stop(announce=False)
+        await moving
+        await asyncio.sleep(1.5)
+    assert reports[-1] == ("m2", 0), reports
+    assert rig.screens == [] and rig.session._screen_task is None
+
+
+@scenario()
+async def test_a_skip_just_after_the_next_film_is_picked_counts_from_its_start(rig, jellyfin):
+    moving = await moving_on(rig, jellyfin)
+    rig.session.request_skip(30)
+    assert rig.session._pending_skip_target == 30.0 and rig.session.position_seconds == 0.0
+    await moving
+
+
+@scenario()
+async def test_the_next_episode_waits_for_a_press_in_progress_and_a_seek_back_wins(rig, jellyfin):
+    jellyfin_core.next_episode = lambda *_a, **_k: asyncio.sleep(0, film(item_id="e2"))
+    jellyfin.extracted.set()
+    await rig.session.start(100.0)
+    await until(lambda: jellyfin.open)
+    with Patched((jellyfin_core, "JELLYFIN_AUTOPLAY_NEXT", True)):
+        async with rig.session.control_lock:
+            ending = asyncio.ensure_future(rig.session._handle_finished(locked=False))
+            await asyncio.sleep(0.2)
+            assert rig.session.item_id == "m1", "nothing moves under a press that is being handled"
+            await rig.session.seek(300.0)
+        await ending
+    assert rig.session.item_id == "m1" and not rig.session.ended_naturally
+
+
+@scenario()
+async def test_a_gateway_timeout_or_a_dropped_connection_is_asked_again(rig, jellyfin):
+    jellyfin.extraction_status = [524, None, 502, 503, 504, 200]
+    jellyfin.extracted.set()
+    with Patched((caption_prep, "RETRY_SECONDS", 0.05)):
+        await rig.session.start(600.0)
+        await until(lambda: jellyfin.showing() == ["2"])
+    assert len(jellyfin.prepared) == 6 and len(jellyfin.asked) == 1
+
+
+@scenario()
+async def test_asking_again_ends_with_the_time_bound_and_a_real_failure_is_not_asked_again(rig, jellyfin):
+    jellyfin.extraction_status = 503
+    jellyfin.extracted.set()
+    with Patched((caption_prep, "RETRY_SECONDS", 0.05)), Patched((caption_prep, "PREPARE_SECONDS", 0.5)):
+        await rig.session.start(600.0)
+        await until(lambda: jellyfin.showing() == [None])
+    assert len(jellyfin.prepared) > 3 and "could not be loaded" in panel.panel_text(rig.session)
+    asked, jellyfin.extraction_status = len(jellyfin.prepared), 500
+    with Patched((caption_prep, "RETRY_SECONDS", 0.05)):
+        async with rig.session.control_lock:
+            await controls.show_subtitle(rig.session, rig.session.item["MediaStreams"][1])
+        await asyncio.sleep(0.3)
+    assert len(jellyfin.prepared) == asked + 1
+
+
+@scenario()
+async def test_direct_play_ends_the_wait(rig, jellyfin):
+    await rig.session.start(600.0)
+    await until(lambda: rig.screens)
+    await rig.session.lift_floor()
+    drawn = len(rig.screens)
+    await asyncio.sleep(0.5)
+    assert not rig.session.holding and len(rig.screens) == drawn and rig.session.position_seconds > 600.4
+    jellyfin.extracted.set()
+    await asyncio.sleep(0.3)
+    assert jellyfin.asked == []
+    await rig.session.restore_floor()
+    await until(lambda: jellyfin.showing() == ["2"])
+
+
+@scenario()
+async def test_news_about_a_film_the_party_has_left_is_ignored(rig, jellyfin):
+    await rig.session.start(600.0)
+    applied = []
+
+    async def apply():
+        applied.append(rig.session.item_id)
+
+    rig.session._apply_tracks = apply
+    await rig.session.captions_settled("m0")
+    assert applied == []
+
+
+@scenario()
+async def test_the_call_is_told_nothing_is_playing_during_the_wait(rig, jellyfin):
+    await rig.session.start(600.0)
+    assert rig.session.sync._sample() == ("c1", False, 600_000)
+
+
+@scenario()
+async def test_the_end_of_the_title_during_the_wait_takes_the_screen_down(rig, jellyfin):
+    jellyfin_core.next_episode = lambda *_a, **_k: asyncio.sleep(0, {"Id": "e2", "Name": "next"})
+    await rig.session.start(600.0)
+    await until(lambda: rig.screens)
+    async with rig.session.control_lock:
+        await rig.session.seek(7_200.0)
+    drawn = len(rig.screens)
+    await asyncio.sleep(0.4)
+    assert rig.session.waiting_next and not rig.session.holding and len(rig.screens) == drawn
+    assert "loading captions" not in panel.panel_text(rig.session)
+
+
+@scenario()
+async def test_a_quality_change_during_the_wait_redraws_the_screen_at_the_new_size(rig, jellyfin):
+    await rig.session.start(600.0)
+    await until(lambda: rig.screens)
+    async with rig.session.control_lock:
+        await rig.session.set_quality(quality.PRESETS["low"])
+    size = quality.PRESETS["low"].frame_size
+    await until(lambda: rig.screens[-1][:2] == size, seconds=2)
+    assert rig.screens[-1][3] == pipeline.frame_byte_size(*size), "the picture itself, not only the size it is labelled with"
+
+
+@scenario(choice="off", ready=True)
+async def test_a_request_jellyfin_never_answers_holds_the_next_one_only_for_the_limit(rig, jellyfin):
+    with Patched((transcode_feed, "SUPERSEDED_SECONDS", 0.5)):
+        await playing(rig, jellyfin)
+        jellyfin.hold_streams = asyncio.Event()
+        for place in (1_000, 2_000):
+            async with rig.session.control_lock:
+                await rig.session.seek(place)
+            await asyncio.sleep(0.1)
+        assert jellyfin.starts() == [600, 1_000]
+        await until(lambda: jellyfin.starts() == [600, 1_000, 2_000], seconds=2)
+
+
+@scenario(choice="off", ready=True)
+async def test_waiting_behind_an_earlier_request_does_not_use_up_a_seeks_time(rig, jellyfin):
+    real, slow = jellyfin.handler, []
+
+    async def handler(request):
+        if slow and request.method == "GET" and request.url.path.endswith("/stream"):
+            await asyncio.sleep(1.2)
+        return await real(request)
+
+    with real_pump(rig), Patched((jellyfin_core, "TRANSPORT", httpx.MockTransport(handler))), \
+            Patched((pipeline, "QUICK_FIRST_CHUNK_SECONDS", 2.0)):
+        await rig.session.start(100.0)
+        await until(lambda: rig.session.has_picture)
+        slow.append(True)
+        started = time.monotonic()
+        for place in (1_000, 2_000):
+            async with rig.session.control_lock:
+                await rig.session.seek(place)
+            await asyncio.sleep(0.1)
+        await until(lambda: rig.session.has_picture, seconds=8)
+        assert time.monotonic() - started > 2.0, "the second request did wait longer than its allowance in all"
+        assert jellyfin.starts() == [100, 1_000, 2_000] and rig.session._restarts == rig.session._start_retries == 0
+        slow.clear()
 
 
 def test_the_screen_is_the_size_asked_for_and_moves_whatever_the_title():

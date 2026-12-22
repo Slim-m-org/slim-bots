@@ -185,9 +185,12 @@ posted publicly instead, so an error is never lost.
   So the bot first asks for the track through the subtitle endpoint (`caption_prep.py`), which fills the same cache, and asks for no burned-in stream before that answers.
   At the start of a title the call shows a loading screen (`loading_screen.py`) with the title, and the film begins with captions from its proper place; "captions off" or a ready track ends the wait at once.
   Mid-film the picture plays on, the player and panel say the track is loading, and it comes on where the film is.
-  After 10 minutes, or if Jellyfin fails, the title goes on without the track, the reason is logged and the player and panel say so.
+  A dropped connection or a 502, 503, 504 or 524 is asked again every 5 seconds.
+  After 10 minutes, or if Jellyfin refuses, the title goes on without the track, the reason is logged and the player and panel say so.
+  When everyone on the call plays the title themselves the wait ends, since there is no shared picture to hold back.
   External caption files and picture tracks (PGS, VobSub) need no such reading and are not waited for.
-- Any other wait of more than a second for a first frame shows the same screen with "Loading".
+- Any other wait for a first frame shows the same screen with "Loading": after 1 second, or after 4 when a film frame is on screen, and never over a paused still.
+  It needs Pillow 10.1 or later; without it, or if drawing fails, the party runs the same with no picture during the wait.
   It draws with the fonts installed on the host; a title in a script none of them has is left off the screen (on Debian, `fonts-noto-cjk` covers Chinese, Japanese and Korean).
 - A stream with burned-in subtitles is asked for with `CopyTimestamps=true`.
   Without it Jellyfin 12 stamps the sound from zero and the picture from the seek position for a text track, so captions turned on 41 minutes in froze the picture on one frame.
