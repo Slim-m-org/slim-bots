@@ -29,14 +29,16 @@ audio=/dev/null
 for out; do case "$out" in pipe:0|pipe:1) ;; pipe:*) audio=/dev/fd/${out#pipe:};; esac; done
 # An audio writer aimed at /dev/null never gets SIGPIPE, so teardown, which ends only this process, would orphan it.
 [ "$audio" = /dev/null ] && audio=
+# The head of Ubuntu 26.04 grows a pipe to 1 MiB, which would hold all of this sound at once; printf leaves it as ffmpeg does.
+sound() { n=0; while [ $n -lt $((192 * SOUND_SECONDS)) ]; do printf %1000s ""; n=$((n + 1)); done > "$audio"; }
 case "$STAND_IN_MODE" in
 dead) exit 1;;
 endless) if [ -n "$audio" ]; then cat /dev/zero > "$audio" & fi; exec cat /dev/zero;;
 slowstart) sleep 0.6; if [ -n "$audio" ]; then cat /dev/zero > "$audio" & fi; exec cat /dev/zero;;
 stall) head -c $((FRAME_BYTES * FRAMES)) /dev/zero; sleep 2; exit 0;;
 lateaudio) if [ -n "$audio" ]; then (sleep 0.6; exec cat /dev/zero > "$audio") & fi; exec cat /dev/zero;;
-tail) head -c $((FRAME_BYTES * FRAMES)) /dev/zero; [ -n "$audio" ] && head -c $((192000 * SOUND_SECONDS)) /dev/zero > "$audio"; exit 0;;
-soundonly) head -c $((192000 * SOUND_SECONDS)) /dev/zero > "$audio"; exit 183;;
+tail) head -c $((FRAME_BYTES * FRAMES)) /dev/zero; [ -n "$audio" ] && sound; exit 0;;
+soundonly) sound; exit 183;;
 onepicture) head -c $FRAME_BYTES /dev/zero; exit 0;;
 *)
   head -c $((FRAME_BYTES * FRAMES)) /dev/zero
