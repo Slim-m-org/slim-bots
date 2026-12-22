@@ -640,7 +640,9 @@ class WatchSession:
     async def _hold_for_next(self, upcoming):
         """Keeps the call after an episode ends: plays the next one, or waits for a press before leaving. A seek back made meanwhile wins."""
         await self._report_progress(self.duration_seconds, finished=True)
-        if not self.ended_naturally:
+        while self._seeking_to is not None:  # whether the seek leaves the end is known only once it has launched
+            await asyncio.sleep(0.02)
+        if self.finished or not self.ended_naturally:
             return
         if jellyfin_core.JELLYFIN_AUTOPLAY_NEXT:
             await self.play_item(upcoming)

@@ -714,6 +714,83 @@ def test_a_seek_back_wins_over_an_end_that_is_still_being_worked_out():
         assert rig.play(body) == (False, None, False), (title.__name__, slow, rig.said())
 
 
+def test_a_seek_back_wins_when_the_next_episode_is_found_while_it_launches():
+    for autoplay in (False, True):
+        rig = EpisodeRig("endless")
+        found = asyncio.Event()
+
+        async def next_episode(*_args, **_how):
+            await found.wait()
+            return {"Id": "e2", "Name": "Episode 2"}
+
+        async def body(session):
+            await rig.until(lambda: session.has_picture)
+            launch = session._launch_pipeline
+
+            async def launch_while_it_is_found(start_seconds, **how):
+                found.set()
+                await asyncio.sleep(0.2)
+                return await launch(start_seconds, **how)
+
+            session._launch_pipeline = launch_while_it_is_found
+            jellyfin_core.next_episode = next_episode
+            ending = asyncio.ensure_future(session._handle_finished())
+            await asyncio.sleep(0.05)
+            async with session.control_lock:
+                await session.seek(600.0)
+            await ending
+            return session.title, session.finished, session.waiting_next, session.paused
+
+        played = rig.play(body, (jellyfin_core, "JELLYFIN_AUTOPLAY_NEXT", autoplay))
+        assert played == ("Inception", False, None, False) and rig.launches == [120.0, 600.0], (autoplay, played, rig.launches)
+        assert not rig.said(), (autoplay, rig.said())
+
+
+def test_an_episode_still_ends_when_the_seek_back_into_it_cannot_start():
+    rig = EpisodeRig("endless")
+
+    async def body(session):
+        await rig.until(lambda: session.has_picture)
+
+        async def refused(_start_seconds, **_how):
+            await asyncio.sleep(0.2)
+            raise pipeline.StreamError("no ffmpeg")
+
+        session._launch_pipeline = refused
+        seeking = asyncio.ensure_future(session.seek(600.0))
+        await asyncio.sleep(0.05)
+        await session._handle_finished()
+        session._cancel_next_timer()
+        assert isinstance((await asyncio.gather(seeking, return_exceptions=True))[0], pipeline.StreamError)
+        return session.waiting_next is not None, session.paused
+
+    assert rig.play(body) == (True, True), rig.said()
+
+
+def test_a_party_that_empties_during_a_seek_back_does_not_wait_for_the_next_episode():
+    rig = EpisodeRig("endless")
+
+    async def body(session):
+        await rig.until(lambda: session.has_picture)
+        launch = session._launch_pipeline
+
+        async def slow(start_seconds, **how):
+            await asyncio.sleep(0.2)
+            return await launch(start_seconds, **how)
+
+        session._launch_pipeline = slow
+        seeking = asyncio.ensure_future(session.seek(600.0))
+        await asyncio.sleep(0.05)
+        ending = asyncio.ensure_future(session._handle_finished())
+        await asyncio.sleep(0.05)
+        await session.stop(reason="the call is empty")
+        await asyncio.gather(seeking, ending)
+        return session.waiting_next, session._next_timer, session._pipeline
+
+    assert rig.play(body) == (None, None, None), rig.said()
+    assert not any("next up" in text for text in rig.said()), rig.said()
+
+
 def test_a_film_that_ends_while_a_seek_launches_still_counts_as_watched():
     rig = DroppedRig("endless")
 

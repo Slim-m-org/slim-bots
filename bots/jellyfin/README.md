@@ -135,6 +135,7 @@ posted publicly instead, so an error is never lost.
   "finished - next up: ..." with only Next episode and Stop enabled; it leaves after
   `JELLYFIN_NEXT_WAIT_SECONDS` if nobody presses. A movie or a finale ends the party as before.
   An ended episode is never restarted, whatever its stream does next; `!seek` back into it goes on with it, paused, and drops the wait.
+  A seek back made while the bot is still looking up the next episode wins: the title plays on from there, and neither the message nor the next episode comes.
 - `!pause` / `!resume` - stops or resumes reading the decoded stream;
   ffmpeg blocks on its own full pipe buffer while paused, so it costs almost no
   CPU and resumes exactly where it left off.
