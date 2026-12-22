@@ -17,6 +17,7 @@ import stream_session
 from pump_rig import PacedVoiceSession
 from slimbots.testing import run_module_tests
 from test_bot import jellyfin, movie_for_watch, setup_with_voice, asynced
+from test_resume import Patched
 
 WIDTH = HEIGHT = 16
 FRAME_BYTES = pipeline.frame_byte_size(WIDTH, HEIGHT)
@@ -31,6 +32,7 @@ case "$STAND_IN_MODE" in
 dead) exit 1;;
 endless) if [ -n "$audio" ]; then cat /dev/zero > "$audio" & fi; exec cat /dev/zero;;
 slowstart) sleep 0.6; if [ -n "$audio" ]; then cat /dev/zero > "$audio" & fi; exec cat /dev/zero;;
+stall) head -c $((FRAME_BYTES * FRAMES)) /dev/zero; sleep 2; exit 0;;
 lateaudio) if [ -n "$audio" ]; then (sleep 0.6; exec cat /dev/zero > "$audio") & fi; exec cat /dev/zero;;
 *)
   head -c $((FRAME_BYTES * FRAMES)) /dev/zero
@@ -40,7 +42,7 @@ esac
 """
 
 
-def closed_feed(_url, stdin):
+def closed_feed(_url, stdin, **_how):
     """The stand-in ffmpeg needs no input, and no Jellyfin answers here."""
     stdin.close()
     return asyncio.ensure_future(asyncio.sleep(0))
@@ -108,9 +110,9 @@ def test_a_transcode_that_dies_before_its_first_frame_is_launched_again_before_t
     real = rig.session._launch_pipeline
     launches = []
 
-    async def counted(start_seconds):
+    async def counted(start_seconds, **how):
         launches.append(start_seconds)
-        return await real(start_seconds)
+        return await real(start_seconds, **how)
 
     rig.session._launch_pipeline = counted
     try:
@@ -126,10 +128,10 @@ def test_a_transcode_that_recovers_on_the_second_launch_keeps_the_party_alive():
     real = rig.session._launch_pipeline
     launches = []
 
-    async def flaky(start_seconds):
+    async def flaky(start_seconds, **how):
         launches.append(start_seconds)
         os.environ["STAND_IN_MODE"] = "dead" if len(launches) == 1 else "endless"
-        return await real(start_seconds)
+        return await real(start_seconds, **how)
 
     rig.session._launch_pipeline = flaky
 
@@ -155,11 +157,11 @@ def play_with_refused_captions(works_without):
     real = session._launch_pipeline
     launches = []
 
-    async def refuses_captions(start_seconds):
+    async def refuses_captions(start_seconds, **how):
         captioned = session.subtitle_stream_index is not None
         launches.append((start_seconds, captioned))
         os.environ["STAND_IN_MODE"] = "endless" if works_without and not captioned else "dead"
-        return await real(start_seconds)
+        return await real(start_seconds, **how)
 
     async def scenario():
         await session._publish()
@@ -211,18 +213,226 @@ def test_failed_starts_do_not_pin_the_default_executor():
         rigs[0].close()
 
 
-def test_a_transcode_that_dies_midstream_is_not_reported_finished_or_watched():
-    rig = run_rig("midstream")
-    assert rig.session.finished, "session still up after ffmpeg dropped"
-    assert not any(finished for _, finished in rig.reports), f"a dropped transcode was reported finished: {rig.reports}"
-    assert not any("finished playing" in text for text in rig.said()), rig.said()
-    assert any("dropped" in text for text in rig.said()), rig.said()
+NO_WAITS = (stream_session, "RESTART_WAITS", (0, 0, 0))
 
 
-def test_a_clean_exit_far_from_the_end_is_a_dropped_stream_not_the_end():
-    rig = run_rig("clean", runtime_seconds=7200)
+class DroppedRig(Rig):
+    """A party at `start` whose transcodes run in `modes` in turn, the last one for every launch after it; `launches` says where each began."""
+
+    def __init__(self, *modes, start=120.0, runtime_seconds=7200):
+        super().__init__(modes[0], runtime_seconds)
+        self.start = start
+        self.launches = []
+        self.urls = []
+        real = self.session._launch_pipeline
+        # No sound stream, so a stand-in that goes silent does not hold its first picture for sound.
+        self.session.item["MediaStreams"] = [{"Type": "Video", "RealFrameRate": 30}]
+
+        async def launch(start_seconds, **how):
+            os.environ["STAND_IN_MODE"] = modes[min(len(self.launches), len(modes) - 1)]
+            self.launches.append(start_seconds)
+            return await real(start_seconds, **how)
+
+        def feed(url, stdin, **how):
+            self.urls.append(url)
+            return closed_feed(url, stdin, **how)
+
+        self.session._launch_pipeline = launch
+        pipeline.transcode_feed.start = feed
+
+    async def until(self, reached, timeout=8.0):
+        deadline = time.monotonic() + timeout
+        while not reached() and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+
+    def play(self, body, *patches):
+        """Starts the party, runs `body(session)` and returns what it returns; whatever is still running is torn down."""
+        async def scenario():
+            await self.session._publish()
+            await self.session._start_pipeline(self.start)
+            try:
+                return await body(self.session)
+            finally:
+                await self.session._teardown_pipeline()
+
+        try:
+            with Patched(NO_WAITS, *patches):
+                return asyncio.run(scenario())
+        finally:
+            self.close()
+
+    def play_out(self, *patches):
+        """Plays until the party ends, or for as long as `until` waits."""
+        async def body(session):
+            await self.until(lambda: session.finished)
+            await asyncio.sleep(0.1)
+
+        self.play(body, *patches)
+
+
+LAST_FRAME = (FRAMES - 1) / 30
+
+
+def playing_again(rig):
+    return lambda: rig.session.finished or (len(rig.launches) > 1 and rig.session.has_picture)
+
+
+def test_a_transcode_that_dies_midstream_starts_again_from_the_last_picture_with_the_same_tracks():
+    rig = DroppedRig("midstream", "endless")
+    rig.session.audio_stream_index, rig.session.subtitle_stream_index = 1, 2
+
+    async def body(session):
+        await rig.until(playing_again(rig))
+        await asyncio.sleep(0.3)
+        return session.finished, session.position_seconds
+
+    finished, position = rig.play(body)
+    assert not finished, f"a dead transcode ended the party: {rig.said()}"
+    assert len(rig.launches) == 2 and abs(rig.launches[1] - rig.start - LAST_FRAME) < 0.001, rig.launches
+    assert 120.0 < position < 122.0, position
+    assert all("AudioStreamIndex=1" in url and "SubtitleStreamIndex=2" in url for url in rig.urls), rig.urls
+
+
+def test_a_clean_exit_far_from_the_end_is_a_dropped_stream_that_starts_again():
+    rig = DroppedRig("clean", "endless")
+
+    async def body(session):
+        await rig.until(playing_again(rig))
+        return session.finished
+
+    assert not rig.play(body) and len(rig.launches) == 2, rig.launches
     assert not any(finished for _, finished in rig.reports), rig.reports
-    assert any("dropped" in text for text in rig.said()), rig.said()
+
+
+def test_a_transcode_that_keeps_dying_ends_the_party_unwatched_where_it_got_to():
+    rig = DroppedRig("midstream")
+    rig.play_out()
+    assert rig.session.finished and rig.voice.left, "the party went on restarting"
+    assert len(rig.launches) == 4, rig.launches
+    assert any("dropped" in text for text in rig.said()) and not any("finished playing" in text for text in rig.said()), rig.said()
+    assert rig.reports[-1] == (round(rig.start + 4 * LAST_FRAME, 1), False), rig.reports
+
+
+def test_the_waits_between_restarts_grow_and_cover_a_jellyfin_that_is_itself_restarting():
+    waits = stream_session.RESTART_WAITS
+    assert waits[0] == 0 and list(waits) == sorted(waits) and 20 <= sum(waits) <= 60
+
+
+def test_steady_playback_earns_the_restarts_back():
+    rig = DroppedRig("midstream")
+
+    async def body(session):
+        await rig.until(lambda: session.finished or len(rig.launches) > 8)
+        return session.finished
+
+    assert not rig.play(body, (stream_session, "STEADY_SECONDS", LAST_FRAME)), rig.launches
+
+
+def test_captions_that_were_showing_are_not_given_up_when_a_restart_gets_no_picture():
+    rig = DroppedRig("midstream", "dead")
+    rig.session.subtitle_stream_index, rig.session.subtitle_label = 2, "English"
+    rig.play_out()
+    assert rig.session.finished and len(rig.launches) == 4, rig.launches
+    assert all("SubtitleStreamIndex=2" in url for url in rig.urls), rig.urls
+    assert not any("without" in text for text in rig.said()), rig.said()
+
+
+def test_a_stall_is_time_the_room_did_not_see_so_it_neither_skips_ahead_nor_finishes_the_film():
+    rig = DroppedRig("stall", "endless", start=0.0, runtime_seconds=stream_session.END_TOLERANCE_SECONDS + 1.0)
+
+    async def body(session):
+        await rig.until(playing_again(rig))
+        return session.finished
+
+    assert not rig.play(body), f"a stall near the end finished the film: {rig.said()}"
+    assert abs(rig.launches[1] - LAST_FRAME) < 0.001, rig.launches
+
+
+def test_a_film_that_was_restarted_still_finishes_at_its_real_end():
+    rig = DroppedRig("midstream", "clean", start=0.0, runtime_seconds=stream_session.END_TOLERANCE_SECONDS + 1.5 * LAST_FRAME)
+    rig.play_out()
+    assert len(rig.launches) == 2 and any("finished playing" in text for text in rig.said()), (rig.launches, rig.said())
+
+
+def test_a_crash_on_the_very_last_pictures_is_the_end_of_the_film():
+    rig = DroppedRig("midstream", start=60.0, runtime_seconds=60.5)
+    rig.play_out()
+    assert rig.launches == [60.0] and any("finished playing" in text for text in rig.said()), (rig.launches, rig.said())
+
+
+def test_a_seek_while_a_restart_waits_wins_and_only_one_transcode_runs():
+    rig = DroppedRig("midstream", "endless")
+
+    async def body(session):
+        await rig.until(lambda: session._dropped)
+        async with session.control_lock:
+            await session.seek(600.0)
+        await asyncio.sleep(0.7)
+        return session.finished
+
+    assert not rig.play(body, (stream_session, "RESTART_WAITS", (0.4,)))
+    assert rig.launches == [120.0, 600.0], rig.launches
+
+
+def test_the_place_holds_still_while_a_restart_waits():
+    rig = DroppedRig("midstream", "endless")
+
+    async def body(session):
+        await rig.until(lambda: session._dropped)
+        await asyncio.sleep(0.5)
+        return session.position_seconds
+
+    assert abs(rig.play(body, (stream_session, "RESTART_WAITS", (5,))) - rig.start - LAST_FRAME) < 0.001
+
+
+def test_a_stream_that_dies_while_paused_comes_back_paused_on_the_same_picture():
+    rig = DroppedRig("stall", "endless")
+
+    async def body(session):
+        await asyncio.sleep(0.6)
+        session.pause()
+        await rig.until(lambda: len(rig.launches) > 1)
+        before = session._video_source.frame_count
+        await asyncio.sleep(0.6)
+        return session.paused, session.position_seconds, session._video_source.frame_count - before
+
+    paused, position, stills = rig.play(body)
+    assert paused and abs(position - rig.start - LAST_FRAME) < 0.001 and 1 <= stills <= 3, (paused, position, stills)
+
+
+def test_a_stop_while_a_restart_waits_is_final():
+    rig = DroppedRig("midstream", "endless")
+
+    async def body(session):
+        await rig.until(lambda: session._dropped)
+        async with session.control_lock:
+            await session.stop()
+        await asyncio.sleep(0.6)
+
+    rig.play(body, (stream_session, "RESTART_WAITS", (0.4,)))
+    assert len(rig.launches) == 1 and rig.reports[-1] == (round(rig.start + LAST_FRAME, 1), False), (rig.launches, rig.reports)
+
+
+def test_a_party_that_empties_while_a_restart_launches_leaves_no_transcode_running():
+    rig = DroppedRig("midstream", "endless")
+    launched = []
+
+    async def body(session):
+        real = session._launch_pipeline
+
+        async def slow(start_seconds, **how):
+            launched.append(await real(start_seconds, **how))
+            await asyncio.sleep(0.2)
+            return launched[-1]
+
+        session._launch_pipeline = slow
+        await rig.until(lambda: launched)
+        await session.stop(reason="the call is empty")
+        await rig.until(lambda: launched[0].process.returncode is not None, timeout=2.0)
+        return session._pipeline, launched[0].process.returncode
+
+    running, code = rig.play(body)
+    assert running is None and code is not None, "the restart outlived the party"
 
 
 def test_a_clean_exit_at_the_end_of_the_title_still_finishes_it():

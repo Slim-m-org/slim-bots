@@ -168,6 +168,79 @@ def test_cancelling_the_feed_closes_the_input_even_in_the_middle_of_a_body():
     assert stdin.written == [b"some"] and stdin.closed
 
 
+class GoesSilent(httpx.AsyncByteStream):
+    """Sends its chunks and then nothing more, without ever closing."""
+
+    def __init__(self, *chunks):
+        self.chunks = chunks
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            yield chunk
+        await asyncio.Event().wait()
+
+
+def silent_after(*chunks):
+    return lambda _request: httpx.Response(200, stream=GoesSilent(*chunks))
+
+
+def test_a_transcode_that_goes_silent_ends_the_input_long_before_a_slow_start_would():
+    with Patched((transcode_feed, "STALL_SECONDS", 0.2)):
+        stdin = run_feed(silent_after(b"some"))
+    assert stdin.written == [b"some"] and stdin.closed
+
+
+def test_what_was_read_ahead_plays_before_a_silence_counts():
+    async def scenario():
+        stdin = FakeStdin(hold_drain=True)
+        with served(silent_after(b"a", b"b", b"c")):
+            task = transcode_feed.start("https://fake-jellyfin.invalid/x", stdin)
+            await asyncio.sleep(0.4)
+            assert not task.done() and not stdin.closed, "a paused party is not a stalled download"
+            stdin.release()
+            await asyncio.wait_for(task, timeout=2)
+        return stdin
+
+    with Patched((transcode_feed, "STALL_SECONDS", 0.1)):
+        stdin = asyncio.run(scenario())
+    assert stdin.written == [b"a", b"b", b"c"] and stdin.closed
+
+
+def test_a_cut_connection_still_plays_what_was_read_ahead():
+    class Cut(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for chunk in (b"a", b"b", b"c"):
+                yield chunk
+            raise httpx.ReadError("connection reset")
+
+    async def scenario():
+        stdin = FakeStdin(hold_drain=True)
+        with served(lambda _request: httpx.Response(200, stream=Cut())):
+            task = transcode_feed.start("https://fake-jellyfin.invalid/x", stdin)
+            await asyncio.sleep(0.1)
+            stdin.release()
+            await asyncio.wait_for(task, timeout=2)
+        return stdin
+
+    stdin = asyncio.run(scenario())
+    assert stdin.written == [b"a", b"b", b"c"] and stdin.closed
+
+
+def test_only_a_restart_hurries_the_first_chunk():
+    async def scenario(**how):
+        stdin = FakeStdin()
+        with served(silent_after()):
+            task = transcode_feed.start("https://fake-jellyfin.invalid/x", stdin, **how)
+            done, _ = await asyncio.wait([task], timeout=0.5)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        return bool(done)
+
+    with Patched((transcode_feed, "STALL_SECONDS", 0.1)):
+        assert not asyncio.run(scenario()), "the first use of a caption track is minutes of silence"
+        assert asyncio.run(scenario(first_chunk_seconds=0.1)), "a restart waited on a Jellyfin that never answers"
+
+
 class FakeJellyfinServer(BaseHTTPRequestHandler):
     """Answers a transcode request the way Jellyfin does: chunked, no length, and only for the right key."""
 

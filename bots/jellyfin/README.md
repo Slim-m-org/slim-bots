@@ -138,8 +138,11 @@ posted publicly instead, so an error is never lost.
   ffmpeg blocks on its own full pipe buffer while paused, so it costs almost no
   CPU and resumes exactly where it left off.
 - A title ends only when the video `ffmpeg` exits cleanly within a few seconds of its runtime.
-  Any other end of the stream (Jellyfin refusing it, a cut connection, a crash) stops the party with "the stream dropped",
-  reports the position it reached, and leaves the title unwatched; `!watch` resumes it.
+  Any other end of the stream (a cut connection, a crash, Jellyfin going silent) starts the transcode again from the last picture shown, with the same audio and captions; a paused party stays paused.
+  There are up to five restarts, after 0, 2, 5, 10 and 15 seconds, which covers Jellyfin itself restarting, and a minute of steady playback makes all five available again.
+  When they run out the party stops with "the stream dropped", reports the position it reached, and leaves the title unwatched; `!watch` resumes it.
+  Silence counts once `ffmpeg` has had nothing to read for 15 seconds, so whatever was read ahead plays first. Before the first data the wait stays at five minutes, since the first use of a caption track needs it, or 30 seconds in a restart.
+  The room's position holds still from the drop until the restart.
   A transcode that dies before its first frame is launched again from the same position up to twice first, since Jellyfin refusing one is what a burst of seeks does.
   A title with no audio stream keeps playing its video in silence.
 - Skips: Back and Forward presses fold into one seek to where they add up, which goes out once none has come for 0.4 seconds, so a burst costs one transcode instead of one per press.
@@ -198,7 +201,7 @@ works even on a deployment that has not wired up the webhook.
 Video is Jellyfin's own server-side transcode
 (`/Videos/{id}/stream?VideoCodec=h264&AudioCodec=aac...`), fetched by the bot itself and fed to a
 local `ffmpeg` on its stdin (`transcode_feed.py`), so the API key is a header of the bot's own request and never in ffmpeg's command line, where any user on the host could read it with `ps`.
-The feed does not follow redirects, stops reading from Jellyfin while the party is paused, and closes ffmpeg's input when the request fails, which ends or retries the start the same way a failed ffmpeg did.
+The feed does not follow redirects, stops reading from Jellyfin while the party is paused, and closes ffmpeg's input when the request fails or goes silent, which restarts it, or retries the start, the same way a failed ffmpeg does.
 `ffmpeg` is a system binary - not pip-installed, and not in the
 hash-locked CI requirements, since the suite only spawns a real one when it finds it on `PATH` - and decodes the stream into
 raw I420 frames letterboxed to `JELLYFIN_STREAM_WIDTH`x`JELLYFIN_STREAM_HEIGHT`

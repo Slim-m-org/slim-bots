@@ -56,7 +56,7 @@ class FakeJellyfin:
         self.processes.append(process)
         return process
 
-    def start_feed(self, url, _stdin):
+    def start_feed(self, url, _stdin, **_how):
         """The transcode request a launch makes; its address is what Jellyfin would have served."""
         self.launches.append(url)
         return asyncio.ensure_future(asyncio.sleep(0))
@@ -413,6 +413,23 @@ def test_a_seek_while_captions_load_wins_and_leaves_one_stream():
     finally:
         rig.close()
     assert "SubtitleStreamIndex=3" in rig.jf.launches[-1]
+
+
+def test_a_stream_that_dies_while_captions_load_restarts_with_them_and_leaves_one_stream():
+    rig = track_rig()
+
+    async def scenario():
+        await captions_on(rig)
+        rig.jf.processes[0].returncode = 1
+        await rig.session._video_ended(rig.session._pipeline)
+        await asyncio.sleep(track_switch.LEAD_SECONDS + 0.2)
+        assert rig.session._pipeline.process is rig.jf.processes[2] and [p.returncode for p in rig.jf.processes] == [1, -9, None]
+        assert not rig.session._pipeline.restarted, "captions never seen here may be what Jellyfin refuses, so they can still be given up"
+    try:
+        rig.run(scenario())
+    finally:
+        rig.close()
+    assert rig.served()[-1] == 900.0 and "SubtitleStreamIndex=3" in rig.jf.launches[-1]
 
 
 @with_rig
