@@ -549,6 +549,8 @@ class WatchSession:
             await self._start_pipeline(seconds)
         finally:
             self._seeking_to = None
+        if self.finished:
+            return  # the end came while this launched, and stop() has yet to report whether the title was watched
         self._cancel_next_timer()
         self.waiting_next, self.ended_naturally = None, False
         self.sync_changed(seeked=True)

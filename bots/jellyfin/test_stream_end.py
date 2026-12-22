@@ -714,6 +714,33 @@ def test_a_seek_back_wins_over_an_end_that_is_still_being_worked_out():
         assert rig.play(body) == (False, None, False), (slow, rig.said())
 
 
+def test_a_film_that_ends_while_a_seek_launches_still_counts_as_watched():
+    rig = DroppedRig("endless")
+
+    async def body(session):
+        await rig.until(lambda: session.has_picture)
+        close, launch = session._pipeline.close, session._launch_pipeline
+
+        async def slow_launch(start_seconds, **how):
+            launched = await launch(start_seconds, **how)
+            await asyncio.sleep(0.2)
+            return launched
+
+        async def slow_close(background):
+            await close(background)
+            await asyncio.sleep(0.4)
+
+        session._pipeline.close, session._launch_pipeline = slow_close, slow_launch
+        seeking = asyncio.ensure_future(session.seek(600.0))
+        await rig.until(lambda: len(rig.launches) > 1)
+        await session._handle_finished()
+        assert seeking.done(), "the seek was not over before the end was reported"
+        return session.finished, session._pipeline
+
+    assert rig.play(body) == (True, None), rig.said()
+    assert rig.reports and rig.reports[-1][1], f"the film was reported as not watched: {rig.reports}"
+
+
 class OutageRig(DroppedRig):
     """A party with audio 1 and captions 2, in `first` mode until `away` is called; Jellyfin then refuses every launch until its time is up."""
 
