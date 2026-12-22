@@ -561,6 +561,133 @@ def test_a_seek_while_a_restart_waits_wins_and_only_one_transcode_runs():
     assert rig.launches == [120.0, 600.0], rig.launches
 
 
+class EpisodeRig(DroppedRig):
+    """A party on an episode that has a next one, with autoplay off, so the call stays and waits for a press at the end."""
+
+    def __init__(self, *modes):
+        super().__init__(*modes)
+        jellyfin_core.next_episode = asynced(lambda *a, **k: {"Id": "e2", "Name": "Episode 2"})
+
+    def rests_after_the_end(self, act, *patches):
+        """Runs `act(session)`, which ends the episode, waits longer than a restart would and checks that nothing came back."""
+        async def body(session):
+            await act(session)
+            assert session.waiting_next is not None and session.position_seconds == session.duration_seconds
+            launches = len(self.launches)
+            await self.until(lambda: len(self.launches) > launches, timeout=2.5)
+            session._cancel_next_timer()
+            return session.waiting_next is not None, session.position_seconds, len(self.launches) - launches
+
+        rested = self.play(body, *patches)
+        assert rested == (True, 7200.0, 0), f"the finished episode came back: {rested}"
+        assert len(self.said()) == 1 and "next up" in self.said()[0], self.said()
+
+
+async def seek_to_the_end(session):
+    async with session.control_lock:
+        await session.seek(session.duration_seconds)
+
+
+def test_an_episode_that_ended_while_a_restart_waited_does_not_come_back():
+    rig = EpisodeRig("midstream", "endless")
+
+    async def act(session):
+        await rig.until(lambda: session._dropped)
+        await seek_to_the_end(session)
+
+    rig.rests_after_the_end(act, (stream_session, "RESTART_WAITS", (0.4,)))
+
+
+def test_an_episode_that_ended_in_a_stall_nobody_noticed_does_not_come_back():
+    rig = EpisodeRig("stall", "endless")
+
+    async def act(session):
+        await rig.until(lambda: session.position_seconds > rig.start + 2 * LAST_FRAME)
+        assert not session._dropped, "the stall was noticed before the end"
+        await seek_to_the_end(session)
+
+    rig.rests_after_the_end(act)
+
+
+def ends_under_the_lock_before_a_retry(captions, retries_used):
+    """A start that failed waits for the control lock to try again; whoever holds the lock ends the episode first."""
+    rig = EpisodeRig("dead", "endless")
+
+    async def act(session):
+        session._start_retries = retries_used
+        if captions:
+            session.subtitle_stream_index, session.subtitle_label = 2, "English"
+        async with session.control_lock:
+            await rig.until(lambda: session._dropped)
+            await session.seek(session.duration_seconds)
+
+    rig.rests_after_the_end(act)
+
+
+def test_an_episode_that_ended_before_a_failed_start_was_tried_again_does_not_come_back():
+    ends_under_the_lock_before_a_retry(captions=False, retries_used=0)
+
+
+def test_an_episode_that_ended_before_its_captions_were_given_up_does_not_come_back():
+    ends_under_the_lock_before_a_retry(captions=True, retries_used=stream_session.START_RETRIES)
+
+
+def test_an_episode_that_ended_before_a_track_change_was_ready_does_not_come_back():
+    rig = EpisodeRig("endless")
+
+    async def act(session):
+        await rig.until(lambda: session.has_picture)
+        async with session.control_lock:
+            await session.set_audio(3)
+        await rig.until(lambda: len(rig.launches) > 1)
+        await seek_to_the_end(session)
+        first = session._pipeline
+        await asyncio.sleep(0.5)
+        assert session._pipeline is first, "the track change took over after the end"
+
+    rig.rests_after_the_end(act)
+
+
+def test_a_seek_back_into_an_ended_episode_goes_on_with_it_and_survives_a_drop():
+    rig = EpisodeRig("endless", "midstream", "endless")
+
+    async def body(session):
+        await rig.until(lambda: session.has_picture)
+        await seek_to_the_end(session)
+        async with session.control_lock:
+            await session.seek(600.0)
+            session.resume()
+        await rig.until(lambda: len(rig.launches) > 2 and session.has_picture)
+        await asyncio.sleep(0.5)
+        return session.finished, session.waiting_next, session.ended_naturally
+
+    with Patched((jellyfin_core, "JELLYFIN_NEXT_WAIT_SECONDS", 0.4)):
+        assert rig.play(body) == (False, None, False), rig.said()
+    assert len(rig.launches) == 3 and abs(rig.launches[2] - 600.0 - LAST_FRAME) < 0.001, rig.launches
+
+
+def test_a_seek_back_wins_over_an_end_that_is_still_being_worked_out():
+    for slow in ("next_episode", "report_position"):
+        rig = EpisodeRig("endless")
+        module = jellyfin_core if slow == "next_episode" else playback_progress
+        real = getattr(module, slow)
+
+        async def late(*args, **how):
+            await asyncio.sleep(0.4)
+            return await real(*args, **how)
+
+        async def body(session):
+            await rig.until(lambda: session.has_picture)
+            setattr(module, slow, late)
+            ending = asyncio.ensure_future(session._handle_finished())
+            await asyncio.sleep(0.1)
+            await session.seek(600.0)
+            await ending
+            return session.finished, session.waiting_next, session.paused
+
+        assert rig.play(body) == (False, None, False), (slow, rig.said())
+
+
 class OutageRig(DroppedRig):
     """A party with audio 1 and captions 2, in `first` mode until `away` is called; Jellyfin then refuses every launch until its time is up."""
 

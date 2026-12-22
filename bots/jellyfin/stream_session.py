@@ -366,10 +366,15 @@ class WatchSession:
             self._recent_chunks.append(chunk)
             await self._audio_source.capture_frame(frame)
 
+    def _is_over(self, launched):
+        """Whether there is nothing left to bring back for `launched`: another transcode replaced it, or the title or the party ended.
+        An ended episode keeps its last transcode for the still picture while the call waits for Next episode."""
+        return self.finished or self.ended_naturally or launched is not self._pipeline
+
     async def _video_ended(self, ended):
         """The video pipe closing is the title ending only near its runtime; anything else is a transcode that dropped."""
         exit_code = await self._exit_code(ended.process)
-        if self.finished or ended is not self._pipeline:
+        if self._is_over(ended):
             return
         nothing_new = exit_code == 0 and ended.restarted and ended.reached - ended.start < 1.5 / float(self.fps)
         self._empty_restarts = self._empty_restarts + 1 if nothing_new else 0
@@ -400,7 +405,7 @@ class WatchSession:
         if self._restarts < len(RESTART_WAITS):
             await asyncio.sleep(RESTART_WAITS[self._restarts])
         async with self.control_lock:
-            if self.finished or dropped is not self._pipeline:
+            if self._is_over(dropped):
                 return
             if self._restarts >= len(RESTART_WAITS):
                 await self._end_after_drop()
@@ -419,7 +424,7 @@ class WatchSession:
         """A transcode that died before its first frame (Jellyfin refusing or cancelling it, as a burst of seeks does) is
         launched again from where it was meant to start; only a title that keeps failing ends the party."""
         async with self.control_lock:
-            if self.finished or failed is not self._pipeline:
+            if self._is_over(failed):
                 return
             self._start_retries += 1
             print(f"jellyfin stream for {self.title!r} died before its first frame, retrying", file=sys.stderr)
@@ -431,7 +436,7 @@ class WatchSession:
     async def _play_without_subtitles(self, failed):
         """Jellyfin refuses the whole transcode when it cannot burn a track in; the title goes on without it instead of ending."""
         async with self.control_lock:
-            if self.finished or failed is not self._pipeline:
+            if self._is_over(failed):
                 return
             label = self._captions_given_up = self.subtitle_label
             self.subtitle_stream_index = self.subtitle_label = None
@@ -538,7 +543,7 @@ class WatchSession:
             await self.seek(target)
 
     async def seek(self, seconds):
-        """Restarts the transcode at `seconds` clamped into the title; landing on the end finishes it."""
+        """Restarts the transcode at `seconds` clamped into the title; landing on the end finishes it, and leaving the end goes on with it."""
         self._pending_skip_target = None
         seconds = max(0.0, seconds)
         if self.duration_seconds and seconds >= self.duration_seconds - SEEK_END_SLACK_SECONDS:
@@ -549,6 +554,8 @@ class WatchSession:
             await self._start_pipeline(seconds)
         finally:
             self._seeking_to = None
+        self._cancel_next_timer()
+        self.waiting_next, self.ended_naturally = None, False
         self.sync_changed(seeked=True)
 
     async def set_quality(self, quality: Quality):
@@ -631,8 +638,10 @@ class WatchSession:
         return None
 
     async def _hold_for_next(self, upcoming):
-        """Keeps the call after an episode ends: plays the next one, or waits for a press before leaving."""
+        """Keeps the call after an episode ends: plays the next one, or waits for a press before leaving. A seek back made meanwhile wins."""
         await self._report_progress(self.duration_seconds, finished=True)
+        if not self.ended_naturally:
+            return
         if jellyfin_core.JELLYFIN_AUTOPLAY_NEXT:
             await self.play_item(upcoming)
             await self.refresh_panel()
@@ -656,6 +665,8 @@ class WatchSession:
     async def _handle_finished(self):
         self.ended_naturally = True
         upcoming = await self._upcoming_episode()
+        if not self.ended_naturally:
+            return  # someone went back into the title, or on to another, during the lookup
         if upcoming is not None and not self.finished:
             await self._hold_for_next(upcoming)
             return

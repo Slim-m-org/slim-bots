@@ -51,7 +51,7 @@ class TrackSwitch:
             while works and not session.paused and session.position_seconds < start:
                 await asyncio.sleep(0.02)
             async with session.control_lock:
-                if session.finished:
+                if session.finished or session.ended_naturally:
                     return
                 if works:
                     taken, launched = launched, None
