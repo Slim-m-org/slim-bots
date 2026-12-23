@@ -1,7 +1,12 @@
 import asyncio
 import hashlib
 import logging
+import os
 import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -136,31 +141,56 @@ async def test_nothing_is_uploaded_without_the_settings(tmp_path, monkeypatch):
     assert bot.client.calls == []
 
 
-async def test_a_slow_upload_does_not_delay_ready_and_times_out_with_a_reason(tmp_path, monkeypatch, caplog):
+def _ready_bot(tmp_path, monkeypatch, upload):
     picture = tmp_path / "logo.png"
     picture.write_bytes(PNG)
     monkeypatch.setenv("SLIMM_BOT_AVATAR", str(picture))
     monkeypatch.delenv("SLIMM_BOT_BANNER", raising=False)
-    monkeypatch.setattr(look, "UPLOAD_SECONDS", 0.05)
     bot = _bot(tmp_path)
-    attempts = []
-
-    async def stuck(data):
-        attempts.append(data)
-        await asyncio.sleep(3600)
 
     async def nothing_to_replay():
         return None
 
-    bot.client.set_avatar = stuck
+    bot.client.set_avatar = upload
     bot._catch_up = nothing_to_replay
+    return bot
+
+
+async def test_on_ready_fires_while_the_upload_still_hangs_and_only_one_upload_starts(tmp_path, monkeypatch):
+    attempts, release, started = [], asyncio.Event(), asyncio.Event()
+
+    async def hanging(data):
+        attempts.append(data)
+        started.set()
+        await release.wait()
+
+    bot = _ready_bot(tmp_path, monkeypatch, hanging)
     ready = []
-    with caplog.at_level(logging.WARNING):
-        await asyncio.wait_for(bot._catch_up_then_ready(lambda: ready.append(True)), 1)
-        assert ready == [True]
-        await asyncio.wait_for(asyncio.gather(*bot._background_tasks), 1)
-        await bot._catch_up_then_ready(lambda: ready.append(True))
+
+    @bot.event
+    async def on_ready():
+        ready.append(True)
+
+    await asyncio.wait_for(bot._catch_up_then_ready(lambda: None), 5)
+    await asyncio.wait_for(started.wait(), 5)
+    uploading = list(bot._background_tasks)
+    assert ready == [True] and [task.done() for task in uploading] == [False]
+
+    await asyncio.wait_for(bot._catch_up_then_ready(lambda: None), 5)
+    release.set()
+    await asyncio.wait_for(asyncio.gather(*bot._background_tasks), 5)
+    assert ready == [True, True]
     assert attempts == [PNG]
+
+
+async def test_an_upload_with_no_answer_is_given_up_with_a_reason(tmp_path, monkeypatch, caplog):
+    async def stuck(data):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(look, "UPLOAD_SECONDS", 0.05)
+    bot = _ready_bot(tmp_path, monkeypatch, stuck)
+    with caplog.at_level(logging.WARNING):
+        await asyncio.wait_for(look.apply_configured(bot), 5)
     assert "SLIMM_BOT_AVATAR: no answer within 0.05 seconds" in caplog.text
 
 
@@ -174,20 +204,61 @@ async def test_state_that_cannot_be_written_still_sends_a_picture_once_per_proce
     assert "the next start will" in caplog.text
 
 
-async def test_a_refused_file_is_not_sent_again_after_a_restart(tmp_path):
+async def test_a_refused_file_is_not_sent_twice_by_one_process_and_is_tried_again_by_the_next(tmp_path):
     def refuse():
-        raise ApiError(400, {"error": "avatar must be a still image"})
+        raise ApiError(413, "")
 
     first = _bot(tmp_path)
     first.client.respond("POST", "/me/avatar", refuse)
-    with pytest.raises(PictureError, match="still image"):
-        await first.set_avatar(GIF)
+    for _ in range(2):
+        with pytest.raises(PictureError, match="too large"):
+            await first.set_avatar(GIF)
+    assert _writes(first) == [("POST", "/me/avatar")]
 
     restarted = _bot(tmp_path)
-    with pytest.raises(PictureError, match="still image"):
-        await restarted.set_avatar(GIF)
-    assert _writes(restarted) == []
-    assert await restarted.set_avatar(PNG) is True
+    assert await restarted.set_avatar(GIF) is True
+
+
+async def test_a_locked_state_file_never_stalls_the_loop(tmp_path, monkeypatch):
+    monkeypatch.setattr(look, "STATE_SECONDS", 0.3)
+    bot = _bot(tmp_path)
+    holder = sqlite3.connect(tmp_path / "state.db", isolation_level=None)
+    holder.execute("BEGIN EXCLUSIVE")
+    ticks = []
+
+    async def beat():
+        while True:
+            ticks.append(time.monotonic())
+            await asyncio.sleep(0.01)
+
+    beating = asyncio.create_task(beat())
+    try:
+        assert await bot.set_banner(PNG) is True
+    finally:
+        beating.cancel()
+        holder.close()
+    assert max(later - earlier for earlier, later in zip(ticks, ticks[1:])) < 0.2
+    assert len(ticks) > 10
+
+
+async def test_a_picture_that_never_finishes_reading_does_not_hold_up_shutdown(tmp_path):
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    script = (
+        "import asyncio, sys\n"
+        "from slimbots import look\n"
+        "async def main():\n"
+        "    try:\n"
+        "        await asyncio.wait_for(look.read_picture(sys.argv[1]), 0.1)\n"
+        "    except asyncio.TimeoutError:\n"
+        "        print('gave up')\n"
+        "asyncio.run(main())\n"
+    )
+    done = await asyncio.to_thread(
+        subprocess.run, [sys.executable, "-c", script, str(pipe)], capture_output=True, text=True, timeout=30,
+        env={**os.environ, "PYTHONPATH": str(Path(look.__file__).parents[1])},
+    )
+    assert done.stdout.strip() == "gave up", done.stderr
 
 
 async def test_an_entry_from_under_the_server_address_is_carried_over(tmp_path):

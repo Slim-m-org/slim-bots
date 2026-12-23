@@ -173,6 +173,7 @@ class Bot:
         self.me_id: str | None = None
         self._cursor_conn: sqlite3.Connection | None = None
         self._pictures: dict[str, str] = {}
+        self._refused_pictures: dict[str, tuple[str, str]] = {}
         self._look_applied = False
         self._pending_seqs = cursor.Pending()
         self._cursor_flush: asyncio.TimerHandle | None = None

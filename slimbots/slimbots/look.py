@@ -7,7 +7,8 @@ import hashlib
 import logging
 import os
 import sqlite3
-from typing import TYPE_CHECKING, Union
+import threading
+from typing import TYPE_CHECKING, Any, Callable, TypeVar, Union
 
 from .exceptions import SlimBotsError
 from .tables import KeyValueTable
@@ -19,7 +20,9 @@ MAX_PICTURE_BYTES = 2 * 1024 * 1024
 SETTINGS = (("avatar", "SLIMM_BOT_AVATAR"), ("banner", "SLIMM_BOT_BANNER"))
 # The limit on each picture named in the settings.
 UPLOAD_SECONDS = 30.0
-_REFUSED = "refused "
+# How long a locked state file is waited for, off the loop.
+STATE_SECONDS = 1.0
+_T = TypeVar("_T")
 PictureSource = Union[bytes, str, "os.PathLike[str]"]
 
 log = logging.getLogger(__name__)
@@ -28,6 +31,29 @@ _uploaded = KeyValueTable("slimbots_pictures")
 
 class PictureError(SlimBotsError):
     """A picture that cannot be used: unreadable, too large, the wrong type, or refused by the server."""
+
+
+async def _in_thread(work: Callable[..., _T], *args: Any) -> _T:
+    """`work` off the loop, on a daemon thread so that a stuck file or lock never holds up shutdown."""
+    loop = asyncio.get_running_loop()
+    done: asyncio.Future[_T] = loop.create_future()
+
+    def settle(setter: Callable[[Any], None], value: Any) -> None:
+        if not done.done():
+            setter(value)
+
+    def run() -> None:
+        try:
+            outcome: tuple[Callable[[Any], None], Any] = (done.set_result, work(*args))
+        except BaseException as err:
+            outcome = (done.set_exception, err)
+        try:
+            loop.call_soon_threadsafe(settle, *outcome)
+        except RuntimeError:
+            pass  # the loop closed first, so nobody is waiting
+
+    threading.Thread(target=run, daemon=True).start()
+    return await done
 
 
 def _read(path: str | os.PathLike[str]) -> bytes:
@@ -41,7 +67,7 @@ async def read_picture(source: PictureSource) -> bytes:
         data = bytes(source)
     else:
         try:
-            data = await asyncio.to_thread(_read, source)
+            data = await _in_thread(_read, source)
         except OSError as err:
             raise PictureError(f"cannot read the picture {os.fspath(source)!r}: {err.strerror or err}") from err
     if len(data) > MAX_PICTURE_BYTES:
@@ -62,70 +88,95 @@ async def _account(bot: Bot) -> str:
     return bot.me_id or (await bot.client.me())["id"]
 
 
-def _read_key(conn: sqlite3.Connection | None, key: str) -> str | None:
+def _state_path(conn: sqlite3.Connection | None) -> str | None:
+    """The file behind the bot's own connection, which a thread may not borrow; asking takes no lock."""
     if conn is None:
         return None
+    return conn.execute("PRAGMA database_list").fetchone()[2] or None
+
+
+def _load(path: str, keys: tuple[str, ...]) -> tuple[str, str] | None:
+    """The first of `keys` that is stored, with its value."""
+    conn = sqlite3.connect(path, isolation_level=None, timeout=STATE_SECONDS)
     try:
         _uploaded.create(conn)
-        return _uploaded.get(conn, key)
-    except sqlite3.Error as err:
-        log.warning("could not read which picture was last uploaded: %s", err)
+        for key in keys:
+            value = _uploaded.get(conn, key)
+            if value is not None:
+                return key, value
         return None
+    finally:
+        conn.close()
 
 
-def _remember(bot: Bot, key: str, value: str) -> None:
-    bot._pictures[key] = value
-    conn = bot._cursor_conn
-    if conn is None:
-        return
+def _store(path: str, key: str, value: str) -> None:
+    conn = sqlite3.connect(path, isolation_level=None, timeout=STATE_SECONDS)
     try:
         _uploaded.create(conn)
         _uploaded.set(conn, key, value)
+    finally:
+        conn.close()
+
+
+async def _remember(bot: Bot, key: str, value: str) -> None:
+    bot._pictures[key] = value
+    try:
+        path = _state_path(bot._cursor_conn)
+        if path:
+            await _in_thread(_store, path, key, value)
     except sqlite3.Error as err:
         log.warning(
             "could not save which picture was uploaded: %s. This process will not send it again, the next start will", err
         )
 
 
-def _remembered(bot: Bot, account: str, kind: str) -> str | None:
-    key = f"{account}|{kind}"
+async def _remembered(bot: Bot, key: str) -> str | None:
     if key in bot._pictures:
         return bot._pictures[key]
-    value = _read_key(bot._cursor_conn, key)
-    if value is None and bot.client is not None:
-        # Kept under the server's address at first, so an entry from then is carried over.
-        value = _read_key(bot._cursor_conn, f"{bot.client.base}|{key}")
-        if value is not None:
-            _remember(bot, key, value)
-    return value
+    assert bot.client is not None
+    # Kept under the server's address at first, so an entry from then is carried over.
+    old = f"{bot.client.base}|{key}"
+    try:
+        path = _state_path(bot._cursor_conn)
+        found = await _in_thread(_load, path, (key, old)) if path else None
+    except sqlite3.Error as err:
+        log.warning("could not read which picture was last uploaded: %s", err)
+        return None
+    if found is None:
+        return None
+    if found[0] == old:
+        await _remember(bot, key, found[1])
+    return found[1]
 
 
 async def set_picture(bot: Bot, kind: str, source: PictureSource) -> bool:
     """Uploads `source` unless it is what this bot last uploaded; returns whether it went up."""
     data = await read_picture(source)
-    account = await _account(bot)
+    key = f"{await _account(bot)}|{kind}"
     digest = hashlib.sha256(data).hexdigest()
-    last = _remembered(bot, account, kind)
-    if last == digest:
+    if await _remembered(bot, key) == digest:
         return False
-    if last is not None and last.startswith(f"{_REFUSED}{digest} "):
-        raise PictureError(last.split(" ", 2)[2])
+    refused = bot._refused_pictures.get(key)
+    if refused is not None and refused[0] == digest:
+        raise PictureError(refused[1])
     assert bot.client is not None
     try:
         await (bot.client.set_avatar(data) if kind == "avatar" else bot.client.set_banner(data))
     except PictureError as err:
-        _remember(bot, f"{account}|{kind}", f"{_REFUSED}{digest} {err}")
+        # Never written down: a proxy's limit or an older server may accept the same file next start.
+        bot._refused_pictures[key] = (digest, str(err))
         raise
-    _remember(bot, f"{account}|{kind}", digest)
+    await _remember(bot, key, digest)
     return True
 
 
 async def clear_picture(bot: Bot, kind: str) -> None:
     """Removes the picture and forgets it, so the same file can be set again."""
-    account = await _account(bot)
+    key = f"{await _account(bot)}|{kind}"
     assert bot.client is not None
     await (bot.client.clear_avatar() if kind == "avatar" else bot.client.clear_banner())
-    _remember(bot, f"{account}|{kind}", "")
+    bot._refused_pictures.pop(key, None)
+    await _remember(bot, key, "")
 
 
 async def apply_configured(bot: Bot) -> None:

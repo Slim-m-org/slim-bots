@@ -94,11 +94,13 @@ A file that cannot be read, is too large or is the wrong type raises `PictureErr
 Call them from `on_ready`, or just name files in `SLIMM_BOT_AVATAR` and `SLIMM_BOT_BANNER`.
 Every bot built on `Bot` uploads those in the background once it is ready, so they never delay the connection.
 Each gets one attempt per process with a 30 second limit, and a failure is logged with its reason.
+A file you change while the bot runs is picked up at the next start.
 Neither has a default.
 
 The bot remembers a hash of what it last uploaded, per account, in the same sqlite file as its cursor, and returns `False` without uploading when the file has not changed.
 So somebody who changes or removes the picture in Space settings keeps their choice across restarts, until the bot's own file changes: the last upload wins.
-A file the server refused is remembered too, and raises the same `PictureError` without being sent again until the file changes.
+A file the server refused raises the same `PictureError` again without being sent, until the file changes or the bot restarts.
+The next start tries it once more, since a proxy's limit or an older server may have been what refused it.
 If that sqlite file cannot be written or does not survive a restart, the bot remembers only for as long as it runs: the next start uploads again and replaces what was chosen.
 A connector's token may not use these routes.
 
