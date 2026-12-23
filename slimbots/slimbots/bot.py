@@ -16,7 +16,7 @@ import time
 from types import ModuleType
 from typing import Any, Awaitable, Callable, Coroutine, Iterable, Literal, Mapping, NoReturn, Sequence
 
-from . import catchup, connector, cursor
+from . import catchup, connector, cursor, look
 from . import events as ev
 from .authors import AuthorFilter
 from .canvas import Canvas
@@ -205,6 +205,33 @@ class Bot:
         module.setup(self)  # type: ignore[attr-defined]
         self._extensions[name] = module
         return module
+
+    async def set_avatar(self, picture: look.PictureSource) -> bool:
+        """Sets the bot's picture from bytes or a path, only when it differs from the last one it uploaded."""
+        return await look.set_picture(self, "avatar", picture)
+
+    async def clear_avatar(self) -> None:
+        await look.clear_picture(self, "avatar")
+
+    async def set_banner(self, picture: look.PictureSource) -> bool:
+        """Sets the bot's banner from bytes or a path, only when it differs from the last one it uploaded."""
+        return await look.set_picture(self, "banner", picture)
+
+    async def clear_banner(self) -> None:
+        await look.clear_picture(self, "banner")
+
+    async def _apply_configured_look(self) -> None:
+        """Uploads the files `SLIMM_BOT_AVATAR` and `SLIMM_BOT_BANNER` name; a bad one is logged, never fatal."""
+        for kind, name in look.SETTINGS:
+            path = self.setting(name)
+            if not path:
+                continue
+            try:
+                await look.set_picture(self, kind, path)
+            except (look.PictureError, ApiError) as err:
+                if is_token_revoked(err):
+                    raise
+                log.warning("could not set the %s from %s: %s", kind, name, err)
 
     def canvas(self, channel_id: str) -> Canvas:
         """A `Canvas` for `channel_id`, wired with this bot's client and gateway - never tied to a command's own channel."""
@@ -932,6 +959,7 @@ class Bot:
         self.username = me.get("username")
         await self._adopt_assigned_prefix(me)
         await self._register_commands()
+        await self._apply_configured_look()
         if self._ui:
             self._ui_registered = await register_ui(self.client, self._ui)
         # Subscribed before the snapshot, so a change landing while the bot connects arrives as a queued frame.
