@@ -216,6 +216,23 @@ async def test_two_uploads_at_once_store_the_one_the_server_got_last(tmp_path):
     assert await bot.set_avatar(GIF) is False
 
 
+async def test_a_hanging_avatar_upload_does_not_hold_back_the_banner(tmp_path):
+    bot = _bot(tmp_path)
+    release = asyncio.Event()
+
+    async def hanging(data):
+        await release.wait()
+
+    bot.client.set_avatar = hanging
+    avatar = asyncio.create_task(bot.set_avatar(PNG))
+    await asyncio.sleep(0.05)
+    try:
+        assert await asyncio.wait_for(bot.set_banner(PNG), 5) is True
+    finally:
+        release.set()
+        await asyncio.wait_for(avatar, 5)
+
+
 async def test_state_that_cannot_be_written_still_sends_a_picture_once_per_process(tmp_path, caplog):
     bot = _bot(tmp_path)
     bot._cursor_conn.close()

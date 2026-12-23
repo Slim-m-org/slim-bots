@@ -154,8 +154,8 @@ async def set_picture(bot: Bot, kind: str, source: PictureSource) -> bool:
     data = await read_picture(source)
     key = f"{await _account(bot)}|{kind}"
     digest = hashlib.sha256(data).hexdigest()
-    # One change at a time, so what is remembered is what the server got last.
-    async with bot._picture_lock:
+    # One change of a kind at a time, so what is remembered is what the server got last.
+    async with bot._picture_locks[kind]:
         if await _remembered(bot, key) == digest:
             return False
         refused = bot._refused_pictures.get(key)
@@ -176,7 +176,7 @@ async def clear_picture(bot: Bot, kind: str) -> None:
     """Removes the picture and forgets it, so the same file can be set again."""
     key = f"{await _account(bot)}|{kind}"
     assert bot.client is not None
-    async with bot._picture_lock:
+    async with bot._picture_locks[kind]:
         await (bot.client.clear_avatar() if kind == "avatar" else bot.client.clear_banner())
         bot._refused_pictures.pop(key, None)
         await _remember(bot, key, "")

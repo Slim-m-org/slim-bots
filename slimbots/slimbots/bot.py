@@ -173,7 +173,7 @@ class Bot:
         self.me_id: str | None = None
         self._cursor_conn: sqlite3.Connection | None = None
         self._pictures: dict[str, str] = {}
-        self._picture_lock = asyncio.Lock()
+        self._picture_locks = {kind: asyncio.Lock() for kind, _ in look.SETTINGS}
         self._refused_pictures: dict[str, tuple[str, str]] = {}
         self._look_applied = False
         self._pending_seqs = cursor.Pending()
