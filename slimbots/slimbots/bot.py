@@ -16,7 +16,7 @@ import time
 from types import ModuleType
 from typing import Any, Awaitable, Callable, Coroutine, Iterable, Literal, Mapping, NoReturn, Sequence
 
-from . import catchup, connector, cursor
+from . import catchup, connector, cursor, look
 from . import events as ev
 from .authors import AuthorFilter
 from .canvas import Canvas
@@ -172,6 +172,10 @@ class Bot:
         self.authors: AuthorFilter | None = None
         self.me_id: str | None = None
         self._cursor_conn: sqlite3.Connection | None = None
+        self._pictures: dict[str, str] = {}
+        self._picture_locks = {kind: asyncio.Lock() for kind, _ in look.SETTINGS}
+        self._refused_pictures: dict[str, tuple[str, str]] = {}
+        self._look_applied = False
         self._pending_seqs = cursor.Pending()
         self._cursor_flush: asyncio.TimerHandle | None = None
         self._background_tasks: set[asyncio.Task[Any]] = set()
@@ -205,6 +209,20 @@ class Bot:
         module.setup(self)  # type: ignore[attr-defined]
         self._extensions[name] = module
         return module
+
+    async def set_avatar(self, picture: look.PictureSource) -> bool:
+        """Sets the bot's picture from bytes or a path, only when it differs from the last one it uploaded."""
+        return await look.set_picture(self, "avatar", picture)
+
+    async def clear_avatar(self) -> None:
+        await look.clear_picture(self, "avatar")
+
+    async def set_banner(self, picture: look.PictureSource) -> bool:
+        """Sets the bot's banner from bytes or a path, only when it differs from the last one it uploaded."""
+        return await look.set_picture(self, "banner", picture)
+
+    async def clear_banner(self) -> None:
+        await look.clear_picture(self, "banner")
 
     def canvas(self, channel_id: str) -> Canvas:
         """A `Canvas` for `channel_id`, wired with this bot's client and gateway - never tied to a command's own channel."""
@@ -976,6 +994,10 @@ class Bot:
         await self._catch_up()
         self._release_held_messages()
         mark_ready()
+        if not self._look_applied:
+            self._look_applied = True
+            # Behind the connection, never in its way: an upload can be slow or refused.
+            self.background(look.apply_configured(self), name="configured-look")
         await self._dispatch_event("on_ready")
 
     def _release_held_messages(self) -> None:

@@ -26,6 +26,7 @@ from .http import ApiError, ResponseTooLarge
 from .http import AsyncClient
 from .interactions import Interaction
 from .limits import Cooldown, Quota, RateLimiter, ValidationError, require_int, require_len, require_range
+from .look import PictureError
 from .models import Attachment, Channel, DmConversation, Member, Message, Role
 from .permissions import Permissions
 from .runs import Caller, Run, RunError, scene
@@ -70,6 +71,7 @@ __all__ = [
     "MissingRequiredArgument",
     "Permissions",
     "Pick",
+    "PictureError",
     "Quota",
     "RateLimiter",
     "Role",

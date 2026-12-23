@@ -22,6 +22,7 @@ The Jellyfin side is the library's `JsonService` (`slimbots.jellyfin`), so a red
 It is called at most once per `JELLYFIN_POLL_SECONDS` and cooldown-guarded from a command.
 
 The bot always holds a websocket connection.
+`SLIMM_BOT_AVATAR` and `SLIMM_BOT_BANNER` may each name a picture file for the bot's card (none by default; see [`docs/framework.md`](../../docs/framework.md#picture-and-banner); they need a slimbots release after 0.28.1).
 `SLIMM_CHANNELS` is both where new-item posts land by default and where `!jellyfin` is answered.
 A deployment that only wants the new-item posts can simply not grant the bot `SEND_MESSAGES` anywhere commands would be answered.
 

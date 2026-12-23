@@ -14,6 +14,7 @@ import httpx
 from .client import base_url_problem, socket_url
 from .components import Rows
 from .components import to_wire as components_to_wire
+from .look import PictureError, PictureSource, read_picture
 from .models import Attachment, DmConversation, Message
 
 DEFAULT_TIMEOUT = 15.0
@@ -379,6 +380,29 @@ class AsyncClient:
             "POST", path, raw_body=data, headers={"content-type": "application/octet-stream"}
         )
         return Attachment(response)
+
+    async def set_avatar(self, picture: PictureSource) -> None:
+        """Sets this account's picture from bytes or a path: a still image of at most 2 MiB; raises `PictureError`."""
+        await self._set_picture("avatar", picture)
+
+    async def clear_avatar(self) -> None:
+        await self.call("DELETE", "/me/avatar")
+
+    async def set_banner(self, picture: PictureSource) -> None:
+        """Sets the banner behind this account's card, an image or a gif of at most 2 MiB; raises `PictureError`."""
+        await self._set_picture("banner", picture)
+
+    async def clear_banner(self) -> None:
+        await self.call("DELETE", "/me/banner")
+
+    async def _set_picture(self, kind: str, picture: PictureSource) -> None:
+        data = await read_picture(picture)
+        try:
+            await self.call("POST", f"/me/{kind}", raw_body=data, headers={"content-type": "application/octet-stream"})
+        except ApiError as err:
+            if err.status not in (400, 413):
+                raise
+            raise PictureError(f"the server refused the {kind}: {err.reason or 'it is too large'}") from err
 
     async def voice_token(self, channel_id: str) -> Any:
         """Mints a join token for a channel's LiveKit room; see `crates/slimm-server/src/http/voice.rs`."""

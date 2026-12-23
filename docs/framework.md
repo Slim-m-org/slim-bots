@@ -85,6 +85,27 @@ Look a stored key back up to a live member with `await bot.space.member_for_key(
 Any other failure (a 5xx, a network error, a revoked token) raises `ApiError`, so a handler that can carry on without the name catches it and one that cannot lets it reach the dispatch guard, which logs it.
 One line each way, by construction: neither name is spelled `id`, so a bot cannot casually key on the wrong field.
 
+## Picture and banner
+
+`await bot.set_avatar(picture)` and `await bot.set_banner(picture)` take the file's bytes or its path, and `bot.clear_avatar()` and `bot.clear_banner()` remove it.
+A picture is at most 2 MiB and 4096 pixels on a side, PNG, JPEG, GIF or WebP; an avatar must be still, a banner may be animated.
+A file that cannot be read, is too large or is the wrong type raises `PictureError`, before any request where the library can tell and with the server's own reason otherwise.
+
+Call them from `on_ready`, or just name files in `SLIMM_BOT_AVATAR` and `SLIMM_BOT_BANNER`.
+Every bot built on `Bot` uploads those in the background once it is ready, so they never delay the connection.
+Each gets one attempt per process with a 30 second limit, and a failure is logged with its reason.
+A file you change while the bot runs is picked up at the next start.
+Neither has a default.
+
+The bot remembers a hash of what it last uploaded, per account, in the same sqlite file as its cursor, and returns `False` without uploading when the file has not changed.
+So somebody who changes or removes the picture in Space settings keeps their choice across restarts, until the bot's own file changes: the last upload wins.
+A file the server refused raises the same `PictureError` again without being sent, until the file changes or the bot restarts.
+The next start tries it once more, since a proxy's limit or an older server may have been what refused it.
+If that sqlite file cannot be written or does not survive a restart, the bot remembers only for as long as it runs: the next start uploads again and replaces what was chosen.
+A connector's token may not use these routes.
+
+`AsyncClient.set_avatar`/`set_banner`/`clear_avatar`/`clear_banner` are the same calls without the memory.
+
 ## The Space model
 
 `bot.space` is `members`, `channels`, `roles` as live dicts, refreshed once per connect, kept current from the `channel.*`, `role.changed`, `member.role_changed`, `member.removed`, `member.restored`, `profile.changed`, `member.timeout`, `join_gate.changed` and `owner.changed` frames (a role change reloads the roles when the token may read them and re-derives every cached member's permissions; a member's role change refetches that member if it is cached, and one on the bot itself also reloads the roles, so gaining or losing role read takes effect without a restart; a timeout frame sets the cached `timed_out_until`; an ownership hand-off refetches the old and new owner), and reloadable on demand.
