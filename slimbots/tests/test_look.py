@@ -176,6 +176,7 @@ async def test_on_ready_fires_while_the_upload_still_hangs_and_only_one_upload_s
     uploading = list(bot._background_tasks)
     assert ready == [True] and [task.done() for task in uploading] == [False]
 
+    (tmp_path / "logo.png").write_bytes(GIF)
     await asyncio.wait_for(bot._catch_up_then_ready(lambda: None), 5)
     release.set()
     await asyncio.wait_for(asyncio.gather(*bot._background_tasks), 5)
@@ -192,6 +193,27 @@ async def test_an_upload_with_no_answer_is_given_up_with_a_reason(tmp_path, monk
     with caplog.at_level(logging.WARNING):
         await asyncio.wait_for(look.apply_configured(bot), 5)
     assert "SLIMM_BOT_AVATAR: no answer within 0.05 seconds" in caplog.text
+
+
+async def test_two_uploads_at_once_store_the_one_the_server_got_last(tmp_path):
+    bot = _bot(tmp_path)
+    sent, held = [], asyncio.Event()
+
+    async def upload(data):
+        if data == PNG:
+            await held.wait()
+        sent.append(data)
+
+    bot.client.set_avatar = upload
+    first = asyncio.create_task(bot.set_avatar(PNG))
+    await asyncio.sleep(0.05)
+    second = asyncio.create_task(bot.set_avatar(GIF))
+    await asyncio.sleep(0.05)
+    held.set()
+    await asyncio.wait_for(asyncio.gather(first, second), 5)
+
+    assert sent == [PNG, GIF]
+    assert await bot.set_avatar(GIF) is False
 
 
 async def test_state_that_cannot_be_written_still_sends_a_picture_once_per_process(tmp_path, caplog):

@@ -154,19 +154,21 @@ async def set_picture(bot: Bot, kind: str, source: PictureSource) -> bool:
     data = await read_picture(source)
     key = f"{await _account(bot)}|{kind}"
     digest = hashlib.sha256(data).hexdigest()
-    if await _remembered(bot, key) == digest:
-        return False
-    refused = bot._refused_pictures.get(key)
-    if refused is not None and refused[0] == digest:
-        raise PictureError(refused[1])
-    assert bot.client is not None
-    try:
-        await (bot.client.set_avatar(data) if kind == "avatar" else bot.client.set_banner(data))
-    except PictureError as err:
-        # Never written down: a proxy's limit or an older server may accept the same file next start.
-        bot._refused_pictures[key] = (digest, str(err))
-        raise
-    await _remember(bot, key, digest)
+    # One change at a time, so what is remembered is what the server got last.
+    async with bot._picture_lock:
+        if await _remembered(bot, key) == digest:
+            return False
+        refused = bot._refused_pictures.get(key)
+        if refused is not None and refused[0] == digest:
+            raise PictureError(refused[1])
+        assert bot.client is not None
+        try:
+            await (bot.client.set_avatar(data) if kind == "avatar" else bot.client.set_banner(data))
+        except PictureError as err:
+            # Never written down: a proxy's limit or an older server may accept the same file next start.
+            bot._refused_pictures[key] = (digest, str(err))
+            raise
+        await _remember(bot, key, digest)
     return True
 
 
@@ -174,9 +176,10 @@ async def clear_picture(bot: Bot, kind: str) -> None:
     """Removes the picture and forgets it, so the same file can be set again."""
     key = f"{await _account(bot)}|{kind}"
     assert bot.client is not None
-    await (bot.client.clear_avatar() if kind == "avatar" else bot.client.clear_banner())
-    bot._refused_pictures.pop(key, None)
-    await _remember(bot, key, "")
+    async with bot._picture_lock:
+        await (bot.client.clear_avatar() if kind == "avatar" else bot.client.clear_banner())
+        bot._refused_pictures.pop(key, None)
+        await _remember(bot, key, "")
 
 
 async def apply_configured(bot: Bot) -> None:
