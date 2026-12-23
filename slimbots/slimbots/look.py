@@ -17,6 +17,9 @@ if TYPE_CHECKING:
 
 MAX_PICTURE_BYTES = 2 * 1024 * 1024
 SETTINGS = (("avatar", "SLIMM_BOT_AVATAR"), ("banner", "SLIMM_BOT_BANNER"))
+# The limit on each picture named in the settings.
+UPLOAD_SECONDS = 30.0
+_REFUSED = "refused "
 PictureSource = Union[bytes, str, "os.PathLike[str]"]
 
 log = logging.getLogger(__name__)
@@ -54,13 +57,12 @@ def _is_picture(data: bytes) -> bool:
     return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
 
 
-async def _key(bot: Bot, kind: str) -> str:
+async def _account(bot: Bot) -> str:
     assert bot.client is not None, "a picture needs an open connection"
-    me_id = bot.me_id or (await bot.client.me())["id"]
-    return f"{bot.client.base}|{me_id}|{kind}"
+    return bot.me_id or (await bot.client.me())["id"]
 
 
-def _remembered(conn: sqlite3.Connection | None, key: str) -> str | None:
+def _read_key(conn: sqlite3.Connection | None, key: str) -> str | None:
     if conn is None:
         return None
     try:
@@ -71,32 +73,70 @@ def _remembered(conn: sqlite3.Connection | None, key: str) -> str | None:
         return None
 
 
-def _remember(conn: sqlite3.Connection | None, key: str, digest: str) -> None:
+def _remember(bot: Bot, key: str, value: str) -> None:
+    bot._pictures[key] = value
+    conn = bot._cursor_conn
     if conn is None:
         return
     try:
         _uploaded.create(conn)
-        _uploaded.set(conn, key, digest)
+        _uploaded.set(conn, key, value)
     except sqlite3.Error as err:
-        log.warning("could not remember the uploaded picture, so it goes up again next start: %s", err)
+        log.warning(
+            "could not save which picture was uploaded: %s. This process will not send it again, the next start will", err
+        )
+
+
+def _remembered(bot: Bot, account: str, kind: str) -> str | None:
+    key = f"{account}|{kind}"
+    if key in bot._pictures:
+        return bot._pictures[key]
+    value = _read_key(bot._cursor_conn, key)
+    if value is None and bot.client is not None:
+        # Kept under the server's address at first, so an entry from then is carried over.
+        value = _read_key(bot._cursor_conn, f"{bot.client.base}|{key}")
+        if value is not None:
+            _remember(bot, key, value)
+    return value
 
 
 async def set_picture(bot: Bot, kind: str, source: PictureSource) -> bool:
-    """Uploads `source` unless it is what this bot last uploaded here; returns whether it went up."""
+    """Uploads `source` unless it is what this bot last uploaded; returns whether it went up."""
     data = await read_picture(source)
-    key = await _key(bot, kind)
+    account = await _account(bot)
     digest = hashlib.sha256(data).hexdigest()
-    if _remembered(bot._cursor_conn, key) == digest:
+    last = _remembered(bot, account, kind)
+    if last == digest:
         return False
+    if last is not None and last.startswith(f"{_REFUSED}{digest} "):
+        raise PictureError(last.split(" ", 2)[2])
     assert bot.client is not None
-    await (bot.client.set_avatar(data) if kind == "avatar" else bot.client.set_banner(data))
-    _remember(bot._cursor_conn, key, digest)
+    try:
+        await (bot.client.set_avatar(data) if kind == "avatar" else bot.client.set_banner(data))
+    except PictureError as err:
+        _remember(bot, f"{account}|{kind}", f"{_REFUSED}{digest} {err}")
+        raise
+    _remember(bot, f"{account}|{kind}", digest)
     return True
 
 
 async def clear_picture(bot: Bot, kind: str) -> None:
     """Removes the picture and forgets it, so the same file can be set again."""
-    key = await _key(bot, kind)
+    account = await _account(bot)
     assert bot.client is not None
     await (bot.client.clear_avatar() if kind == "avatar" else bot.client.clear_banner())
-    _remember(bot._cursor_conn, key, "")
+    _remember(bot, f"{account}|{kind}", "")
+
+
+async def apply_configured(bot: Bot) -> None:
+    """Uploads the files the settings name, one attempt each; a failure is logged and nothing else."""
+    for kind, name in SETTINGS:
+        path = bot.setting(name)
+        if not path:
+            continue
+        try:
+            await asyncio.wait_for(set_picture(bot, kind, path), UPLOAD_SECONDS)
+        except asyncio.TimeoutError:
+            log.warning("could not set the %s from %s: no answer within %g seconds", kind, name, UPLOAD_SECONDS)
+        except Exception as err:
+            log.warning("could not set the %s from %s: %s", kind, name, str(err) or type(err).__name__)

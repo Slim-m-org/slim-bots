@@ -91,12 +91,15 @@ One line each way, by construction: neither name is spelled `id`, so a bot canno
 A picture is at most 2 MiB and 4096 pixels on a side, PNG, JPEG, GIF or WebP; an avatar must be still, a banner may be animated.
 A file that cannot be read, is too large or is the wrong type raises `PictureError`, before any request where the library can tell and with the server's own reason otherwise.
 
-Call them from `on_connect` or `on_ready`, or just name files in `SLIMM_BOT_AVATAR` and `SLIMM_BOT_BANNER`, which every bot built on `Bot` uploads when it connects.
-Neither has a default, a bad file there is logged and the bot carries on.
+Call them from `on_ready`, or just name files in `SLIMM_BOT_AVATAR` and `SLIMM_BOT_BANNER`.
+Every bot built on `Bot` uploads those in the background once it is ready, so they never delay the connection.
+Each gets one attempt per process with a 30 second limit, and a failure is logged with its reason.
+Neither has a default.
 
-The bot remembers a hash of what it last uploaded, per server and account, in the same sqlite file as its cursor, and returns `False` without uploading when the file has not changed.
+The bot remembers a hash of what it last uploaded, per account, in the same sqlite file as its cursor, and returns `False` without uploading when the file has not changed.
 So somebody who changes or removes the picture in Space settings keeps their choice across restarts, until the bot's own file changes: the last upload wins.
-A bot whose sqlite file does not survive a restart uploads again each start and replaces what they chose.
+A file the server refused is remembered too, and raises the same `PictureError` without being sent again until the file changes.
+If that sqlite file cannot be written or does not survive a restart, the bot remembers only for as long as it runs: the next start uploads again and replaces what was chosen.
 A connector's token may not use these routes.
 
 `AsyncClient.set_avatar`/`set_banner`/`clear_avatar`/`clear_banner` are the same calls without the memory.

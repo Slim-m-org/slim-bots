@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import logging
 import sqlite3
@@ -6,7 +7,7 @@ import httpx
 import pytest
 
 from slimbots import Bot, PictureError
-from slimbots import cursor
+from slimbots import cursor, look
 from slimbots.http import ApiError, AsyncClient
 from slimbots.testing import FakeAsyncClient
 
@@ -120,7 +121,7 @@ async def test_the_configured_files_are_uploaded_and_a_bad_one_only_warns(tmp_pa
     monkeypatch.setenv("SLIMM_BOT_BANNER", str(tmp_path / "nowhere.gif"))
     bot = _bot(tmp_path)
     with caplog.at_level(logging.WARNING):
-        await bot._apply_configured_look()
+        await look.apply_configured(bot)
     assert _writes(bot) == [("POST", "/me/avatar")]
     assert "SLIMM_BOT_BANNER" in caplog.text
     stored = bot._cursor_conn.execute("SELECT value FROM slimbots_pictures").fetchall()
@@ -131,5 +132,72 @@ async def test_nothing_is_uploaded_without_the_settings(tmp_path, monkeypatch):
     monkeypatch.delenv("SLIMM_BOT_AVATAR", raising=False)
     monkeypatch.delenv("SLIMM_BOT_BANNER", raising=False)
     bot = _bot(tmp_path)
-    await bot._apply_configured_look()
+    await look.apply_configured(bot)
     assert bot.client.calls == []
+
+
+async def test_a_slow_upload_does_not_delay_ready_and_times_out_with_a_reason(tmp_path, monkeypatch, caplog):
+    picture = tmp_path / "logo.png"
+    picture.write_bytes(PNG)
+    monkeypatch.setenv("SLIMM_BOT_AVATAR", str(picture))
+    monkeypatch.delenv("SLIMM_BOT_BANNER", raising=False)
+    monkeypatch.setattr(look, "UPLOAD_SECONDS", 0.05)
+    bot = _bot(tmp_path)
+    attempts = []
+
+    async def stuck(data):
+        attempts.append(data)
+        await asyncio.sleep(3600)
+
+    async def nothing_to_replay():
+        return None
+
+    bot.client.set_avatar = stuck
+    bot._catch_up = nothing_to_replay
+    ready = []
+    with caplog.at_level(logging.WARNING):
+        await asyncio.wait_for(bot._catch_up_then_ready(lambda: ready.append(True)), 1)
+        assert ready == [True]
+        await asyncio.wait_for(asyncio.gather(*bot._background_tasks), 1)
+        await bot._catch_up_then_ready(lambda: ready.append(True))
+    assert attempts == [PNG]
+    assert "SLIMM_BOT_AVATAR: no answer within 0.05 seconds" in caplog.text
+
+
+async def test_state_that_cannot_be_written_still_sends_a_picture_once_per_process(tmp_path, caplog):
+    bot = _bot(tmp_path)
+    bot._cursor_conn.close()
+    with caplog.at_level(logging.WARNING):
+        assert await bot.set_avatar(PNG) is True
+        assert await bot.set_avatar(PNG) is False
+    assert _writes(bot) == [("POST", "/me/avatar")]
+    assert "the next start will" in caplog.text
+
+
+async def test_a_refused_file_is_not_sent_again_after_a_restart(tmp_path):
+    def refuse():
+        raise ApiError(400, {"error": "avatar must be a still image"})
+
+    first = _bot(tmp_path)
+    first.client.respond("POST", "/me/avatar", refuse)
+    with pytest.raises(PictureError, match="still image"):
+        await first.set_avatar(GIF)
+
+    restarted = _bot(tmp_path)
+    with pytest.raises(PictureError, match="still image"):
+        await restarted.set_avatar(GIF)
+    assert _writes(restarted) == []
+    assert await restarted.set_avatar(PNG) is True
+
+
+async def test_an_entry_from_under_the_server_address_is_carried_over(tmp_path):
+    bot = _bot(tmp_path)
+    old = look.KeyValueTable("slimbots_pictures")
+    old.create(bot._cursor_conn)
+    old.set(bot._cursor_conn, f"{bot.client.base}|bot-1|avatar", hashlib.sha256(PNG).hexdigest())
+    assert await bot.set_avatar(PNG) is False
+    assert _writes(bot) == []
+
+    moved = _bot(tmp_path)
+    moved.client.base = "https://elsewhere.invalid"
+    assert await moved.set_avatar(PNG) is False

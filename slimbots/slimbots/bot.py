@@ -172,6 +172,8 @@ class Bot:
         self.authors: AuthorFilter | None = None
         self.me_id: str | None = None
         self._cursor_conn: sqlite3.Connection | None = None
+        self._pictures: dict[str, str] = {}
+        self._look_applied = False
         self._pending_seqs = cursor.Pending()
         self._cursor_flush: asyncio.TimerHandle | None = None
         self._background_tasks: set[asyncio.Task[Any]] = set()
@@ -219,19 +221,6 @@ class Bot:
 
     async def clear_banner(self) -> None:
         await look.clear_picture(self, "banner")
-
-    async def _apply_configured_look(self) -> None:
-        """Uploads the files `SLIMM_BOT_AVATAR` and `SLIMM_BOT_BANNER` name; a bad one is logged, never fatal."""
-        for kind, name in look.SETTINGS:
-            path = self.setting(name)
-            if not path:
-                continue
-            try:
-                await look.set_picture(self, kind, path)
-            except (look.PictureError, ApiError) as err:
-                if is_token_revoked(err):
-                    raise
-                log.warning("could not set the %s from %s: %s", kind, name, err)
 
     def canvas(self, channel_id: str) -> Canvas:
         """A `Canvas` for `channel_id`, wired with this bot's client and gateway - never tied to a command's own channel."""
@@ -959,7 +948,6 @@ class Bot:
         self.username = me.get("username")
         await self._adopt_assigned_prefix(me)
         await self._register_commands()
-        await self._apply_configured_look()
         if self._ui:
             self._ui_registered = await register_ui(self.client, self._ui)
         # Subscribed before the snapshot, so a change landing while the bot connects arrives as a queued frame.
@@ -1004,6 +992,10 @@ class Bot:
         await self._catch_up()
         self._release_held_messages()
         mark_ready()
+        if not self._look_applied:
+            self._look_applied = True
+            # Behind the connection, never in its way: an upload can be slow or refused.
+            self.background(look.apply_configured(self), name="configured-look")
         await self._dispatch_event("on_ready")
 
     def _release_held_messages(self) -> None:
