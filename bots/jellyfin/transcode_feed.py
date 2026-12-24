@@ -131,8 +131,10 @@ async def _ask(url, turn):
         raise
 
 
-async def _download(url, ahead, turn):
-    """Reads the body into `ahead`; a cut connection only closes it, so what was read ahead still plays."""
+async def _download(url, ahead, turn, on_broken, on_data):
+    """Reads the body into `ahead`; a cut connection only closes it, so what was read ahead still plays.
+    `on_broken` is called at once for a cut or a silence, while that is still playing, and `on_data` for all that arrives, also after a silence."""
+    loop, quiet = asyncio.get_running_loop(), None
     try:
         client, response = await _ask(url, turn)
         async with contextlib.aclosing(client), contextlib.aclosing(response):
@@ -140,10 +142,17 @@ async def _download(url, ahead, turn):
                 print(f"jellyfin answered the transcode request with {response.status_code}", file=sys.stderr)
                 return
             async for chunk in response.aiter_raw():
-                await ahead.put(chunk)
+                if quiet is not None:
+                    quiet.cancel()
+                on_data()
+                await ahead.put(chunk)  # a full buffer waits here, which is not Jellyfin being silent
+                quiet = None if turn.awaiting_picture else loop.call_later(STALL_SECONDS, on_broken)
     except Exception as err:
         print(f"jellyfin transcode download ended: {type(err).__name__}: {err}", file=sys.stderr)
+        on_broken()
     finally:
+        if quiet is not None:
+            quiet.cancel()
         await ahead.close()
 
 
@@ -153,13 +162,13 @@ async def _write(ahead, stdin):
         await stdin.drain()
 
 
-async def feed(url, stdin, *, turn=None):
+async def feed(url, stdin, *, turn=None, on_broken=lambda: None, on_data=lambda: None):
     """Streams the transcode at `url` into `stdin`, reading ahead of it, and closes it when the body ends, fails or goes silent.
     ffmpeg reads either as the end of its input, so the session sees a dropped stream or a start that never produced a frame."""
     turn = turn or Turn()
     ahead = ReadAhead(AHEAD_BYTES, starting=lambda: turn.awaiting_picture)
     tasks = [
-        asyncio.ensure_future(_download(url, ahead, turn)),
+        asyncio.ensure_future(_download(url, ahead, turn, on_broken, on_data)),
         asyncio.ensure_future(_write(ahead, stdin)),
     ]
     try:
@@ -176,9 +185,9 @@ async def feed(url, stdin, *, turn=None):
             stdin.close()
 
 
-def start(url, stdin, *, turn=None):
+def start(url, stdin, *, turn=None, on_broken=lambda: None, on_data=lambda: None):
     """The feed as a task; the session cancels it with the pipeline it belongs to."""
-    return asyncio.create_task(feed(url, stdin, turn=turn), name="jellyfin-transcode-feed")
+    return asyncio.create_task(feed(url, stdin, turn=turn, on_broken=on_broken, on_data=on_data), name="jellyfin-transcode-feed")
 
 
 async def stop_encoding(play_session_id):

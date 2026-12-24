@@ -167,6 +167,14 @@ posted publicly instead, so an error is never lost.
 - A replaced transcode is ended at Jellyfin at once (`DELETE /Videos/ActiveEncodings`, which needs the device and play session the stream was asked for with).
   Left alone, Jellyfin keeps encoding for another 10 seconds after the last read, so ten seeks had up to ten 4K transcodes sharing one GPU and each new one started slower.
 - The transcode is read up to 48 MB ahead (`transcode_feed.ReadAhead`, about 12 seconds at 30 Mbps), so a hiccup is not seen and a pause loads ahead.
+- What `ffmpeg` has decoded is read ahead too (`read_ahead.py`): 2 seconds of sound and 1 second of pictures, so `ffmpeg` standing still for a moment on a busy host is neither heard nor seen.
+  Pictures are kept raw, which is about 75 MB per 1080p party at 24 fps and 95 MB at 30; sound is under 0.4 MB.
+  Only the transcode being played reads ahead, and a seek, a new quality or a new track drops what was read, so none of them waits for it.
+- A feed that is cut, or silent for 15 seconds, is replaced at once while the 48 MB read of it still plays: a new transcode starts 2.5 seconds ahead of the room and takes over when the room gets there, as a track change does.
+  It uses up one of the five restarts.
+  One that was only silent, as while a sleeping disk wakes, and goes on before the change over is kept, and uses up none.
+  If too little was read to cover the change over, or the new one gives no picture, the old one runs out and restarts as above.
+  A paused party gets its new transcode once it plays again.
 - While paused the picture is sent again twice a second, so someone who joins then sees it, and a seek made while paused shows the new place.
 - `!seek <h:mm:ss>` - restarts the transcode at a new position (`mm:ss`
   and a bare second count also work).

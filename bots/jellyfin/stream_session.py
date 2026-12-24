@@ -40,6 +40,7 @@ STEADY_SECONDS = 60  # playing this long without a break makes all the restarts 
 END_TOLERANCE_SECONDS = 15  # how far short of the runtime a clean ffmpeg exit may land and still count as the title ending
 EMPTY_RESTARTS = 2  # restarts in a row that end cleanly with nothing past the last picture, before that is the end: one could be Jellyfin cut off right after a picture
 EXIT_WAIT_SECONDS = 5
+SOUND_DRAIN_SECONDS = 4  # how long the sound read ahead gets to play out after the last picture
 PAUSED_START_HOLD_CHUNKS = 150  # sound read ahead and kept for a seek made while paused: ffmpeg shows no first picture while its sound pipe stays full
 STILL_SECONDS = 0.5  # how often a paused picture is sent again, so whoever joins during the pause sees it and the encoder stays awake
 
@@ -95,6 +96,7 @@ class WatchSession:
         self._switch = track_switch.TrackSwitch(self)
         self._video_task = None
         self._audio_task = None
+        self._feed_watch = None
         self._monitor_task = None
         self._start_line = StartLine()
         self._media_clock = MediaClock(None)
@@ -241,7 +243,23 @@ class WatchSession:
         self._start_line = StartLine()
         self._media_clock = MediaClock(self._audio_source, now=time.monotonic)
         self._video_task = asyncio.create_task(self._pump_video(launched), name="jellyfin-video-pump")
-        self._audio_task = asyncio.create_task(self._pump_audio(launched.audio_pipe), name="jellyfin-audio-pump")
+        self._audio_task = asyncio.create_task(self._pump_audio(launched.read_sound_ahead()), name="jellyfin-audio-pump")
+        self._feed_watch = self.bot.background(self._watch_feed(launched), name=f"jellyfin-feed-watch-{self.voice_channel_id}")
+
+    async def _watch_feed(self, launched):
+        await launched.broken.wait()
+        await self._switch.repair(launched)
+
+    def watch_again(self, launched):
+        self._feed_watch = self.bot.background(self._watch_feed(launched), name=f"jellyfin-feed-watch-{self.voice_channel_id}")
+
+    def may_restart(self):
+        return self._restarts < len(RESTART_WAITS)
+
+    def count_repair(self, start_seconds):
+        """A replaced feed uses up a restart like a dropped one, so one that keeps breaking ends the party."""
+        self._restarts += 1
+        print(f"jellyfin feed for {self.title!r} broke, replaced at {format_hms(start_seconds)}, restart {self._restarts} of {len(RESTART_WAITS)}", file=sys.stderr)
 
     async def _begin_title(self, start_seconds):
         """Starts a title, behind a loading screen and with no stream asked for while its captions are not ready."""
@@ -474,6 +492,8 @@ class WatchSession:
     async def _video_ended(self, ended):
         """The video pipe closing is the title ending only near its runtime; anything else is a transcode that dropped."""
         exit_code = await self._exit_code(ended.process)
+        if self._audio_task is not None and not self._is_over(ended):
+            await asyncio.wait({self._audio_task}, timeout=SOUND_DRAIN_SECONDS)  # it may outlast the picture, and counts for the end
         if self._is_over(ended):
             return
         nothing_new = exit_code == 0 and ended.restarted and ended.reached - ended.start < 1.5 / float(self.fps)
@@ -641,6 +661,9 @@ class WatchSession:
 
     async def _teardown_pipeline(self):
         self._switch.cancel()
+        watch, self._feed_watch = self._feed_watch, None
+        if watch is not None:
+            watch.cancel()
         for task in (self._video_task, self._audio_task):
             if task is not None:
                 task.cancel()
