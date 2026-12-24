@@ -195,7 +195,7 @@ async def launch(session, start_seconds, *, subtitle_index, audio_index, restart
     turn = transcode_feed.Turn(session.request_gate)
     turn.awaiting_picture = True
     broken = asyncio.Event()
-    feed_task = transcode_feed.start(url, process.stdin, turn=turn, on_broken=broken.set)
+    feed_task = transcode_feed.start(url, process.stdin, turn=turn, on_broken=broken.set, on_data=broken.clear)
     return Pipeline(
         process, audio_pipe, feed_task, play_session_id, frame_byte_size(width, height), subtitle_index=subtitle_index, restarted=restarted,
         turn=turn, paused=lambda: session.paused, limit_seconds=SECOND_FRAME_SECONDS if patient else FIRST_FRAME_SECONDS,

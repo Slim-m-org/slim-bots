@@ -42,12 +42,15 @@ class TrackSwitch:
 
     async def repair(self, broken):
         """Replaces the transcode `broken`, whose feed has stopped, while what was read of it plays on.
-        One that cannot be replaced in time is left to run out and restart as any dropped one does."""
+        One that cannot be replaced in time is left to run out and restart as any dropped one does, and one that was only silent and goes on is kept."""
         session = self._session
         while not session.finished and not session.ended_naturally and session.has_picture:
             if not session.paused and self._task is None:
                 break
             await asyncio.sleep(0.1)
+        if not broken.broken.is_set():
+            session.watch_again(broken)
+            return
         left = session.duration_seconds - session.position_seconds
         if session.finished or session.ended_naturally or not session.has_picture or (session.duration_seconds and left < LEAD_SECONDS * 2):
             return
@@ -60,16 +63,18 @@ class TrackSwitch:
         session, launched = self._session, None
         try:
             launched, start, works = await self._candidate()
-            while works and not session.paused and session.has_picture and session.position_seconds < start:
+            while works and not session.paused and (broken is None or broken.broken.is_set()) and session.has_picture and session.position_seconds < start:
                 await asyncio.sleep(0.02)
             async with session.control_lock:
                 if session.finished or session.ended_naturally:
                     return
                 if broken is not None:
-                    if not works or not session.has_picture:
+                    if not session.has_picture:
                         return
-                    if session.paused:
-                        session.watch_again(broken)  # a paused room waits for the replacement until it plays again
+                    if session.paused or not broken.broken.is_set():
+                        session.watch_again(broken)  # a paused room waits until it plays again, and a feed that goes on is kept
+                        return
+                    if not works:
                         return
                     session.count_repair(start)
                 elif launched.hung:

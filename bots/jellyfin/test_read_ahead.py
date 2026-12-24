@@ -312,5 +312,52 @@ def test_a_replacement_overtaken_by_the_restart_is_closed_to_the_end():
     assert sorted(closed) == [0, 1, 2], closed
 
 
+def test_a_feed_that_goes_on_after_a_silence_is_kept_and_uses_no_restart():
+    rig = BrokenRig(breaks_at=3.0, runs_out=30.0)
+    seen = []
+
+    def goes_on(session):
+        first = session._pipeline
+        loop = asyncio.get_running_loop()
+        loop.call_later(4.0, first.broken.clear)
+        loop.call_later(8.0, lambda: seen.append((session._pipeline is first, session._restarts)))
+        loop.call_later(9.0, first.broken.set)
+        loop.call_later(15.0, lambda: seen.append((session._pipeline is first, session._restarts)))
+
+    sent, spans = rig.watch(16, during=goes_on)
+    assert seen == [(True, 0), (False, 1)], seen  # and a second silence is noticed again
+    assert longest_silence(spans) <= 0.05 and sent[-1][1] > 15 * FPS, (longest_silence(spans), sent[-1])
+
+
+def test_a_silence_that_ends_is_taken_back():
+    import httpx
+
+    class Wakes(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"x" * 100
+            await asyncio.sleep(20)
+            yield b"y" * 100
+            await asyncio.sleep(1000)
+
+    async def scenario():
+        broken = asyncio.Event()
+        stdin = FakeStdin(hold_drain=True, keep=False)
+        task = transcode_feed.start("https://fake-jellyfin.invalid/v", stdin, on_broken=broken.set, on_data=broken.clear)
+        states = []
+        for _ in range(3):
+            await asyncio.sleep(12)
+            states.append(broken.is_set())
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return states
+
+    loop = VirtualTimeLoop()
+    try:
+        with served(answering(Wakes())):
+            assert loop.run_until_complete(scenario()) == [False, False, True]
+    finally:
+        loop.close()
+
+
 if __name__ == "__main__":
     run_module_tests(globals())
