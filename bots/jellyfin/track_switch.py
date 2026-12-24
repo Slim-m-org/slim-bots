@@ -1,4 +1,4 @@
-"""Changing the captions or the audio track without stopping the picture; see README.md."""
+"""Changing to another transcode without stopping the picture: for new tracks, or a feed that broke; see README.md."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import asyncio
 import contextlib
 import sys
 import time
+
+from slimbots.media import format_hms
 
 from pipeline import StreamError
 
@@ -38,16 +40,39 @@ class TrackSwitch:
             return
         self._task = session.bot.background(self._run(), name=f"jellyfin-track-switch-{session.voice_channel_id}")
 
-    async def _run(self):
+    async def repair(self, broken):
+        """Replaces the transcode `broken`, whose feed has stopped, while what was read of it plays on.
+        One that cannot be replaced in time is left to run out and restart as any dropped one does."""
+        session = self._session
+        while not session.finished and not session.ended_naturally and session.has_picture:
+            if not session.paused and self._task is None:
+                break
+            await asyncio.sleep(0.1)
+        left = session.duration_seconds - session.position_seconds
+        if session.finished or session.ended_naturally or not session.has_picture or (session.duration_seconds and left < LEAD_SECONDS * 2):
+            return
+        if not session.may_restart():
+            return
+        self._task = asyncio.current_task()
+        await self._run(broken=broken)
+
+    async def _run(self, broken=None):
         session, launched = self._session, None
         try:
             launched, start, works = await self._candidate()
-            while works and not session.paused and session.position_seconds < start:
+            while works and not session.paused and session.has_picture and session.position_seconds < start:
                 await asyncio.sleep(0.02)
             async with session.control_lock:
                 if session.finished or session.ended_naturally:
                     return
-                if launched.hung:
+                if broken is not None:
+                    if not works or not session.has_picture:
+                        return
+                    if session.paused:
+                        session.watch_again(broken)  # a paused room waits for the replacement until it plays again
+                        return
+                    session.count_repair(start)
+                elif launched.hung:
                     await session.go_back_to_tracks_shown()
                     return
                 if works:
@@ -57,7 +82,7 @@ class TrackSwitch:
                 else:
                     # The ordinary start knows how to retry, and to play on without a track Jellyfin cannot burn in.
                     await session.seek(session.position_seconds)
-            session.sync_changed(seeked=True)
+            session.sync_changed(seeked=broken is None)
         except (StreamError, OSError) as err:
             print(f"jellyfin could not change tracks for {session.title!r}: {err}", file=sys.stderr)
         finally:

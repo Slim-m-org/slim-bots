@@ -149,10 +149,11 @@ class Rig:
             self.loop.call_at(self.start + resume, session.resume)
         await asyncio.sleep(seconds)
         self.end, self.position = self.loop.time(), session.position_seconds
-        tasks = (*feeders, session._video_task, session._audio_task)
+        tasks = (*feeders, session._video_task, session._audio_task, session._feed_watch)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await session._pipeline.stop_reading_ahead()
         return Playback(self)
 
 
@@ -325,10 +326,11 @@ def test_a_seek_made_while_paused_reads_the_sound_ffmpeg_needs_before_its_first_
         rig.session.resume()
         await asyncio.sleep(1)
         task.cancel()
-        tasks = (rig.session._video_task, rig.session._audio_task)
+        tasks = (rig.session._video_task, rig.session._audio_task, rig.session._feed_watch)
         for each in tasks:
             each.cancel()
         await asyncio.gather(task, *tasks, return_exceptions=True)
+        await rig.session._pipeline.stop_reading_ahead()
         sound = rig.session._audio_source._played
         return rig.session._video_source.sent, resumed_at, sound
 

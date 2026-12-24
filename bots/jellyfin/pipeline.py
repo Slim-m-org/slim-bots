@@ -7,13 +7,16 @@ import contextlib
 import os
 import sys
 import uuid
+from types import SimpleNamespace
 
 from slimbots import media
 from slimbots.media import PCM_CHANNELS as AUDIO_CHANNELS
+from slimbots.media import PCM_CHUNK_MS as AUDIO_CHUNK_MS
 from slimbots.media import PCM_SAMPLE_RATE as AUDIO_SAMPLE_RATE
 from slimbots.media import reap
 
 import jellyfin_core
+import read_ahead
 import transcode_feed
 from pump_sync import AudioPipe
 
@@ -64,7 +67,7 @@ class Pipeline:
 
     def __init__(
         self, process, audio_pipe, feed_task, play_session_id, frame_bytes, *, subtitle_index=None, restarted=False, turn=None,
-        paused=lambda: False, limit_seconds=None,
+        paused=lambda: False, limit_seconds=None, picture_frames=30, broken=None,
     ):
         self.process = process
         self.audio_pipe = audio_pipe
@@ -72,6 +75,9 @@ class Pipeline:
         self.start = self.reached = 0.0
         self.restarted = restarted
         self.hung = False
+        self.broken = broken or asyncio.Event()
+        self._picture_frames = picture_frames
+        self._pictures = self._sound = None
         self._turn = turn
         self._paused = paused
         self._limit = limit_seconds or FIRST_FRAME_SECONDS
@@ -82,7 +88,7 @@ class Pipeline:
 
     async def ready(self):
         """Waits for the first frame; False when the transcode ended without one, or gave none in time, which sets `hung` and ends it."""
-        reading = asyncio.ensure_future(self.process.stdout.readexactly(self._frame_bytes))
+        reading = asyncio.ensure_future(self._read_picture())
         try:
             if not await self._in_time(reading):
                 self._abandon()
@@ -124,18 +130,37 @@ class Pipeline:
         if self._turn is not None:
             self._turn.give_back()
 
+    def _read_picture(self):
+        return (self._pictures or self.process.stdout).readexactly(self._frame_bytes)
+
     async def next_frame(self):
-        """The next frame's bytes; raises IncompleteReadError at the end."""
+        """The next frame's bytes; raises IncompleteReadError at the end. Pictures are read ahead from the first call on."""
+        if self._pictures is None:
+            self._pictures = read_ahead.Ahead(self.process.stdout, self._frame_bytes, self._picture_frames)
         if self.first_frame is not None:
             frame, self.first_frame = self.first_frame, None
             return frame
-        return await self.process.stdout.readexactly(self._frame_bytes)
+        return await self._read_picture()
+
+    def read_sound_ahead(self):
+        """For the transcode being played: its sound, to read in place of `audio_pipe`, or None for a title without."""
+        if self.audio_pipe is None:
+            return None
+        count = round(read_ahead.SOUND_SECONDS * 1000 / AUDIO_CHUNK_MS)
+        self._sound = read_ahead.Ahead(self.audio_pipe.stdout, media.pcm_chunk_bytes(), count)
+        return SimpleNamespace(stdout=self._sound)
+
+    async def stop_reading_ahead(self):
+        for ahead in (self._pictures, self._sound):
+            if ahead is not None:
+                await ahead.stop()
 
     async def close(self, background):
         """Ends it here and at Jellyfin; `background` runs the request to Jellyfin, so a slow answer holds nothing up."""
         self._feed_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await self._feed_task
+        await self.stop_reading_ahead()  # reap reads the pipe out, which only one reader at a time can do
         await reap(self.process)
         if self.audio_pipe is not None:
             self.audio_pipe.close()
@@ -169,8 +194,10 @@ async def launch(session, start_seconds, *, subtitle_index, audio_index, restart
     audio_pipe = None if read_fd is None else await AudioPipe.open(read_fd)
     turn = transcode_feed.Turn(session.request_gate)
     turn.awaiting_picture = True
-    feed_task = transcode_feed.start(url, process.stdin, turn=turn)
+    broken = asyncio.Event()
+    feed_task = transcode_feed.start(url, process.stdin, turn=turn, on_broken=broken.set)
     return Pipeline(
         process, audio_pipe, feed_task, play_session_id, frame_byte_size(width, height), subtitle_index=subtitle_index, restarted=restarted,
         turn=turn, paused=lambda: session.paused, limit_seconds=SECOND_FRAME_SECONDS if patient else FIRST_FRAME_SECONDS,
+        picture_frames=round(session.fps * read_ahead.PICTURE_SECONDS), broken=broken,
     )
