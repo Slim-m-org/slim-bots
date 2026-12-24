@@ -662,7 +662,7 @@ class WatchSession:
     async def _teardown_pipeline(self):
         self._switch.cancel()
         watch, self._feed_watch = self._feed_watch, None
-        if watch is not None and watch is not asyncio.current_task():  # a repair hands over from inside it
+        if watch is not None:
             watch.cancel()
         for task in (self._video_task, self._audio_task):
             if task is not None:

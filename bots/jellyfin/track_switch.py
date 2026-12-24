@@ -53,8 +53,8 @@ class TrackSwitch:
             return
         if not session.may_restart():
             return
-        self._task = asyncio.current_task()
-        await self._run(broken=broken)
+        # A task of its own, so a teardown cancels it once: a second cancel would cut short the closing of the replacement.
+        self._task = session.bot.background(self._run(broken=broken), name=f"jellyfin-feed-repair-{session.voice_channel_id}")
 
     async def _run(self, broken=None):
         session, launched = self._session, None

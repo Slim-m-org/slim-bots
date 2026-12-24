@@ -280,5 +280,37 @@ def test_a_feed_that_breaks_with_no_restarts_left_is_not_replaced():
     assert rig.launches == [0.0], rig.launches
 
 
+def test_a_replacement_overtaken_by_the_restart_is_closed_to_the_end():
+    rig, closed = BrokenRig(breaks_at=3.0, runs_out=5.0), []
+    rig.session.duration_seconds = 3600
+    launch = rig.session._launch_pipeline
+
+    async def slow_to_close(start_seconds, **how):
+        number = len(rig.launches)
+        await asyncio.sleep(0.05)
+        launched = await launch(start_seconds, **how)
+
+        async def communicate():
+            await asyncio.sleep(0.1)
+            closed.append(number)
+            return b"", b""
+
+        async def wait():
+            return 0
+
+        launched.process.communicate, launched.process.wait = communicate, wait
+        if number == 0:
+            launched.process.stdout.feed_eof()
+            launched.audio_pipe.stdout.feed_eof()
+        if number == 1:
+            launched.ready = lambda: asyncio.sleep(60)
+        return launched
+
+    rig.session._launch_pipeline = slow_to_close
+    sent, _ = rig.watch(12)
+    assert len(rig.launches) == 3 and sent[-1][1] > 11 * FPS, (rig.launches, sent[-1])
+    assert sorted(closed) == [0, 1, 2], closed
+
+
 if __name__ == "__main__":
     run_module_tests(globals())
