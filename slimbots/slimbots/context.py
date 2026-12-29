@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from .http import ApiError, is_token_revoked
@@ -86,20 +87,28 @@ class Context:
         fallback = f"{content}\n{rendered}" if content else rendered
         return body_content, [embed.to_wire()], fallback
 
-    async def send(self, content: str | None = None, *, embed: Embed | None = None, channel_id: str | None = None) -> Any:
+    async def send(
+        self, content: str | None = None, *, embed: Embed | None = None, channel_id: str | None = None,
+        mentions: Iterable[str] = (),
+    ) -> Any:
         assert self.bot.client is not None
         target = channel_id or self.channel_id
         assert target is not None, "send() needs a channel_id - this message's own channel_id was missing"
         body_content, embeds, fallback = self._prepare(content, embed)
-        return await self.bot.client.send(target, body_content, embeds=embeds, fallback_content=fallback)
+        return await self.bot.client.send(
+            target, body_content, embeds=embeds, fallback_content=fallback, mentions=mentions,
+        )
 
-    async def reply(self, content: str | None = None, *, embed: Embed | None = None, repost_of_author_id: str | None = None) -> Any:
+    async def reply(
+        self, content: str | None = None, *, embed: Embed | None = None, repost_of_author_id: str | None = None,
+        mentions: Iterable[str] = (),
+    ) -> Any:
         assert self.bot.client is not None
         assert self.channel_id is not None, "reply() needs a channel_id - this message's own channel_id was missing"
         body_content, embeds, fallback = self._prepare(content, embed)
         return await self.bot.client.send(
             self.channel_id, body_content, reply_to_id=self.message.get("id"), embeds=embeds, fallback_content=fallback,
-            repost_of_author_id=repost_of_author_id,
+            repost_of_author_id=repost_of_author_id, mentions=mentions,
         )
 
     async def reply_ephemeral(

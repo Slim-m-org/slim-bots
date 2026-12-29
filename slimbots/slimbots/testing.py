@@ -304,7 +304,7 @@ def run_module_tests(namespace: dict[str, Any]) -> None:
 
 
 _CODE_SPAN = re.compile(r"`[^`\n]+`")
-_MENTION = re.compile(r"(?<!\\)(?:\\\\)*@(\[[^\]\n]+\]|[A-Za-z0-9_][A-Za-z0-9_.-]*)")
+_MENTION = re.compile(r"(?<!\\)(?:\\\\)*@(\[[^\]\n]*[^\]\n\s][^\]\n]*\]|[A-Za-z0-9_][A-Za-z0-9_.-]*)")
 
 
 def mentions_in(content: str) -> set[str]:

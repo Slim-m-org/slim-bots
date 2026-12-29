@@ -23,7 +23,8 @@ from .exceptions import (
     SlimBotsError,
 )
 from .http import ApiError, ResponseTooLarge
-from .http import AsyncClient
+from .http import AsyncClient, delivery_id, is_refusal
+from .mentions import limit_mentions
 from .interactions import Interaction
 from .limits import Cooldown, Quota, RateLimiter, ValidationError, require_int, require_len, require_range
 from .look import PictureError
@@ -58,6 +59,9 @@ __all__ = [
     "DmConversation",
     "Duration",
     "Embed",
+    "delivery_id",
+    "is_refusal",
+    "limit_mentions",
     "Group",
     "Interaction",
     "KeyValue",

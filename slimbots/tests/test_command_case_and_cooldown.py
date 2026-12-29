@@ -89,3 +89,38 @@ async def test_a_command_without_its_argument_does_not_start_the_wait(rig, bucke
     assert "missing a value" in client.ephemerals[-1]["content"]
     await say("!start web", second)
     assert [s["content"] for s in client.sent] == ["started web"]
+
+
+async def test_a_subcommand_without_its_argument_starts_neither_wait(rig):
+    bot, client, say = rig
+
+    @bot.group(cooldown=100)
+    async def remind(ctx):
+        await ctx.reply("usage")
+
+    @remind.command(cooldown=100)
+    async def add(ctx, text: str):
+        await ctx.reply(f"added {text}")
+
+    await say("!remind add")
+    assert "missing a value" in client.ephemerals[-1]["content"]
+    await say("!remind ADD milk")
+    assert [s["content"] for s in client.sent] == ["added milk"]
+
+
+def test_two_subcommands_differing_only_in_case_are_refused():
+    bot = Bot(prefix="!")
+
+    @bot.group()
+    async def remind(ctx):
+        pass
+
+    remind_group = bot.get_command("Remind")
+    assert remind_group is not None
+
+    async def noop(ctx):
+        pass
+
+    remind_group.command(name="list")(noop)
+    with pytest.raises(ValueError, match="already registered"):
+        remind_group.command(name="List")(noop)

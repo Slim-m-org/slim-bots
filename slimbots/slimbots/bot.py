@@ -21,7 +21,7 @@ from . import events as ev
 from .authors import AuthorFilter
 from .canvas import Canvas
 from .client import base_url_problem
-from .commands import Command, Group, build_help_text, split_first_word
+from .commands import Command, Group, build_help_text, by_name, split_first_word
 from .context import Context
 from .exceptions import CommandError, CommandNotFound, MissingPermissions
 from .gateway import Gateway
@@ -394,7 +394,8 @@ class Bot:
         return None
 
     def get_command(self, name: str) -> Command | None:
-        return self.commands.get(name)
+        """The command of that name or alias, whatever case it is typed in."""
+        return by_name(self.commands, name)
 
     def unique_commands(self) -> list[Command]:
         return list(self._unique_commands)
@@ -543,7 +544,7 @@ class Bot:
             return
 
         invoked_with, raw_args = split_first_word(invocation)
-        command = self.commands.get(invoked_with)
+        command = self.get_command(invoked_with)
         if command is not None and self._is_dropped_by_prefix(message, invoked_with):
             log.debug("ignored %s%s: the server gave that command to another bot", self.prefix, invoked_with)
             return

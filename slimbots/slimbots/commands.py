@@ -215,17 +215,32 @@ class Command:
             i += 1
         return values
 
-    async def _gate(self, ctx: Context) -> None:
-        """Raises unless `ctx`'s author may run this now: the permission, the cooldown, then the custom check."""
-        self.check_permission(ctx.author)
+    def reset_cooldown(self, ctx: Context) -> None:
+        """Gives the waiting time back, for a handler that refused what was typed and did nothing."""
+        if self.cooldown is not None:
+            self.cooldown.reset(_cooldown_key(self.cooldown_bucket, ctx))
+
+    async def _wait_and_check(self, ctx: Context) -> None:
+        """Raises unless this may run now: the cooldown, then the custom check."""
         self.check_cooldown(ctx)
         if self.check is not None and not await _maybe_await(self.check(ctx)):
             raise CheckFailure("you can't use that command right now")
 
     async def invoke(self, ctx: Context) -> Any:
-        await self._gate(ctx)
+        """The permission, then the words, then the waiting time and the check, so a mistyped command costs no wait."""
+        self.check_permission(ctx.author)
         args = await self.convert_args(ctx, ctx.raw_args)
+        await self._wait_and_check(ctx)
         return await self.func(ctx, *args)
+
+
+def by_name(commands: Mapping[str, Command], word: str) -> Command | None:
+    """The command registered as `word`, or as it in any other case; names are never registered twice that way."""
+    found = commands.get(word)
+    if found is not None:
+        return found
+    wanted = word.lower()
+    return next((command for name, command in commands.items() if name.lower() == wanted), None)
 
 
 async def _maybe_await(value: Any) -> Any:
@@ -261,7 +276,7 @@ class Group(Command):
                 choices=choices, suggest=suggest,
             )
             for sub_name in sub.names:
-                if sub_name in self.subcommands:
+                if by_name(self.subcommands, sub_name) is not None:
                     raise ValueError(f"subcommand name/alias `{sub_name}` is already registered under `{self.name}`")
                 self.subcommands[sub_name] = sub
             self._unique_subcommands.append(sub)
@@ -279,15 +294,18 @@ class Group(Command):
 
     async def invoke(self, ctx: Context) -> Any:
         """Dispatches by the first token of `ctx.raw_args`; anything else falls to the group's own handler."""
-        await self._gate(ctx)
         name_token, remainder = split_first_word(ctx.raw_args)
-        subcommand = self.subcommands.get(name_token) if name_token else None
+        subcommand = by_name(self.subcommands, name_token) if name_token else None
         if subcommand is None:
-            args = await self.convert_args(ctx, ctx.raw_args)
-            return await self.func(ctx, *args)
+            return await super().invoke(ctx)
+        self.check_permission(ctx.author)
+        subcommand.check_permission(ctx.author)
+        args = await subcommand.convert_args(ctx, remainder)
+        await self._wait_and_check(ctx)
         ctx.raw_args = remainder
         ctx.invoked_with = f"{self.name} {subcommand.name}"
-        return await subcommand.invoke(ctx)
+        await subcommand._wait_and_check(ctx)
+        return await subcommand.func(ctx, *args)
 
 
 def build_help_text(bot: Bot, *, command_name: str | None = None) -> str:
@@ -317,7 +335,7 @@ def _describe(bot: Bot, command_name: str) -> str:
     if command is None:
         return f"no command called `{head}`"
     if sub_name:
-        subcommand = command.subcommands.get(sub_name) if isinstance(command, Group) else None
+        subcommand = by_name(command.subcommands, sub_name) if isinstance(command, Group) else None
         if subcommand is None:
             return f"no subcommand called `{sub_name}` under `{head}`"
         return _render(bot, f"{head} {subcommand.name}", subcommand)
