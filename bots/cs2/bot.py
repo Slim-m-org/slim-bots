@@ -68,10 +68,11 @@ def set_in_cs2(conn, user_id, value):
 
 
 def pending_announce(conn, user_id):
-    """The message id of the announcement still owed to this start, made once and kept until it is out."""
+    """The message id of the announcement still owed to this start, kept until it is out; None once the link is gone."""
     conn.execute("UPDATE players SET announce_id = ? WHERE user_id = ? AND announce_id IS NULL", (str(uuid.uuid4()), user_id))
     conn.commit()
-    return conn.execute("SELECT announce_id FROM players WHERE user_id = ?", (user_id,)).fetchone()[0]
+    row = conn.execute("SELECT announce_id FROM players WHERE user_id = ?", (user_id,)).fetchone()
+    return row[0] if row else None
 
 
 def drop_announce(conn, user_id):
@@ -261,7 +262,7 @@ async def announce(players, found):
         mention = await mention_or_forget(user_id) if playing and not quiet else None
         if mention:
             message_id = await bot.store.run(pending_announce, user_id)
-            if not await bot.client.deliver(ANNOUNCE_CHANNEL, f"{mention} just started CS2.", message_id=message_id, mentions=[mention]):
+            if not message_id or not await bot.client.deliver(ANNOUNCE_CHANNEL, f"{mention} just started CS2.", message_id=message_id, mentions=[mention]):
                 continue
         await bot.store.run(set_in_cs2, user_id, int(playing))
 
