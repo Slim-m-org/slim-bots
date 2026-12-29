@@ -124,7 +124,7 @@ jobs:
     timeout-minutes: 15
     services:
       livekit:
-        image: livekit/livekit-server:v1.13.11@sha256:25cd902de7cacbd5f1f779f6a6ac1eae20ba8f56b0935934ce6b0ab80d1e3d20
+        image: livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c
         env:
           LIVEKIT_KEYS: "devkey: ci-only-livekit-secret-at-least-32-chars"
         ports:
