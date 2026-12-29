@@ -6,7 +6,7 @@ import time
 import uuid
 
 from slimbots import Bot, Duration, Member, Permissions, RateLimiter, TimeOfDay, style
-from slimbots.http import ApiError, is_rate_limited, is_token_revoked
+from slimbots.http import delivery_id, is_refusal
 from slimbots.lifecycle import guard_dispatch
 from slimbots.limits import ValidationError, require_len, require_range
 from slimbots.migrations import ensure_columns
@@ -204,9 +204,9 @@ def render_reminder_text(text):
     return f"`{text.replace(chr(96), chr(39))}`"
 
 
-def delivery_id(reminder_id, due_at):
+def firing_id(reminder_id, due_at):
     """The idempotency key for one firing of `reminder_id` - a recurring row can fire many times, each needing its own id."""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"slimm-reminder:{reminder_id}:{due_at}"))
+    return delivery_id(f"slimm-reminder:{reminder_id}:{due_at}")
 
 
 def format_recurrence(recur_kind, interval_seconds, weekday, hour, minute):
@@ -422,7 +422,7 @@ async def deliver_reminder(row):
         return
     embed = style.card("info", title="Reminder", footer_text=format_recurrence(recur_kind, interval_seconds, weekday, hour, minute).strip() or None)
     await bot.client.send(
-        channel_id, f"reminder: {render_reminder_text(text)}", message_id=delivery_id(reminder_id, due_at),
+        channel_id, f"reminder: {render_reminder_text(text)}", message_id=firing_id(reminder_id, due_at),
         reply_to_id=request_message_id, **style.send_kwargs(embed, f"reminder: {render_reminder_text(text)}"),
     )
     await finish_firing(row)
@@ -445,13 +445,6 @@ async def park_undeliverable(row, err):
     print(f"reminder {row[0]} not delivered: {type(err).__name__}: {err}", file=sys.stderr)
     if is_refusal(err):
         await finish_firing(row)
-
-
-def is_refusal(err):
-    """A 4xx counts only with the server's own `{"error"}` body; a proxy's plain 404 during a restart says nothing about the reminder."""
-    if not isinstance(err, ApiError) or is_rate_limited(err) or is_token_revoked(err):
-        return False
-    return err.status is not None and 400 <= err.status < 500 and err.reason is not None
 
 
 @bot.every(lambda: DUE_CHECK_SECONDS, name="reminders-due-checker", delay_first=True, on="ready")

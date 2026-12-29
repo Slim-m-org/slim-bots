@@ -2,9 +2,11 @@
 """bot-cs2: opt-in Steam presence ("X just started CS2"), `!cs2 lfg` and the group's server status; see README.md."""
 
 import asyncio
+import uuid
 
 import steam
 from slimbots import ApiError, Bot, Cooldown
+from slimbots.migrations import ensure_columns
 from slimbots.text import escape_mentions
 
 MAX_LINKED = 50
@@ -17,6 +19,7 @@ def init_db(conn):
     conn.execute(
         "CREATE TABLE IF NOT EXISTS players (user_id TEXT PRIMARY KEY, steam_id TEXT NOT NULL, quiet INTEGER NOT NULL DEFAULT 0, in_cs2 INTEGER NOT NULL DEFAULT 0)"
     )
+    ensure_columns(conn, "players", {"announce_id": "TEXT"})
     conn.commit()
 
 
@@ -60,7 +63,19 @@ def all_players(conn):
 
 
 def set_in_cs2(conn, user_id, value):
-    conn.execute("UPDATE players SET in_cs2 = ? WHERE user_id = ?", (value, user_id))
+    conn.execute("UPDATE players SET in_cs2 = ?, announce_id = NULL WHERE user_id = ?", (value, user_id))
+    conn.commit()
+
+
+def pending_announce(conn, user_id):
+    """The message id of the announcement still owed to this start, made once and kept until it is out."""
+    conn.execute("UPDATE players SET announce_id = ? WHERE user_id = ? AND announce_id IS NULL", (str(uuid.uuid4()), user_id))
+    conn.commit()
+    return conn.execute("SELECT announce_id FROM players WHERE user_id = ?", (user_id,)).fetchone()[0]
+
+
+def drop_announce(conn, user_id):
+    conn.execute("UPDATE players SET announce_id = NULL WHERE user_id = ? AND announce_id IS NOT NULL", (user_id,))
     conn.commit()
 
 
@@ -215,10 +230,11 @@ async def ping_free_players(ctx, note):
     if len(free) < LFG_MIN:
         await reply(ctx, f"only {len(free)} linked member{'s are' if len(free) != 1 else ' is'} online and free right now; I ping at {LFG_MIN}.")
         return False
-    mentions = " ".join([await name_of(u) for u in free])
+    asked = [await name_of(u) for u in free]
+    mentions = " ".join(asked)
     lead = f"@[{LFG_ROLE}]" if LFG_ROLE else mentions
     extra = f" - {escape_mentions(note.strip()[:MAX_NOTE])}" if note.strip() else ""
-    await ctx.reply(f"{lead} {ctx.author.mention()} wants a CS2 game{extra}. Free now: {mentions}")
+    await ctx.reply(f"{lead} {ctx.author.mention()} wants a CS2 game{extra}. Free now: {mentions}", mentions=[lead, ctx.author.mention(), *asked])
     return True
 
 
@@ -240,11 +256,14 @@ async def announce(players, found):
     for user_id, steam_id, quiet, was_in in players:
         playing = (found.get(steam_id) or {}).get("game_id") == steam.CS2_APP_ID
         if playing == bool(was_in):
+            await bot.store.run(drop_announce, user_id)
             continue
-        await bot.store.run(set_in_cs2, user_id, int(playing))
         mention = await mention_or_forget(user_id) if playing and not quiet else None
         if mention:
-            await bot.client.send(ANNOUNCE_CHANNEL, f"{mention} just started CS2.")
+            message_id = await bot.store.run(pending_announce, user_id)
+            if not await bot.client.deliver(ANNOUNCE_CHANNEL, f"{mention} just started CS2.", message_id=message_id, mentions=[mention]):
+                continue
+        await bot.store.run(set_in_cs2, user_id, int(playing))
 
 
 @bot.every(POLL_SECONDS, name="cs2", on="ready", enabled=lambda: bool(STEAM_API_KEY and ANNOUNCE_CHANNEL))

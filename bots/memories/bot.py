@@ -5,7 +5,7 @@ import sys
 from datetime import datetime, timezone
 
 import history
-from slimbots import ApiError, Bot
+from slimbots import ApiError, Bot, delivery_id
 from slimbots.text import escape_mentions
 
 bot = Bot(prefix="!", default_data_path="memories.db")
@@ -143,6 +143,7 @@ async def recap(ctx, month: str = ""):
     today = datetime.now(timezone.utc).date()
     picked = parse_month(month.strip(), today)
     if picked is None or (picked[0], picked[1]) > (today.year, today.month):
+        ctx.command.reset_cooldown(ctx)
         await ctx.reply_ephemeral(f"give a past month like `{bot.prefix}recap {previous_month(today)[0]}-{previous_month(today)[1]:02d}`.", public_fallback=True)
         return
     async with ctx.typing():
@@ -151,14 +152,16 @@ async def recap(ctx, month: str = ""):
 
 
 async def post_once(kv, key, text_for):
-    """Posts to the configured channel at most once per `key`, even when nothing was found; `text_for` returns the text, or the text and the member it quotes."""
+    """Posts to the configured channel at most once per `key`, even when nothing was found; `text_for` returns the text, or the text and the member it quotes.
+    A post the server did not take stays open for the next round, under the same message id."""
     if await kv.get(key):
         return
-    await kv.set(key, "1")
     text = await text_for()
     text, quoted = text if isinstance(text, tuple) else (text, None)
-    if text:
-        await bot.client.send(POST_CHANNEL, text, **({"repost_of_author_id": quoted} if quoted else {}))
+    message_id = delivery_id(f"slimm-memories:{POST_CHANNEL}:{key}")
+    options = {"repost_of_author_id": quoted} if quoted else {}
+    if not text or await bot.client.deliver(POST_CHANNEL, text, message_id=message_id, **options):
+        await kv.set(key, "1")
 
 
 @bot.every(300, name="memories", on="ready", enabled=lambda: bool(POST_CHANNEL))
@@ -179,7 +182,7 @@ async def daily():
             year, month = previous_month(today)
             await post_once(kv, f"month:{year}-{month}", lambda: recap_text(year, month))
     except ApiError as err:
-        print(f"memories: the post channel refused a message (http {err.status})")
+        print(f"memories: could not read the channels for the daily post (http {err.status})")
 
 
 @bot.event
