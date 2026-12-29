@@ -25,7 +25,7 @@
     {
       "say": "!modlog permissions",
       "expect_contains": [
-        "MANAGE_MESSAGES"
+        "View moderation history"
       ],
       "timeout": 15
     },

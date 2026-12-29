@@ -56,6 +56,10 @@ class Stack:
         created = bot.raise_for_status().json()
         return created["token"], channel.raise_for_status().json()["id"], created["bot"]["user_id"]
 
+    def retire(self, bot_id: str) -> None:
+        """Frees the command names the bot held, which the server gives to one bot per prefix."""
+        self.http.post(f"/bots/{bot_id}/revoke", headers=self.admin_headers).raise_for_status()
+
 
 def smoke_one(stack: Stack, base: str, name: str) -> int:
     manifest = json.loads((SMOKE_DIR / f"{name}.json").read_text())
@@ -66,7 +70,10 @@ def smoke_one(stack: Stack, base: str, name: str) -> int:
         "SLIMM_DB_PATH": str(ROOT / "smoke-transcripts" / f"{name}.db"),
     }
     (ROOT / "smoke-transcripts").mkdir(exist_ok=True)
-    return subprocess.run([sys.executable, str(ROOT / "scripts" / "smoke_bot.py"), name], env=env, check=False).returncode
+    try:
+        return subprocess.run([sys.executable, str(ROOT / "scripts" / "smoke_bot.py"), name], env=env, check=False).returncode
+    finally:
+        stack.retire(bot_id)
 
 
 def main(argv: list[str] | None = None) -> int:
