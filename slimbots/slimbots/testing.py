@@ -301,3 +301,13 @@ def run_module_tests(namespace: dict[str, Any]) -> None:
         test()
         print(f"PASS: {test.__name__}")
     print(f"all {len(tests)} tests passed")
+
+
+_CODE_SPAN = re.compile(r"`[^`\n]+`")
+_MENTION = re.compile(r"(?<!\\)(?:\\\\)*@(\[[^\]\n]+\]|[A-Za-z0-9_][A-Za-z0-9_.-]*)")
+
+
+def mentions_in(content: str) -> set[str]:
+    """The names slim-m would read as mentions in `content`: outside inline code, not after an odd backslash; a role keeps its brackets."""
+    prose = _CODE_SPAN.sub(" ", content)
+    return {name if name.startswith("[") else name.rstrip(".-") for name in _MENTION.findall(prose)}
