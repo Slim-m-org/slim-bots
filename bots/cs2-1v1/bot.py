@@ -44,9 +44,9 @@ def in_the_1v1_channel(ctx):
     return True
 
 
-async def say(channel_id, text):
+async def say(channel_id, text, *, mentions=()):
     try:
-        await bot.client.send(channel_id, text)
+        await bot.client.send(channel_id, text, mentions=mentions)
     except ApiError as err:
         if is_token_revoked(err):
             raise
@@ -94,7 +94,7 @@ async def start_server(ctx, requested):
             await ctx.reply(f"I can't reach Docker: {err}.")
             return
         if len(servers) >= core.CS2_MAX_SERVERS:
-            await ctx.reply(running_text())
+            await ctx.reply(running_text(), mentions=owner_mentions())
             return
         port = core.free_port({s.port for s in servers.values()})
         server = core.Server("", f"cs2-1v1-{port}", port, ctx.author.id, ctx.author.username, ctx.channel_id, map_name, core.new_password(), clock())
@@ -109,6 +109,10 @@ async def start_server(ctx, requested):
         f"starting a 1v1 on `{map_name}`. I will post the connect line when it is up. "
         "The first start downloads the game (about 60 GB) and can take a long time; I will post progress here."
     )
+
+
+def owner_mentions():
+    return [f"@{s.owner_name}" for s in servers.values()]
 
 
 def running_text():
@@ -152,7 +156,7 @@ async def status_cmd(ctx):
     if not servers:
         await ctx.reply("no 1v1 server is running.")
         return
-    await ctx.reply("\n".join(status_text(s) for s in servers.values()))
+    await ctx.reply("\n".join(status_text(s) for s in servers.values()), mentions=owner_mentions())
     for server in servers.values():
         if core.CS2_PRIVATE and server.ready_at is not None and server.owner_id == ctx.author.id:
             await ctx.reply_ephemeral(f"`{core.connect_line(server)}`", public_fallback=False)
@@ -178,10 +182,10 @@ async def stop_cmd(ctx):
         await ctx.reply("only the member who started the server, or an admin, can stop it.")
         return
     for server in mine:
-        await finish(server, f"stopped by {ctx.author.mention()}", by_watcher=False)
+        await finish(server, f"stopped by {ctx.author.mention()}", by_watcher=False, mentions=[ctx.author.mention()])
 
 
-async def finish(server, reason, *, by_watcher=True):
+async def finish(server, reason, *, by_watcher=True, mentions=()):
     """Stops the container and tells the channel; the watcher reports a refused stop once, then retries it with backoff."""
     try:
         await docker.stop(server.container_id)
@@ -196,14 +200,14 @@ async def finish(server, reason, *, by_watcher=True):
             await say(server.channel_id, f"I could not stop the 1v1 server on `{server.map_name}` ({err}); I will keep trying, and an admin should check it.")
         return
     servers.pop(server.container_id, None)
-    await say(server.channel_id, f"the 1v1 server on `{server.map_name}` is stopped: {reason}.")
+    await say(server.channel_id, f"the 1v1 server on `{server.map_name}` is stopped: {reason}.", mentions=mentions)
 
 
 async def announce_ready(server):
     if core.CS2_PRIVATE:
-        await say(server.channel_id, f"@{server.owner_name} your 1v1 on `{server.map_name}` is up; the connect line is in `{bot.prefix}1v1 status` for you to share.")
+        await say(server.channel_id, f"@{server.owner_name} your 1v1 on `{server.map_name}` is up; the connect line is in `{bot.prefix}1v1 status` for you to share.", mentions=[f"@{server.owner_name}"])
         return
-    await say(server.channel_id, f"@{server.owner_name} your 1v1 on `{server.map_name}` is up:\n`{core.connect_line(server)}`")
+    await say(server.channel_id, f"@{server.owner_name} your 1v1 on `{server.map_name}` is up:\n`{core.connect_line(server)}`", mentions=[f"@{server.owner_name}"])
 
 
 async def report_progress(server, now):

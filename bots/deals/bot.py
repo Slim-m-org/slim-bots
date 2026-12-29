@@ -61,11 +61,11 @@ def refusal_text(err):
     return f"a post to the deals channel was refused ({cause}); check that I can send messages there."
 
 
-async def post(channel_id, content, *, message_id, embed=None, fallback=None):
+async def post(channel_id, content, *, message_id, embed=None, fallback=None, mentions=()):
     assert bot.client is not None, "post runs only once connected"
     try:
         await bot.client.send(
-            channel_id, content, message_id=message_id,
+            channel_id, content, message_id=message_id, mentions=mentions,
             **(style.send_kwargs(embed, fallback) if embed else {}),
         )
     except ApiError as err:
@@ -124,7 +124,7 @@ async def notify_price(channel_id, watch, quote, price):
     name, target = clean(quote.name or watch["name"]), prices.format_cents(watch["target_price_cents"], watch["currency"])
     now = "free" if price == 0 else f"{prices.format_cents(price, watch['currency'])}" + (f" ({quote.discount_percent}% off)" if quote.discount_percent else "")
     text = f"{who} **{name}** is {now}, at or under your target of {target}.\n{store_link(watch['app_id'])}"
-    return await post(channel_id, text, message_id=str(uuid.uuid4()))
+    return await post(channel_id, text, message_id=str(uuid.uuid4()), mentions=[who])
 
 
 async def notify_missing(channel_id, watch):
@@ -132,7 +132,7 @@ async def notify_missing(channel_id, watch):
     if who is None:
         return
     text = f"{who} **{clean(watch['name'])}** has not been available in the {STEAM_CC.upper()} store for {db.MISSING_AFTER} checks in a row. The watch stays until you run `{bot.prefix}pricewatch remove {watch['id']}`."
-    await post(channel_id, text, message_id=str(uuid.uuid4()))
+    await post(channel_id, text, message_id=str(uuid.uuid4()), mentions=[who])
 
 
 async def apply_quote(channel_id, watch, quote):

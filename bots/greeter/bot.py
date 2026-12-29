@@ -4,6 +4,7 @@
 import sqlite3
 
 from slimbots import Bot, KeyValueTable, Permissions
+from slimbots.mentions import written_mentions
 
 
 SETTINGS = KeyValueTable("settings")
@@ -25,6 +26,11 @@ CHANNEL_KEY = "welcome_channel"
 def welcome_text(member):
     """`{member}` in `GREETER_MESSAGE` becomes an @mention; any other `{...}` is left to a KeyError, logged not fatal."""
     return GREETER_MESSAGE.format(member=member.mention())
+
+
+def welcome_mentions(member):
+    """The newcomer, and whoever the operator's own message names."""
+    return [member.mention(), *written_mentions(GREETER_MESSAGE)]
 
 
 def _read_setting(conn, key):
@@ -55,7 +61,7 @@ async def on_member_join(member):
     if channel_id is None:
         print(f"no welcome channel (GREETER_CHANNEL={GREETER_CHANNEL!r}); run !welcome here or set GREETER_CHANNEL")
         return
-    await bot.client.send(channel_id, welcome_text(member))
+    await bot.client.send(channel_id, welcome_text(member), mentions=welcome_mentions(member))
 
 
 def invoker_can_view(ctx, channel):

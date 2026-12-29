@@ -46,21 +46,12 @@ def build_embed(entry, source_name):
     )
 
 
-def mention_safe_link(url):
-    """`url` with every `@` after the host percent-encoded, so the server's mention scan reads no handle in a link like `/@name/1`."""
-    if not url:
-        return url
-    parts = urllib.parse.urlsplit(url)
-    rest = urllib.parse.urlunsplit(("", "", parts.path, parts.query, parts.fragment)).replace("@", "%40")
-    return f"{parts.scheme}://{parts.netloc}{rest}" if parts.netloc else rest
-
-
 async def post_entry(feed, entry, source_name):
     """The body is the escaped title alone; the link rides on the card, which the server never reads for mentions."""
     assert bot.client is not None, "post runs only once connected"
     embed = build_embed(entry, source_name)
     title = escape_mentions(entry.title)
-    fallback = f"{title}\n{mention_safe_link(entry.link)}".strip()
+    fallback = f"{title}\n{entry.link}".strip()
     try:
         await bot.client.send(
             feed["channel_id"], title, message_id=str(uuid.uuid5(POST_NAMESPACE, f"{feed['id']}|{entry.key}")),

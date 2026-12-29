@@ -130,11 +130,11 @@ def parse_action(tokens):
     return None
 
 
-async def write_log(text):
+async def write_log(text, *members):
     if not LOG_CHANNEL:
         return
     try:
-        await bot.client.send(LOG_CHANNEL, text)
+        await bot.client.send(LOG_CHANNEL, text, mentions=[member.mention() for member in members])
     except ApiError as err:
         print(f"warns: the log channel refused a post (http {err.status})")
 
@@ -230,8 +230,8 @@ async def warn(ctx, member: Member, reason: str = ""):
         return
     outcome = await escalate(member, count, rule)
     line = f"{ctx.author.mention()} warned {member.mention()} ({count} active): {reason}"
-    await write_log(line + (f"\n{outcome}" if outcome else ""))
-    await ctx.reply(f"{member.mention()} has {count} active warn{'s' if count != 1 else ''}." + (f" {outcome}" if outcome else ""))
+    await write_log(line + (f"\n{outcome}" if outcome else ""), ctx.author, member)
+    await ctx.reply(f"{member.mention()} has {count} active warn{'s' if count != 1 else ''}." + (f" {outcome}" if outcome else ""), mentions=[member.mention()])
 
 
 @bot.command(name="warns", help="A member's warns; you can always see your own", usage="[@member]")
@@ -260,7 +260,7 @@ async def unwarn(ctx, first: str, member: Member = None):
             await ctx.reply_ephemeral(f"not cleared: {refusal}", public_fallback=True)
             return
         removed = await bot.store.run(clear_warns, member.id)
-        await write_log(f"{ctx.author.mention()} cleared {removed} warn(s) for {member.mention()}")
+        await write_log(f"{ctx.author.mention()} cleared {removed} warn(s) for {member.mention()}", ctx.author, member)
         await ctx.reply_ephemeral(f"cleared {removed} warn{'s' if removed != 1 else ''} for {member.display_name}.", public_fallback=True)
         return
     if not first.isdigit():
@@ -276,7 +276,7 @@ async def unwarn(ctx, first: str, member: Member = None):
         await ctx.reply_ephemeral(f"not removed: {refusal}", public_fallback=True)
         return
     await bot.store.run(delete_warn, int(first))
-    await write_log(f"{ctx.author.mention()} removed warn #{first}")
+    await write_log(f"{ctx.author.mention()} removed warn #{first}", ctx.author)
     await ctx.reply_ephemeral(f"removed warn #{first}.", public_fallback=True)
 
 
