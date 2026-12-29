@@ -101,10 +101,10 @@ def user_names(user):
 
 
 async def find_user(name):
-    """The Seerr user whose display, jellyfin or plex name is `name` (case-insensitive), else None."""
+    """The Seerr user whose display, jellyfin or plex name is `name` (case-insensitive), else False: None means Seerr did not answer."""
     wanted = name.strip().lower()
     users = (await api("GET", "/user", {"take": USER_SCAN_LIMIT}) or {}).get("results", [])
-    return next((u for u in users if wanted in user_names(u)), None)
+    return next((u for u in users if wanted in user_names(u)), False)
 
 
 def display_name(user):

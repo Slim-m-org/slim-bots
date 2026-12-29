@@ -3,10 +3,11 @@
 
 import asyncio
 
-import seerr_cog
-from arrkit.testkit import Patched
 from slimbots.testing import human, mentions_in, run_module_tests
 from test_bot import core, harness, process, message, seerr, seerr_api, setup
+
+import seerr_cog
+from arrkit.testkit import Patched
 
 NAMED = "@everyone @sam @[Core Team]"
 
@@ -62,8 +63,11 @@ def test_a_seerr_users_own_display_name_wakes_nobody():
 
 
 def test_a_new_requests_post_wakes_nobody():
+    client = setup()
     post = {"kind": "requested", "title": "Dune", "media_type": "movie", "by": "@everyone"}
-    assert mentions_in(core.render_text(post)) == set(), core.render_text(post)
+    asyncio.run(seerr.bot.client.send("c1", core.render_text(post)))
+    (said,) = [m["content"] for m in client.sent]
+    assert "Dune" in said and mentions_in(said) == set(), said
 
 
 if __name__ == "__main__":
