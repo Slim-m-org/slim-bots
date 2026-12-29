@@ -98,6 +98,20 @@ def finish_close(conn, number, closer_id, body, truncated):
     conn.commit()
 
 
+def close_without_channel(conn, channel_id):
+    """Ends the ticket whose channel was deleted by hand; there is nothing left to read a transcript from."""
+    conn.execute(
+        "UPDATE tickets SET status = 'closed', closed_at = ? WHERE channel_id = ? AND status IN ('open', 'closing')",
+        (int(time.time()), channel_id),
+    )
+    conn.commit()
+
+
+def closed_number(conn, channel_id):
+    found = conn.execute("SELECT number FROM tickets WHERE channel_id = ? AND status = 'closed'", (channel_id,)).fetchone()
+    return None if found is None else found[0]
+
+
 def forget_member(conn, user_id):
     """A deleted account's closed tickets and transcripts go; a live one keeps its channel's row under no name."""
     conn.execute("DELETE FROM transcripts WHERE ticket_number IN (SELECT number FROM tickets WHERE opener_id = ?)", (user_id,))

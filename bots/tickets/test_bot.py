@@ -117,6 +117,7 @@ def test_a_second_press_by_the_same_member_points_at_the_existing_ticket():
     client = setup()
     open_one(client)
     tickets.bot.space.channels["t-1"] = Channel(CHANNEL)
+    client.respond("GET", "/channels", [CHANNEL])
     press("ticket:open")
     creates = [c for c in client.calls if c[:2] == ("POST", "/channels")]
     assert len(creates) == 1

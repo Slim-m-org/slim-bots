@@ -6,6 +6,8 @@ import uuid
 
 from slimbots import ApiError, Bot, Button, Permissions, rows, style
 from slimbots.hidden_chars import has_hidden_char
+from slimbots.http import is_token_revoked
+from slimbots.mentions import written_mentions
 
 import ticketdb
 
@@ -117,6 +119,11 @@ async def on_member_deleted(frame):
     await bot.store.run(ticketdb.forget_member, frame["user_id"])
 
 
+@bot.event
+async def on_channel_deleted(channel):
+    await bot.store.run(ticketdb.close_without_channel, channel.channel_id)
+
+
 @bot.button(prefix="ticket:")
 async def on_ticket_button(interaction):
     action = interaction.custom_id.removeprefix("ticket:")
@@ -134,6 +141,8 @@ async def open_ticket(interaction):
         return
     name = interaction.user_display_name or "member"
     number = await bot.store.run(ticketdb.reserve, interaction.user_id, name)
+    if number is None and await forget_deleted_channel(interaction.user_id):
+        number = await bot.store.run(ticketdb.reserve, interaction.user_id, name)
     if number is None:
         _, channel_id = await bot.store.run(ticketdb.live_ticket, interaction.user_id)
         channel = bot.space.get_channel(channel_id) if channel_id else None
@@ -147,9 +156,52 @@ async def open_ticket(interaction):
         log.warning("could not open ticket %s: %s", number, err)
         await interaction.reply_ephemeral("could not open a ticket: the bot needs Manage Channels and Manage Roles. tell an admin.")
         return
+    try:
+        text = await opening_message(number, interaction.user_id, role_id)
+        await bot.client.send(channel["id"], text, components=ticket_buttons(claimed=False), mentions=written_mentions(text))
+    except ApiError as err:
+        if is_token_revoked(err):
+            raise
+        await abandon_ticket(number, channel["id"], err)
+        await interaction.reply_ephemeral("could not open a ticket just now. try again in a moment.")
+        return
     await bot.store.run(ticketdb.activate, number, channel["id"])
-    await bot.client.send(channel["id"], await opening_message(number, interaction.user_id, role_id), components=ticket_buttons(claimed=False))
     await interaction.reply_ephemeral(f"Your ticket is open: <#{channel['id']}>")
+
+
+async def forget_deleted_channel(user_id):
+    """True when the member's open ticket points at a channel a fresh list no longer has, which is then closed."""
+    _, channel_id = await bot.store.run(ticketdb.live_ticket, user_id)
+    if not channel_id:
+        return False
+    try:
+        channels = await bot.space.refresh_channels()
+    except ApiError as err:
+        log.warning("could not check whether channel %s still exists: %s", channel_id, err)
+        return False
+    if channel_id in channels:
+        return False
+    await bot.store.run(ticketdb.close_without_channel, channel_id)
+    return True
+
+
+async def abandon_ticket(number, channel_id, err):
+    """A ticket whose buttons never arrived could not be closed by anyone, so it is taken back."""
+    log.warning("could not open ticket %s: %s", number, err)
+    await bot.store.run(ticketdb.release, number)
+    await delete_channel(channel_id, number)
+
+
+async def delete_channel(channel_id, number):
+    """True once the channel is gone."""
+    try:
+        await bot.client.call("DELETE", f"/channels/{channel_id}")
+    except ApiError as err:
+        if is_token_revoked(err):
+            raise
+        log.warning("the channel of ticket %s was not deleted: %s", number, err)
+        return err.status == 404 and err.reason is not None
+    return True
 
 
 async def opening_message(number, opener_id, role_id):
@@ -200,7 +252,10 @@ async def close_ticket(interaction):
     if not await staff_only(interaction):
         return
     found = await bot.store.run(ticketdb.by_channel, interaction.channel_id)
-    if found is None or not await bot.store.run(ticketdb.begin_close, found[0]):
+    if found is None:
+        await delete_closed_channel(interaction)
+        return
+    if not await bot.store.run(ticketdb.begin_close, found[0]):
         await interaction.ack()
         return
     number = found[0]
@@ -214,10 +269,19 @@ async def close_ticket(interaction):
         await interaction.reply_ephemeral("could not read the ticket's messages, so it stays open. try again.")
         return
     await interaction.reply_ephemeral(f"ticket {number} closed. read it later with `{bot.prefix}ticket transcript {number}`.")
-    try:
-        await bot.client.call("DELETE", f"/channels/{interaction.channel_id}")
-    except ApiError as err:
-        log.warning("ticket %s is saved but its channel was not deleted: %s", number, err)
+    await delete_channel(interaction.channel_id, number)
+
+
+async def delete_closed_channel(interaction):
+    """Close again on a ticket that is saved but whose channel stayed."""
+    number = await bot.store.run(ticketdb.closed_number, interaction.channel_id)
+    if number is None:
+        await interaction.ack()
+        return
+    if await delete_channel(interaction.channel_id, number):
+        await interaction.ack()
+        return
+    await interaction.reply_ephemeral(f"ticket {number} is saved, but its channel could not be deleted. try Close again or delete it by hand.")
 
 
 async def fetch_history(channel_id):
