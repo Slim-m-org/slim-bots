@@ -16,6 +16,7 @@ MAX_MENTIONS = 25
 TICK_SECONDS = 20
 # A start nobody could be told of for this long is no longer "starting now".
 STALE_SECONDS = 3600
+LATE_SECONDS = 300
 
 
 def init_db(conn):
@@ -244,7 +245,10 @@ async def announce(row):
     users = await bot.store.run(going_users, event_id)
     if users and time.time() - start_ts < STALE_SECONDS:
         mentions = await mentions_for(users)
-        lead = "is starting now" if starting else f"starts at {when_text(start_ts)}"
+        if time.time() - start_ts > LATE_SECONDS:
+            lead = f"started at {when_text(start_ts)}"
+        else:
+            lead = "is starting now" if starting else f"starts at {when_text(start_ts)}"
         message_id = delivery_id(f"slimm-events:{channel_id}:{event_id}:{start_ts}:{'start' if starting else 'soon'}")
         text = f"{title} {lead}. {names_line(mentions, len(users))}"
         if not await bot.client.deliver(channel_id, text, message_id=message_id, mentions=mentions):

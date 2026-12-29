@@ -56,6 +56,11 @@ def test_a_start_the_server_refused_is_posted_on_a_later_tick():
     assert len(after_a_failure(-1, "starting now")) == 1
 
 
+def test_a_start_told_long_after_says_when_it_was():
+    (said,) = after_a_failure(-30, "start")
+    assert "started at " in said["content"] and "starting now" not in said["content"]
+
+
 def test_an_event_whose_post_failed_does_not_stay_on_the_list():
     client = setup()
     client.respond(*POSTS, ApiError(503))
