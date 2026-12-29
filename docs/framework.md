@@ -521,7 +521,8 @@ Every slim-bot shapes its output through `slimbots.style`, so the fleet reads as
 `ctx.send`, `ctx.reply`, `client.send`, `client.edit_message` and `Message.edit` mention nobody on their own: whatever a member typed, a display name, a title or a link stays plain words.
 A bot names what it does mean to mention, spelled as it stands in the text: `await ctx.reply(f"{member.mention()} can speak again.", mentions=[member.mention()])`, or `mentions=["@[Core Team]"]`.
 `slimbots.mentions.written_mentions(template)` lists those in a message the operator wrote.
-In code nothing is changed, since nothing there mentions; inside a link the `@` is sent as `%40`.
+What the server reads as code on every release is left as it is; inside a link the `@` is sent as `%40`, and a login part (`user@`) is dropped.
+A message the added backslashes would make longer than 4000 characters is cut.
 A bot that posts by hand, past the library, has none of this.
 
 ## Posts that must not be lost

@@ -15,7 +15,7 @@ from .client import base_url_problem, socket_url
 from .components import Rows
 from .components import to_wire as components_to_wire
 from .look import PictureError, PictureSource, read_picture
-from .mentions import limit_mentions
+from .mentions import limit_message
 from .models import Attachment, DmConversation, Message
 
 DEFAULT_TIMEOUT = 15.0
@@ -297,7 +297,7 @@ class AsyncClient:
         Only `mentions` stay mentions; `repost_of_author_id` hides the quote from members who blocked its author (an older server ignores it)."""
         message_id = message_id or str(uuid.uuid4())
         mentions = tuple(mentions)
-        body: dict[str, Any] = {"id": message_id, "content": limit_mentions(content, mentions)}
+        body: dict[str, Any] = {"id": message_id, "content": limit_message(content, mentions)}
         if reply_to_id:
             body["reply_to_id"] = reply_to_id
         if attachment_ids:
@@ -315,7 +315,7 @@ class AsyncClient:
                 raise
             log.warning("the server refused the embed (%s); sending %s as plain text", err.reason, message_id)
             plain = {key: value for key, value in body.items() if key != "embeds"}
-            data = await self.call("POST", f"/channels/{_seg(channel_id)}/messages", {**plain, "content": limit_mentions(fallback_content, mentions)})
+            data = await self.call("POST", f"/channels/{_seg(channel_id)}/messages", {**plain, "content": limit_message(fallback_content, mentions)})
         return Message(data, client=self, channel_id=channel_id)
 
     async def deliver(self, channel_id: str, content: str, *, message_id: str, **options: Any) -> bool:
@@ -371,7 +371,7 @@ class AsyncClient:
     ) -> Any:
         """Edits a message; `embeds` replaces its embeds (an empty list clears them), None leaves them.
         As in `send`, only what `mentions` names stays a mention."""
-        body: dict[str, Any] = {"content": limit_mentions(content, mentions)}
+        body: dict[str, Any] = {"content": limit_message(content, mentions)}
         if embeds is not None:
             body["embeds"] = embeds
         return await self.call("PATCH", f"/channels/{_seg(channel_id)}/messages/{_seg(message_id)}", body)

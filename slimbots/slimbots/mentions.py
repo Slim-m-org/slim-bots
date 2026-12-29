@@ -1,20 +1,24 @@
-"""Keeps a bot's own message from mentioning anybody it did not ask to; reads text as slim-m's server does (mention_grammar.rs, code_fences.rs).
+"""Keeps a bot's own message from mentioning anybody it did not ask to; `server_reading` says what the server would read.
 A bot names what it means to mention, spelled as written: `mentions=[member.mention(), "@[Core Team]"]`; see docs/framework.md."""
 
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 
+from .server_reading import mentions_read
+from .text import clip
+
+log = logging.getLogger(__name__)
+
+MAX_MESSAGE_CHARS = 4000
 _BIDI_OVERRIDES = "\u202d\u202e"
-_FENCE_SPACE = r"[\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*"
-_FENCE_OPEN = re.compile(rf"```[A-Za-z0-9_+#-]*{_FENCE_SPACE}")
-_FENCE_CLOSE = re.compile(rf"```{_FENCE_SPACE}")
-_CODE_SPAN = re.compile(r"`[^`]+`")
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 _ROLE = re.compile(r"\[([^\]\n]*)\]")
 _URL = re.compile(r"https?://\S+")
+_URL_LOGIN = re.compile(r"https?://([A-Za-z0-9._~%!$&'()*+,;=:@-]*@)")
 
 
 def as_stored(text: str) -> str:
@@ -25,31 +29,6 @@ def as_stored(text: str) -> str:
     if not any(map(rewrites, text)):
         return text
     return "".join(char for char in text.replace("\r\n", "\n").replace("\r", "\n") if not rewrites(char))
-
-
-def _prose_spans(text: str) -> Iterator[tuple[int, int]]:
-    """The stretches of `text` outside fenced blocks and inline code."""
-    lines = text.split("\n")
-    starts = [0]
-    for line in lines:
-        starts.append(starts[-1] + len(line) + 1)
-    index = 0
-    while index < len(lines):
-        if _FENCE_OPEN.fullmatch(lines[index]):
-            close = next((j for j in range(index + 1, len(lines)) if _FENCE_CLOSE.fullmatch(lines[j])), None)
-            if close is not None:
-                index = close + 1
-                continue
-        at = 0
-        for span in _CODE_SPAN.finditer(lines[index]):
-            yield starts[index] + at, starts[index] + span.start()
-            at = span.end()
-        yield starts[index] + at, starts[index] + len(lines[index])
-        index += 1
-
-
-def _escaped(text: str, at: int) -> bool:
-    return (at - len(text[:at].rstrip("\\"))) % 2 == 1
 
 
 def _mention_at(text: str, at: int) -> str | None:
@@ -67,22 +46,39 @@ def written_mentions(text: str) -> list[str]:
     return [mention for mention in found if mention]
 
 
+def _break_at(at: int, found: set[int], logins: list[tuple[int, int]], links: list[tuple[int, int]]) -> tuple[int, int, str]:
+    """The edit that stops the `@` at `at` mentioning: a link loses its login part or gets `%40`, other text a backslash."""
+    login = next((span for span in logins if span[0] <= at < span[1]), None)
+    if login and login[1] - 1 in found:
+        return (*login, "")
+    return (at, at + 1, "%40" if any(low <= at < high for low, high in links) else "\\@")
+
+
 def limit_mentions(text: str, allowed: Iterable[str] = ()) -> str:
-    """`text` with every mention not in `allowed` turned into plain words; inside a link the `@` becomes `%40`.
-    Code is left as it is, since nothing in it mentions; applying it twice changes nothing."""
+    """`text` with every mention not in `allowed` turned into plain words, in all the server does not read as code.
+    Applying it twice changes nothing."""
     text = as_stored(text)
-    if "@" not in text:
-        return text
     wanted = {mention.casefold() for mention in allowed}
-    links = [link.span() for link in _URL.finditer(text)]
-    out: list[str] = []
-    done = 0
-    for start, end in _prose_spans(text):
-        for at in (i for i in range(start, end) if text[i] == "@"):
-            mention = None if _escaped(text, at) else _mention_at(text, at)
-            if mention is None or mention.casefold() in wanted:
-                continue
-            in_link = any(low <= at < high for low, high in links)
-            out += [text[done:at], "%40" if in_link else "\\@"]
-            done = at + 1
-    return "".join([*out, text[done:]])
+    while "@" in text:
+        found = {at for at, mention in mentions_read(text) if mention.casefold() not in wanted}
+        if not found:
+            break
+        logins = [url.span(1) for url in _URL_LOGIN.finditer(text)]
+        links = [url.span() for url in _URL.finditer(text)]
+        for start, end, instead in sorted({_break_at(at, found, logins, links) for at in found}, reverse=True):
+            text = text[:start] + instead + text[end:]
+    return text
+
+
+def limit_message(text: str, allowed: Iterable[str] = ()) -> str:
+    """`limit_mentions`, cut where its own escaping would make a message the server refuses as too long."""
+    allowed = tuple(allowed)
+    kept = as_stored(text)
+    limited = limit_mentions(kept, allowed)
+    if len(kept) > MAX_MESSAGE_CHARS or len(limited) <= MAX_MESSAGE_CHARS:
+        return limited
+    log.warning("a message was cut: escaping its mentions made it longer than %d characters", MAX_MESSAGE_CHARS)
+    while len(limited) > MAX_MESSAGE_CHARS:
+        kept = clip(kept, len(kept) - (len(limited) - MAX_MESSAGE_CHARS))
+        limited = limit_mentions(kept, allowed)
+    return limited
