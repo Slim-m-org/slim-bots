@@ -28,6 +28,7 @@ class Permissions:
     VIEW_TRANSCRIPTS = 1 << 20
     USE_SOUNDBOARD = 1 << 21
     CHANGE_NICKNAME = 1 << 22
+    READ_DEBUG_LOGS = 1 << 23
 
     @classmethod
     def contains(cls, bits: int, permission: int) -> bool:

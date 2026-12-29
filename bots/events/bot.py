@@ -6,7 +6,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import planning
-from slimbots import ApiError, Bot, Button, Cooldown, Permissions, rows
+from slimbots import ApiError, Bot, Button, Cooldown, Permissions, delivery_id, rows
 from slimbots.http import is_token_revoked
 
 MAX_OPEN_PER_MEMBER = 3
@@ -14,6 +14,9 @@ MAX_OPEN_PER_CHANNEL = 10
 PLAN_COOLDOWN_SECONDS = 30
 MAX_MENTIONS = 25
 TICK_SECONDS = 20
+# A start nobody could be told of for this long is no longer "starting now".
+STALE_SECONDS = 3600
+LATE_SECONDS = 300
 
 
 def init_db(conn):
@@ -83,8 +86,14 @@ def open_counts(conn, channel_id, creator_id):
     ).fetchone()
 
 
+def drop_event(conn, event_id):
+    conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
+    conn.commit()
+
+
 def set_state(conn, event_id, state):
-    conn.execute("UPDATE events SET state = ? WHERE id = ?", (state, event_id))
+    """States only move forward, so a tick that was still posting cannot undo a cancel."""
+    conn.execute("UPDATE events SET state = ? WHERE id = ? AND state < ?", (state, event_id, state))
     conn.commit()
 
 
@@ -129,10 +138,13 @@ async def _find_member(user_id):
         return None
 
 
-async def names_for(user_ids):
+async def mentions_for(user_ids):
     members = [await _find_member(u) for u in user_ids[:MAX_MENTIONS]]
-    shown = " ".join(m.mention() for m in members if m is not None)
-    return shown + (f" and {len(user_ids) - MAX_MENTIONS} more" if len(user_ids) > MAX_MENTIONS else "")
+    return [m.mention() for m in members if m is not None]
+
+
+def names_line(mentions, going):
+    return " ".join(mentions) + (f" and {going - MAX_MENTIONS} more" if going > MAX_MENTIONS else "")
 
 
 @bot.command(name="event", help='Plan an event: `"movie night" fri 8pm`, or `list`, or `cancel <n>`', usage='"<title>" <day> <time> | list | cancel <n>')
@@ -163,7 +175,12 @@ async def _create(ctx, args):
         return
     start_ts = int(start.timestamp())
     event_id = await bot.store.run(add_event, ctx.channel_id, title, start_ts, ctx.author.id)
-    sent = await bot.client.send(ctx.channel_id, event_text(event_id, title, start_ts, 0), components=buttons(event_id))
+    try:
+        sent = await bot.client.send(ctx.channel_id, event_text(event_id, title, start_ts, 0), components=buttons(event_id))
+    except ApiError:
+        await bot.store.run(drop_event, event_id)
+        plan_cooldown.reset(ctx.author.id)
+        raise
     await bot.store.run(set_message, event_id, sent.id)
 
 
@@ -226,12 +243,17 @@ async def announce(row):
     event_id, channel_id, title, start_ts, state = row
     starting = time.time() >= start_ts
     users = await bot.store.run(going_users, event_id)
+    if users and time.time() - start_ts < STALE_SECONDS:
+        mentions = await mentions_for(users)
+        if time.time() - start_ts > LATE_SECONDS:
+            lead = f"started at {when_text(start_ts)}"
+        else:
+            lead = "is starting now" if starting else f"starts at {when_text(start_ts)}"
+        message_id = delivery_id(f"slimm-events:{channel_id}:{event_id}:{start_ts}:{'start' if starting else 'soon'}")
+        text = f"{title} {lead}. {names_line(mentions, len(users))}"
+        if not await bot.client.deliver(channel_id, text, message_id=message_id, mentions=mentions):
+            return
     await bot.store.run(set_state, event_id, STARTED if starting else REMINDED)
-    if not users:
-        return
-    who = await names_for(users)
-    lead = "is starting now" if starting else f"starts at {when_text(start_ts)}"
-    await bot.client.send(channel_id, f"{title} {lead}. {who}")
 
 
 @bot.every(TICK_SECONDS, name="events", on="ready")

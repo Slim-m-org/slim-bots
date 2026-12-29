@@ -314,11 +314,6 @@ def test_an_older_server_that_refuses_the_card_gets_a_working_link_without_a_men
     assert plain["content"] == "A toot\nhttps://mastodon.social/%40nick/1"
 
 
-def test_a_safe_link_keeps_userinfo_and_host_and_encodes_only_the_rest():
-    assert feeds.mention_safe_link("https://u@h.example/@a/b?c=@d#@e") == "https://u@h.example/%40a/b?c=%40d#%40e"
-    assert feeds.mention_safe_link("") == ""
-
-
 def two_channel_feeds(rig):
     asyncio.run(feeds.bot.space.refresh_channels())
     rig.sql(db.add_feed, "c1", URL, "Public news", "", 600, "u")

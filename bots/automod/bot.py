@@ -106,7 +106,7 @@ def _log_action(conn, rule):
     conn.commit()
 
 
-async def write_modlog(text):
+async def write_modlog(text, *members):
     """Posts to `AUTOMOD_LOG_CHANNEL` when set; a bad path is reported on stdout once per call, never fatal."""
     global _log_channel_id
     if not LOG_CHANNEL:
@@ -116,7 +116,8 @@ async def write_modlog(text):
     if _log_channel_id is None:
         print(f"no log channel: nothing matches AUTOMOD_LOG_CHANNEL={LOG_CHANNEL!r}", flush=True)
         return
-    await bot.client.send(_log_channel_id, text, message_id=str(uuid.uuid4()))
+    mentions = [member.mention() for member in members]
+    await bot.client.send(_log_channel_id, text, message_id=str(uuid.uuid4()), mentions=mentions)
 
 
 def _describe(member, channel_name, rule, reason, outcomes):
@@ -148,10 +149,10 @@ async def enforce(message, member, channel_name, rule, reason, timeout_seconds):
         with contextlib.suppress(ApiError):
             await bot.client.send(
                 message["channel_id"], f"{member.mention()}, that message was removed by automod ({rule}).",
-                message_id=str(uuid.uuid4()),
+                message_id=str(uuid.uuid4()), mentions=[member.mention()],
             )
     await bot.store.run(_log_action, rule)
-    await write_modlog(_describe(member, channel_name, rule, reason, outcomes))
+    await write_modlog(_describe(member, channel_name, rule, reason, outcomes), member)
 
 
 async def is_exempt(member, now):
@@ -260,8 +261,8 @@ async def automod_cmd(ctx, sub: str, member: Member = None):
             await ctx.reply(refusal)
             return
         await bot.client.lift_member_timeout(member.id)
-        await write_modlog(f"automod: {ctx.author.mention()} lifted {member.mention()}'s timeout")
-        await ctx.reply(f"{member.mention()} can speak again.")
+        await write_modlog(f"automod: {ctx.author.mention()} lifted {member.mention()}'s timeout", ctx.author, member)
+        await ctx.reply(f"{member.mention()} can speak again.", mentions=[member.mention()])
     else:
         p = bot.prefix
         await ctx.reply(style.usage_text(f"{p}automod lift @member"))

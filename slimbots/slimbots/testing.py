@@ -12,6 +12,8 @@ from typing import Any
 
 from .authors import AuthorFilter
 from .http import AsyncClient, ResponseTooLarge
+from .mentions import as_stored
+from .server_reading import mentions_read
 from .space import Space
 from .voice import VoiceError
 
@@ -301,3 +303,8 @@ def run_module_tests(namespace: dict[str, Any]) -> None:
         test()
         print(f"PASS: {test.__name__}")
     print(f"all {len(tests)} tests passed")
+
+
+def mentions_in(content: str) -> set[str]:
+    """The names slim-m would read as mentions in `content`, on a released server or the next; a role keeps its brackets."""
+    return {mention[1:] for _, mention in mentions_read(as_stored(content))}

@@ -7,7 +7,7 @@ import logging
 import math
 import urllib.parse
 import uuid
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Iterable, Mapping
 
 import httpx
 
@@ -15,6 +15,7 @@ from .client import base_url_problem, socket_url
 from .components import Rows
 from .components import to_wire as components_to_wire
 from .look import PictureError, PictureSource, read_picture
+from .mentions import limit_message
 from .models import Attachment, DmConversation, Message
 
 DEFAULT_TIMEOUT = 15.0
@@ -80,6 +81,18 @@ def is_retryable(err: BaseException) -> bool:
     if err.status == 404:
         return is_unexplained_refusal(err)
     return err.status is None or err.status in RETRYABLE_STATUSES
+
+
+def is_refusal(err: BaseException) -> bool:
+    """The server itself said no, so sending the same again cannot help; a 429, an outage, a proxy's bare 4xx or a revoked token is not that."""
+    if not isinstance(err, ApiError) or is_rate_limited(err) or is_token_revoked(err):
+        return False
+    return err.status is not None and 400 <= err.status < 500 and err.reason is not None
+
+
+def delivery_id(key: str) -> str:
+    """The message id for the post `key` names: sending it again after a doubtful outcome cannot post it twice."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, key))
 
 
 def _retry_after(response: httpx.Response, detail: Any) -> float | None:
@@ -278,11 +291,13 @@ class AsyncClient:
         self, channel_id: str, content: str, *, message_id: str | None = None, reply_to_id: str | None = None,
         attachment_ids: list[str] | None = None, embeds: list[dict[str, Any]] | None = None,
         fallback_content: str | None = None, components: Rows | None = None, repost_of_author_id: str | None = None,
+        mentions: Iterable[str] = (),
     ) -> Message:
         """Posts a message under a stable id; a 400 with `embeds` set retries once as plain `fallback_content`, buttons kept.
-        `repost_of_author_id` marks the message as quoting that member, so members who blocked them do not see it; an older server ignores it."""
+        Only `mentions` stay mentions; `repost_of_author_id` hides the quote from members who blocked its author (an older server ignores it)."""
         message_id = message_id or str(uuid.uuid4())
-        body: dict[str, Any] = {"id": message_id, "content": content}
+        mentions = tuple(mentions)
+        body: dict[str, Any] = {"id": message_id, "content": limit_message(content, mentions)}
         if reply_to_id:
             body["reply_to_id"] = reply_to_id
         if attachment_ids:
@@ -300,8 +315,21 @@ class AsyncClient:
                 raise
             log.warning("the server refused the embed (%s); sending %s as plain text", err.reason, message_id)
             plain = {key: value for key, value in body.items() if key != "embeds"}
-            data = await self.call("POST", f"/channels/{_seg(channel_id)}/messages", {**plain, "content": fallback_content})
+            data = await self.call("POST", f"/channels/{_seg(channel_id)}/messages", {**plain, "content": limit_message(fallback_content, mentions)})
         return Message(data, client=self, channel_id=channel_id)
+
+    async def deliver(self, channel_id: str, content: str, *, message_id: str, **options: Any) -> bool:
+        """`send` under a fixed id, for a post that must not be lost: False means try again later, True that it is posted or refused for good.
+        Mark the work done only on True; `options` are `send`'s."""
+        try:
+            await self.send(channel_id, content, message_id=message_id, **options)
+        except ApiError as err:
+            if is_token_revoked(err):
+                raise
+            refused = is_refusal(err)
+            log.warning("message %s was %s: %s", message_id, "refused" if refused else "not delivered, trying later", err)
+            return refused
+        return True
 
     async def send_ephemeral(
         self, channel_id: str, in_reply_to_id: str, content: str, *,
@@ -339,9 +367,11 @@ class AsyncClient:
 
     async def edit_message(
         self, channel_id: str, message_id: str, content: str, *, embeds: list[dict[str, Any]] | None = None,
+        mentions: Iterable[str] = (),
     ) -> Any:
-        """Edits a message; `embeds` replaces its embeds (an empty list clears them), None leaves them."""
-        body: dict[str, Any] = {"content": content}
+        """Edits a message; `embeds` replaces its embeds (an empty list clears them), None leaves them.
+        As in `send`, only what `mentions` names stays a mention."""
+        body: dict[str, Any] = {"content": limit_message(content, mentions)}
         if embeds is not None:
             body["embeds"] = embeds
         return await self.call("PATCH", f"/channels/{_seg(channel_id)}/messages/{_seg(message_id)}", body)

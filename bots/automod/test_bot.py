@@ -7,7 +7,7 @@ import time
 import bot as automod
 from slimbots.http import ApiError
 from slimbots.permissions import Permissions
-from slimbots.testing import FakeAsyncClient, handle_frame, human, run_module_tests, wire_bot
+from slimbots.testing import FakeAsyncClient, handle_frame, human, mentions_in, run_module_tests, wire_bot
 
 CHANNELS = [
     {"id": "c-chat", "name": "chat", "kind": "text", "category_id": "cat-1", "created_at": 0},
@@ -100,7 +100,8 @@ def test_deny_list_blocks_a_domain_and_its_subdomains_but_not_others():
     say("see https://good.example/evil.example")
     assert len(deleted(client)) == 2
     assert timed_out(client) == []
-    assert any("removed by automod (link)" in s["content"] for s in client.sent)
+    notices = [s["content"] for s in client.sent if "removed by automod (link)" in s["content"]]
+    assert notices and all(mentions_in(notice) == {USER["username"]} for notice in notices), notices
 
 
 def test_allow_list_blocks_every_link_that_is_not_listed():

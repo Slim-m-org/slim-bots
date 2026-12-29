@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from .permissions import Permissions
@@ -176,9 +177,11 @@ class Message:
         """One message by id, even one this bot never saw live; see `AsyncClient.get_message`."""
         return await client.get_message(channel_id, message_id)
 
-    async def edit(self, content: str, *, embeds: list[dict[str, Any]] | None = None) -> Message:
+    async def edit(
+        self, content: str, *, embeds: list[dict[str, Any]] | None = None, mentions: Iterable[str] = (),
+    ) -> Message:
         """Edits this message; allowed for the author, or a member with MANAGE_MESSAGES."""
-        data = await self._client.edit_message(self.channel_id, self.id, content, embeds=embeds)
+        data = await self._client.edit_message(self.channel_id, self.id, content, embeds=embeds, mentions=mentions)
         self.content = data.get("content", content)
         return self
 

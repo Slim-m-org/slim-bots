@@ -57,6 +57,9 @@ Arguments convert from the function's own annotations (`slimbots/commands.py`):
 - `TimeOfDay` - `HH:MM` parsed to a `.hour`/`.minute` pair, range-checked; replaces a bot's own clock regex.
 - A parameter with a default is optional; a missing required one raises `MissingRequiredArgument` naming it.
 
+Command and subcommand names are matched without regard to case, so `!Ping` and `@helper Ping` run `ping`.
+The permission is checked first, then the words are read, then the waiting time starts and the `check` runs, so a mistyped command costs no wait; a handler that refuses a value itself calls `ctx.command.reset_cooldown(ctx)`.
+
 `choices={"param": ("a", "b")}` fixes the values a parameter accepts: a value is matched ignoring case and handed to the function in its declared spelling, any other is a `BadArgument` naming the choices, and the composer offers them as a pick list after the command (below).
 A choice is 1-100 characters with no whitespace, a parameter has at most 25, and a command with choices takes at most 5 parameters; a name that is no parameter, or a list the server would refuse, raises when the command is declared.
 A `@group.command()` subcommand takes `choices=` and enforces it, but only a top-level command advertises its choices.
@@ -515,7 +518,17 @@ Every slim-bot shapes its output through `slimbots.style`, so the fleet reads as
 `clip(text, limit, ellipsis="...")` cuts to a limit and never leaves a space before the ellipsis, and `one_line(text)` collapses all whitespace.
 `escape_mentions(text)` puts a backslash before every `@` the server would read as a mention, using its own rule that an odd run of backslashes already escapes one, so escaping twice changes nothing.
 `break_mentions(text)` puts a zero-width space after each `@` instead, for text inside a code span where a backslash would show.
-Escape anything a member typed, a display name, or text from an outside service before a bot posts it, or the mention is the bot's and carries the bot's permission to ping everyone.
+`ctx.send`, `ctx.reply`, `client.send`, `client.edit_message` and `Message.edit` mention nobody on their own: whatever a member typed, a display name, a title or a link stays plain words.
+A bot names what it does mean to mention, spelled as it stands in the text: `await ctx.reply(f"{member.mention()} can speak again.", mentions=[member.mention()])`, or `mentions=["@[Core Team]"]`.
+`slimbots.mentions.written_mentions(template)` lists those in a message the operator wrote.
+What the server reads as code on every release is left as it is; inside a link the `@` is sent as `%40`, and a login part (`user@`) is dropped.
+A message the added backslashes would make longer than 4000 characters is cut.
+A bot that posts by hand, past the library, has none of this.
+
+## Posts that must not be lost
+
+`client.deliver(channel_id, content, message_id=delivery_id("my-bot:<what>"), ...)` sends under a fixed id and returns False when it is worth trying again later, True when the post is out or the server refused it for good.
+Mark the work done only on True; the fixed id keeps a second try from posting twice.
 `strip_hidden(text)` drops the control and invisible characters a button label refuses.
 `format_duration(seconds, style)` prints a count of seconds in the shape a bot always printed it.
 The styles are `exact` (`1h`), `interval` (`5m`), `compact` (`1h5m`), `spaced` (`1h 5m`), `minutes` (`1 h 5 min`) and `uptime` (`2d 3h`).

@@ -119,7 +119,7 @@ def audit_line(ctx, signal, server, outcome):
 async def send_audit(ctx, signal, server, outcome):
     """True once the audit line is posted; a power action never runs without its log entry."""
     try:
-        await bot.client.send(core.PELICAN_LOG_CHANNEL, audit_line(ctx, signal, server, outcome))
+        await bot.client.send(core.PELICAN_LOG_CHANNEL, audit_line(ctx, signal, server, outcome), mentions=[ctx.author.mention()])
     except ApiError as err:
         if is_token_revoked(err):
             raise

@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bot as warns  # noqa: E402
 from slimbots.http import ApiError  # noqa: E402
 from slimbots.permissions import Permissions  # noqa: E402
-from slimbots.testing import FakeAsyncClient, handle_frame, human, run_module_tests, wire_bot  # noqa: E402
+from slimbots.testing import FakeAsyncClient, handle_frame, human, mentions_in, run_module_tests, wire_bot  # noqa: E402
 
 MOD = human("u-mod", "mod", "Mod")
 ANN = human("u-ann", "ann", "Ann")
@@ -409,8 +409,9 @@ def test_a_timeout_rule_longer_than_the_server_allows_is_refused_when_added():
 def test_the_log_channel_gets_a_line():
     client = setup(LOG_CHANNEL="c-log")
     seed_member(client)
-    say("!warn @ann logged")
-    assert any(s["channel_id"] == "c-log" for s in client.sent)
+    say("!warn @ann logged @everyone")
+    reply, line = sorted((s["content"] for s in client.sent), key=lambda text: "warned" in text)
+    assert mentions_in(reply) == {ANN["username"]} and mentions_in(line) == {MOD["username"], ANN["username"]}
 
 
 

@@ -51,10 +51,14 @@ class Stack:
 
     def bot_and_channel(self, name: str, prefix: str | None = None, kind: str = "text") -> tuple[str, str, str]:
         """A bot holding every permission (bots are full principals) and an unrestricted channel only it and the tester are in."""
-        bot = self.http.post("/bots", headers=self.admin_headers, json={"username": f"smoke-{name}"[:32], "permissions": self.permissions, "prefix": prefix})
+        bot = self.http.post("/bots", headers=self.admin_headers, json={"username": f"smoke-{name}"[:32], "permissions": self.permissions, "prefix": prefix, "password": PASSWORD})
         channel = self.http.post("/channels", headers=self.admin_headers, json={"name": f"smoke-{name}"[:64], "kind": kind})
         created = bot.raise_for_status().json()
         return created["token"], channel.raise_for_status().json()["id"], created["bot"]["user_id"]
+
+    def retire(self, bot_id: str) -> None:
+        """Frees the command names the bot held, which the server gives to one bot per prefix."""
+        self.http.post(f"/bots/{bot_id}/revoke", headers=self.admin_headers).raise_for_status()
 
 
 def smoke_one(stack: Stack, base: str, name: str) -> int:
@@ -66,7 +70,10 @@ def smoke_one(stack: Stack, base: str, name: str) -> int:
         "SLIMM_DB_PATH": str(ROOT / "smoke-transcripts" / f"{name}.db"),
     }
     (ROOT / "smoke-transcripts").mkdir(exist_ok=True)
-    return subprocess.run([sys.executable, str(ROOT / "scripts" / "smoke_bot.py"), name], env=env, check=False).returncode
+    try:
+        return subprocess.run([sys.executable, str(ROOT / "scripts" / "smoke_bot.py"), name], env=env, check=False).returncode
+    finally:
+        stack.retire(bot_id)
 
 
 def main(argv: list[str] | None = None) -> int:

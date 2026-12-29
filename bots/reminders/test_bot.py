@@ -214,7 +214,7 @@ def test_due_reminder_is_delivered_with_a_backtick_wrapped_and_embed():
             (reminder_id, channel_id, request_message_id, text, due_at,
              recur_kind, interval_seconds, weekday, hour, minute, tz_name) = row
             embed_text = f"reminder: {reminders.render_reminder_text(text)}"
-            await reminders.bot.client.send(channel_id, embed_text, message_id=reminders.delivery_id(reminder_id, due_at), reply_to_id=request_message_id)
+            await reminders.bot.client.send(channel_id, embed_text, message_id=reminders.firing_id(reminder_id, due_at), reply_to_id=request_message_id)
             reminders.mark_sent(reminders.bot.store.connection, reminder_id)
 
     asyncio.run(run_one_pass())

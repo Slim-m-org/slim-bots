@@ -79,7 +79,7 @@ def test_member_removed_is_logged():
     dispatch_frame({"type": "member.removed", "user_id": "u1"})
     assert last_embed(client)["title"] == "Member removed"
     assert field_values(client) == {"Member": "Nick (@nick)"}
-    assert client.sent[-1]["content"] == "Member removed: member Nick (@nick)"
+    assert client.sent[-1]["content"] == "Member removed: member Nick (\\@nick)", "the log names a member, it does not mention them"
 
 
 def test_member_restored_is_logged():

@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bot as events  # noqa: E402
 from slimbots.http import ApiError  # noqa: E402
 from slimbots.permissions import Permissions  # noqa: E402
-from slimbots.testing import FakeAsyncClient, handle_frame, human, run_module_tests, wire_bot  # noqa: E402
+from slimbots.testing import FakeAsyncClient, handle_frame, human, mentions_in, run_module_tests, wire_bot  # noqa: E402
 
 ANN = human("u-ann", "ann", "Ann")
 BOB = human("u-bob", "bob", "Bob")
@@ -116,7 +116,7 @@ def test_the_people_going_are_reminded_once_before_and_once_at_the_start():
     asyncio.run(events.tick())
     asyncio.run(events.tick())
     reminders = [s for s in client.sent if "starts at" in s["content"]]
-    assert len(reminders) == 1 and "@bob" in reminders[0]["content"] and "@ann" not in reminders[0]["content"]
+    assert len(reminders) == 1 and mentions_in(reminders[0]["content"]) == {"bob"}
     move_start(-1)
     asyncio.run(events.tick())
     asyncio.run(events.tick())
@@ -158,7 +158,7 @@ def test_list_and_cancel_read_the_word_across_any_whitespace():
 def test_attendees_the_server_cannot_look_up_are_left_out_of_the_names():
     client = setup()
     client.respond("GET", "/users/u-zed", ApiError(503, "unavailable"))
-    assert asyncio.run(events.names_for(["u-zed", ANN["id"]])) == "@ann"
+    assert asyncio.run(events.mentions_for(["u-zed", ANN["id"]])) == ["@ann"]
 
 
 def test_one_member_cannot_hold_more_than_their_share_of_open_events():

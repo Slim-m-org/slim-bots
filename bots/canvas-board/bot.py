@@ -4,7 +4,7 @@
 import asyncio
 import sys
 
-from slimbots import ApiError, Bot, Permissions
+from slimbots import ApiError, Bot, Permissions, limit_mentions
 from slimbots.migrations import ensure_columns
 from slimbots.text import clip
 
@@ -254,7 +254,7 @@ async def list_items(ctx, channel):
     for _, slot, text, _, added_by in rows:
         name = await name_of(added_by) if added_by else None
         line = f"#{slot + 1}: {text} (added by {clip(name, 40)})" if name else f"#{slot + 1}: {text}"
-        lines.append(clip(line, REPLY_BUDGET))
+        lines.append(clip(limit_mentions(line), REPLY_BUDGET))
     for chunk in _chunks(lines):
         await ctx.reply(chunk)
 

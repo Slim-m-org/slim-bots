@@ -123,6 +123,8 @@ async def run_link(ctx, rest):
         return
     user = await GUARD.call(ctx, core.find_user, name)
     if user is None:
+        return
+    if user is False:
         await ctx.reply(f'there is no seerr user called "{name}".')
         return
     taken_by = await ctx.bot.store.run(core.owner_of, user["id"])
@@ -130,7 +132,7 @@ async def run_link(ctx, rest):
         await ctx.reply(f'"{core.display_name(user)}" is already linked to someone else.')
         return
     await ctx.bot.store.run(core.set_link, member.id, user["id"], core.display_name(user))
-    await ctx.reply(f'linked {member.mention()} to the seerr user "{core.display_name(user)}"; their requests are filed as that user.')
+    await ctx.reply(f'linked {member.mention()} to the seerr user "{core.display_name(user)}"; their requests are filed as that user.', mentions=[member.mention()])
 
 
 async def run_unlink(ctx, rest):
@@ -139,7 +141,8 @@ async def run_unlink(ctx, rest):
         return
     member, _ = target
     removed = await ctx.bot.store.run(core.remove_link, member.id)
-    await ctx.reply(f"unlinked {member.mention()}." if removed else f"{member.mention()} was not linked to a seerr user.")
+    text = f"unlinked {member.mention()}." if removed else f"{member.mention()} was not linked to a seerr user."
+    await ctx.reply(text, mentions=[member.mention()])
 
 
 async def run_account(ctx):
