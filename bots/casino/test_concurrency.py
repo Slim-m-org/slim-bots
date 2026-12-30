@@ -6,6 +6,7 @@ import random
 import sqlite3
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import bot
 
@@ -25,19 +26,17 @@ def cleanup(path):
 
 
 def open_conn(path):
-    """A fresh connection per thread - real separate connections racing, not one connection shared unsafely."""
+    """A fresh connection per thread - real separate connections racing, not one connection shared unsafely. It waits as long as the bot's own."""
     conn = sqlite3.connect(path, timeout=30, isolation_level=None)
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=5000")
     return conn
 
 
 def run_concurrently(fns):
-    threads = [threading.Thread(target=fn) for fn in fns]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    """Runs them side by side; a thread that failed fails the test, or a check of what the others left would still pass."""
+    with ThreadPoolExecutor(len(fns)) as pool:
+        for ran in [pool.submit(fn) for fn in fns]:
+            ran.result()
 
 
 def test_concurrent_flip_all_never_overspends():
