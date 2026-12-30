@@ -69,7 +69,7 @@ def test_the_card_and_the_poll_are_sent(page, client):
     said(page, client, "!card")
     assert client.sent[-1]["embeds"][0]["fields"] == [{"name": "chips", "value": "120", "inline": False}]
     said(page, client, "!poll")
-    assert client.sent[-1]["poll"]["options"] == ["chess", "go"]
+    assert client.sent[-1]["options"] == ["chess", "go"]
 
 
 def test_the_buttons_answer_whoever_presses(page, client):
