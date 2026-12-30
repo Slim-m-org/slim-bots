@@ -19,6 +19,23 @@ def clip(text: str, limit: int, ellipsis: str = "...") -> str:
     return text[: max(0, limit - len(ellipsis))].rstrip() + ellipsis
 
 
+def pages(text: str, limit: int = 4000) -> list[str]:
+    """`text` in pieces of at most `limit` characters, broken between lines; only a line too long for a page is cut in two."""
+    done: list[str] = []
+    page: str | None = None
+    for line in text.split("\n"):
+        if page is not None and len(page) + 1 + len(line) <= limit:
+            page = f"{page}\n{line}"
+            continue
+        if page is not None:
+            done.append(page)
+        while len(line) > limit:
+            done.append(line[:limit])
+            line = line[limit:]
+        page = line
+    return [*done, page or ""]
+
+
 def strip_hidden(text: str) -> str:
     """`text` without the control and invisible characters a button label or name refuses (see `hidden_chars`)."""
     return "".join(char for char in text if not is_hidden_char(char))

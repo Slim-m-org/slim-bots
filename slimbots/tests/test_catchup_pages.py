@@ -2,6 +2,7 @@ import asyncio
 import sqlite3
 
 from slimbots import Bot, cursor
+from slimbots.position import Position
 from slimbots.authors import AuthorFilter
 from slimbots.space import Space
 from slimbots.testing import FakeAsyncClient
@@ -66,6 +67,7 @@ def make_bot(monkeypatch, tmp_path, client, channels):
     cursor.init_table(bot._cursor_conn)
     for channel in channels:
         cursor.set(bot._cursor_conn, channel, 0)
+    bot._position = Position(bot._cursor_conn)
     return bot
 
 
@@ -106,7 +108,7 @@ async def test_a_cursor_too_far_behind_to_replay_jumps_to_the_channels_newest_me
     bot = make_bot(monkeypatch, tmp_path, client, ["c1"])
     seen = record_messages(bot)
     await bot._catch_up()
-    assert cursor.get(bot._cursor_conn, "c1") == 5000
+    assert bot._position.get("c1") == 5000
     assert seen == []
     assert client.sync_calls == 1
 

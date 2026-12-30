@@ -166,7 +166,7 @@ async def test_the_same_id_on_two_surfaces_routes_by_kind():
     assert seen == ["control"]
 
 
-async def test_a_handler_that_raises_is_left_unanswered_so_the_member_sees_it_fail():
+async def test_the_member_reads_that_a_failing_handler_failed():
     bot = make_bot()
 
     @bot.call_control("stop", "Stop")
@@ -175,6 +175,7 @@ async def test_a_handler_that_raises_is_left_unanswered_so_the_member_sees_it_fa
 
     await deliver(bot, frame("call_control", "stop"))
     assert bot.client.acks == []
+    assert [(e["interaction_id"], e["content"]) for e in bot.client.ephemerals] == [("i1", "something went wrong with that; try again in a moment.")]
 
 
 async def test_an_unknown_entry_reaches_on_interaction_and_is_not_acked():

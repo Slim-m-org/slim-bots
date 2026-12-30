@@ -61,12 +61,14 @@ class MessageUnpinned:
 
 
 class PollVoted:
-    """A poll's tally changed; `.options` is `[{"position": ..., "votes": ...}]`, never who voted."""
+    """A poll's tally changed or the poll ended; `.options` is `[{"position": ..., "votes": ...}]`, never who voted."""
 
     def __init__(self, frame: dict[str, Any]) -> None:
         self.channel_id = frame["channel_id"]
         self.message_id = frame["message_id"]
         self.options = frame["options"]
+        # Unix milliseconds once the poll is over, None while people can vote.
+        self.ended_at: int | None = frame.get("ended_at")
 
 
 class PresenceChanged:
@@ -142,6 +144,31 @@ class VoiceActivityChanged:
         self.channel_id = frame["channel_id"]
 
 
+class VoiceJoined:
+    """Somebody joined a channel's call, this bot included; nobody is told about a person who appears offline."""
+
+    def __init__(self, frame: dict[str, Any]) -> None:
+        self.channel_id = frame["channel_id"]
+        self.user_id = frame["user_id"]
+
+
+class VoiceLeft:
+    """Somebody left a channel's call."""
+
+    def __init__(self, frame: dict[str, Any]) -> None:
+        self.channel_id = frame["channel_id"]
+        self.user_id = frame["user_id"]
+
+
+class ScreenShareChanged:
+    """Somebody in a call started or stopped sharing their screen."""
+
+    def __init__(self, frame: dict[str, Any]) -> None:
+        self.channel_id = frame["channel_id"]
+        self.user_id = frame["user_id"]
+        self.is_sharing_screen = frame["is_sharing_screen"]
+
+
 class CallRinging:
     """A DM call ring started."""
 
@@ -189,6 +216,17 @@ class CanvasStrokePreviewUpdated:
         self.object_id = frame["object_id"]
         self.points = frame["points"]
         self.ended = frame["ended"]
+
+
+class CanvasObjectEdited:
+    """A canvas object's props changed, such as a note's text; `.props` is what they are now, not only the change."""
+
+    def __init__(self, frame: dict[str, Any]) -> None:
+        self.channel_id = frame["channel_id"]
+        self.seq = frame["seq"]
+        self.op_id = frame["op_id"]
+        self.object_id = frame["object_id"]
+        self.props = frame["props"]
 
 
 class CanvasObjectMoved:

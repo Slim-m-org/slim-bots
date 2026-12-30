@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import time
 import urllib.parse
 import uuid
 from typing import Any, Awaitable, Callable, Iterable, Mapping
@@ -15,13 +16,26 @@ from .client import base_url_problem, socket_url
 from .components import Rows
 from .components import to_wire as components_to_wire
 from .look import PictureError, PictureSource, read_picture
-from .mentions import limit_message
+from .mentions import cut_message, limit_message
 from .models import Attachment, DmConversation, Message
+from .text import clip
 
 DEFAULT_TIMEOUT = 15.0
 MAX_RETRY_AFTER = 15.0
 DEFAULT_DOWNLOAD_BYTES = 10 * 1024 * 1024
+MAX_POLL_QUESTION = 300
+MAX_POLL_OPTION = 100
 log = logging.getLogger(__name__)
+
+MAX_ERROR_CHARS = 200
+WEB_PAGE = "a web page instead of an answer, so not from slim-m itself"
+
+# The fixed words of slim-m's routes; any other part of a path is an id or something a member typed.
+ROUTE_WORDS = frozenset((
+    "ack", "attachments", "avatar", "banner", "canvas", "channels", "commands", "components", "ephemeral-messages", "heartbeat",
+    "interactions", "me", "members", "messages", "ops", "permissions", "pin", "pins", "polls", "reactions", "roles", "roster",
+    "rosters", "runs", "sync", "thread", "tick", "timeout", "token", "ui", "voice", "vote", "end", "watch-session", "ws-ticket",
+))
 
 
 class ApiError(Exception):
@@ -31,12 +45,27 @@ class ApiError(Exception):
         self.status = status
         self.body = body
         self.retry_after = retry_after
-        super().__init__(f"HTTP {status}: {body}" if status else f"network error: {body}")
+        super().__init__(f"HTTP {status}: {self._in_one_line()}" if status else f"network error: {body}")
 
     @property
     def reason(self) -> str | None:
         """The server's short `error` string, when the body is the usual `{"error": ...}` shape."""
         return self.body.get("error") if isinstance(self.body, dict) else None
+
+    @property
+    def missing(self) -> list[str]:
+        """The permissions the server says this bot lacks, such as `["KICK_MEMBERS"]`; empty when it names none."""
+        named = self.body.get("missing") if isinstance(self.body, dict) else None
+        return [str(name) for name in named] if isinstance(named, list) else []
+
+    def _in_one_line(self) -> str:
+        """The server's own sentence and the permissions it misses; a proxy's web page is named, never quoted."""
+        if self.reason:
+            return f"{self.reason} (missing: {', '.join(self.missing)})" if self.missing else str(self.reason)
+        text = " ".join(str(self.body).split())
+        if text[:MAX_ERROR_CHARS].lower().startswith(("<!doctype", "<html", "<?xml", "<head")) or "<html" in text[:MAX_ERROR_CHARS].lower():
+            return WEB_PAGE
+        return text[:MAX_ERROR_CHARS]
 
 
 class ResponseTooLarge(ApiError):
@@ -56,7 +85,8 @@ def is_forbidden(err: BaseException) -> bool:
 
 
 def is_not_found(err: BaseException) -> bool:
-    return isinstance(err, ApiError) and err.status == 404
+    """The server itself says it is gone; a proxy's bare 404 while the server restarts says nothing about that."""
+    return isinstance(err, ApiError) and err.status == 404 and err.reason is not None
 
 
 def is_rate_limited(err: BaseException) -> bool:
@@ -90,6 +120,11 @@ def is_refusal(err: BaseException) -> bool:
     return err.status is not None and 400 <= err.status < 500 and err.reason is not None
 
 
+def _is_channel_refusal(err: BaseException) -> bool:
+    """The server's own 403 or 404: the bot may not write there now, or the channel is gone."""
+    return is_forbidden(err) and is_refusal(err) or is_not_found(err)
+
+
 def delivery_id(key: str) -> str:
     """The message id for the post `key` names: sending it again after a doubtful outcome cannot post it twice."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, key))
@@ -114,6 +149,12 @@ def _error_from_response(response: httpx.Response) -> ApiError:
     except ValueError:
         detail = response.text
     return ApiError(response.status_code, detail, retry_after=_retry_after(response, detail))
+
+
+def route_of(path: str) -> str:
+    """`path` as a log may show it: `/messages/*/reactions/*`, with no id, no typed word and no query."""
+    first, *rest = path.partition("?")[0].strip("/").split("/")
+    return "/" + "/".join([first, *(part if part in ROUTE_WORDS else "*" for part in rest)])
 
 
 def _seg(value: str) -> str:
@@ -162,6 +203,8 @@ class AsyncClient:
         self.base = base.rstrip("/")
         self.token = token
         self.user_agent = user_agent
+        # The level a call that finally failed is logged at; a bot without a connection lowers it, its outage line says it already.
+        self.failure_level = logging.INFO
         self._http = httpx.AsyncClient(
             base_url=self.base,
             timeout=timeout,
@@ -202,8 +245,10 @@ class AsyncClient:
             try:
                 response = await self._send_once(method, path, body, params, headers, raw_body)
             except httpx.HTTPError as err:
+                failure = ApiError(None, str(err) or type(err).__name__)
                 if attempt >= retries or only_unprocessed:
-                    raise ApiError(None, str(err)) from err
+                    self._note_failure(method, path, failure)
+                    raise failure from err
                 wait = _backoff(attempt, base_delay, max_delay)
             else:
                 if response.status_code < 400:
@@ -213,9 +258,14 @@ class AsyncClient:
                 failure = _error_from_response(response)
                 wait = _wait_before_retry(failure, attempt, base_delay, max_delay, max_retry_after, only_unprocessed)
                 if attempt >= retries or wait is None:
+                    self._note_failure(method, path, failure)
                     raise failure
             await sleep(wait)
             attempt += 1
+
+    def _note_failure(self, method: str, path: str, failure: ApiError) -> None:
+        """One line for a call that will not be tried again, so a handler that swallows it still leaves a trace."""
+        log.log(self.failure_level, "%s %s failed: %s", method, route_of(path), failure)
 
     async def download(self, path: str, *, max_bytes: int = DEFAULT_DOWNLOAD_BYTES) -> bytes:
         """The raw body of `GET path` with `call`'s auth and base URL, within DEFAULT_TIMEOUT; `ApiError` on failure, `ResponseTooLarge` past `max_bytes`."""
@@ -237,7 +287,7 @@ class AsyncClient:
         except TimeoutError as err:
             raise ApiError(None, "the download timed out") from err
         except httpx.HTTPError as err:
-            raise ApiError(None, str(err)) from err
+            raise ApiError(None, str(err) or type(err).__name__) from err
         return b"".join(chunks)
 
     async def me(self) -> Any:
@@ -318,17 +368,29 @@ class AsyncClient:
             data = await self.call("POST", f"/channels/{_seg(channel_id)}/messages", {**plain, "content": limit_message(fallback_content, mentions)})
         return Message(data, client=self, channel_id=channel_id)
 
+    async def try_send(self, channel_id: str, content: str, **options: Any) -> bool:
+        """`send` for a post that may go missing: False, with one log line, when the bot may not write there or the channel is gone.
+        Any other fault is raised; `options` are `send`'s."""
+        try:
+            await self.send(channel_id, content, **options)
+        except ApiError as err:
+            if not _is_channel_refusal(err):
+                raise
+            log.warning("could not post in channel %s: %s", channel_id, err)
+            return False
+        return True
+
     async def deliver(self, channel_id: str, content: str, *, message_id: str, **options: Any) -> bool:
-        """`send` under a fixed id, for a post that must not be lost: False means try again later, True that it is posted or refused for good.
-        Mark the work done only on True; `options` are `send`'s."""
+        """`send` under a fixed id, for a post that must not be lost: False means try again later, True that it is posted or can never be.
+        A 403 or 404 is about the channel, so later; a 400 or 413 is about the text, so skip it. `options` are `send`'s."""
         try:
             await self.send(channel_id, content, message_id=message_id, **options)
         except ApiError as err:
             if is_token_revoked(err):
                 raise
-            refused = is_refusal(err)
-            log.warning("message %s was %s: %s", message_id, "refused" if refused else "not delivered, trying later", err)
-            return refused
+            skipped = err.status == 413 or (is_refusal(err) and not _is_channel_refusal(err))
+            log.warning("message %s was %s: %s", message_id, "refused and is skipped" if skipped else "not delivered, trying later", err)
+            return skipped
         return True
 
     async def send_ephemeral(
@@ -336,7 +398,7 @@ class AsyncClient:
         attachment_ids: list[str] | None = None, embeds: list[dict[str, Any]] | None = None,
     ) -> Any:
         """Answers the author of `in_reply_to_id` privately; only a rate limit is retried, since a repeat would be a second reply. See docs/framework.md."""
-        body = {"in_reply_to_id": in_reply_to_id, "content": content, **_rich(attachment_ids, embeds)}
+        body = {"in_reply_to_id": in_reply_to_id, "content": cut_message(content), **_rich(attachment_ids, embeds)}
         return await self.call("POST", f"/channels/{_seg(channel_id)}/ephemeral-messages", body, only_unprocessed=True)
 
     async def send_ephemeral_to_press(
@@ -344,7 +406,7 @@ class AsyncClient:
         attachment_ids: list[str] | None = None, embeds: list[dict[str, Any]] | None = None,
     ) -> Any:
         """Answers whoever pressed the button behind `interaction_id`; only a rate limit is retried, and a separate field from a message anchor."""
-        body = {"interaction_id": interaction_id, "content": content, **_rich(attachment_ids, embeds)}
+        body = {"interaction_id": interaction_id, "content": cut_message(content), **_rich(attachment_ids, embeds)}
         return await self.call("POST", f"/channels/{_seg(channel_id)}/ephemeral-messages", body, only_unprocessed=True)
 
     async def edit_components(
@@ -376,6 +438,14 @@ class AsyncClient:
             body["embeds"] = embeds
         return await self.call("PATCH", f"/channels/{_seg(channel_id)}/messages/{_seg(message_id)}", body)
 
+    async def history(
+        self, channel_id: str, *, before: int | None = None, around: int | None = None, limit: int = 50,
+    ) -> list[Message]:
+        """Up to 100 messages, the newest first; the last one's `seq` as `before` reads the page before it, `around` the page around a `seq`."""
+        params = {key: value for key, value in (("before", before), ("around", around), ("limit", limit)) if value is not None}
+        page = await self.call("GET", f"/channels/{_seg(channel_id)}/messages", params=params)
+        return [Message(data, client=self, channel_id=channel_id) for data in page]
+
     async def delete_message(self, channel_id: str, message_id: str) -> None:
         await self.call("DELETE", f"/channels/{_seg(channel_id)}/messages/{_seg(message_id)}")
 
@@ -384,6 +454,23 @@ class AsyncClient:
 
     async def remove_reaction(self, message_id: str, emoji: str) -> None:
         await self.call("DELETE", f"/messages/{_seg(message_id)}/reactions/{_seg(emoji)}")
+
+    async def reaction_users(self, message_id: str, emoji: str) -> list[str]:
+        """The user ids of everybody who left `emoji` on a message, the first one first; read page by page."""
+        user_ids: list[str] = []
+        after: str | None = None
+        while True:
+            params = {"limit": 100, **({"after": after} if after else {})}
+            page = await self.call("GET", f"/messages/{_seg(message_id)}/reactions/{_seg(emoji)}", params=params)
+            user_ids += [user["user_id"] for user in page["users"]]
+            after = page.get("next_cursor")
+            if not after:
+                return user_ids
+
+    async def clear_reactions(self, message_id: str, *, emoji: str | None = None, user_id: str | None = None) -> None:
+        """Takes reactions of others off a message: all, one emoji's, or one member's; needs MANAGE_MESSAGES."""
+        params = {key: value for key, value in (("emoji", emoji), ("user_id", user_id)) if value is not None}
+        await self.call("DELETE", f"/messages/{_seg(message_id)}/reactions", params=params or None)
 
     async def pin_message(self, channel_id: str, message_id: str) -> None:
         await self.call("PUT", f"/channels/{_seg(channel_id)}/messages/{_seg(message_id)}/pin")
@@ -397,6 +484,30 @@ class AsyncClient:
 
     async def open_thread(self, channel_id: str, message_id: str) -> Any:
         return await self.call("POST", f"/channels/{_seg(channel_id)}/messages/{_seg(message_id)}/thread")
+
+    async def send_poll(
+        self, channel_id: str, question: str, options: Iterable[str], *, closes_in: float | None = None,
+        multiple: bool = False, ranked: bool = False, content: str = "", message_id: str | None = None,
+        reply_to_id: str | None = None, mentions: Iterable[str] = (),
+    ) -> Message:
+        """Posts a poll with 2 to 10 options; `closes_in` seconds from now it ends, at most 31 days, and without it when somebody ends it.
+        `multiple` lets everybody pick several, `ranked` lets them put the options in order, `content` is a line above it."""
+        body: dict[str, Any] = {
+            "id": message_id or str(uuid.uuid4()), "question": clip(question, MAX_POLL_QUESTION),
+            "options": [clip(option, MAX_POLL_OPTION) for option in options], "multiple": multiple, "ranked": ranked,
+        }
+        if content:
+            body["content"] = limit_message(content, mentions)
+        if closes_in is not None:
+            body["close_at"] = int((time.time() + closes_in) * 1000)
+        if reply_to_id:
+            body["reply_to_id"] = reply_to_id
+        data = await self.call("POST", f"/channels/{_seg(channel_id)}/messages/polls", body)
+        return Message(data, client=self, channel_id=channel_id)
+
+    async def end_poll(self, message_id: str) -> None:
+        """Ends a poll before its time: the bot's own, or any with MANAGE_MESSAGES."""
+        await self.call("POST", f"/messages/{_seg(message_id)}/polls/end")
 
     async def vote_poll(self, message_id: str, option: int) -> None:
         await self.call("PUT", f"/messages/{_seg(message_id)}/polls/vote", {"option": option})

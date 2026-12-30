@@ -95,7 +95,8 @@ class Space:
         try:
             data = await self._client.member_permissions(member.id)
         except ApiError as err:
-            if is_not_found(err) and err.reason != "no such member":
+            # An older server has no such route, and its 404 carries no words of its own.
+            if err.status == 404 and err.reason != "no such member":
                 return False
             raise
         member._apply_roles(member.role_ids, int(data["permissions"]))

@@ -3,7 +3,8 @@ import json
 import httpx
 import pytest
 
-from slimbots.commands import BadArgument, _convert_member
+from slimbots import BadArgument
+from slimbots.arguments import _member
 from slimbots.http import ApiError, AsyncClient
 from slimbots.space import Space
 
@@ -165,7 +166,7 @@ async def test_a_member_argument_that_is_only_dots_reads_as_no_such_member():
     ctx = type("Ctx", (), {"bot": type("B", (), {"space": Space(client)})()})()
     for typed in ("..", ".", "@.."):
         with pytest.raises(BadArgument, match="no member called"):
-            await _convert_member(ctx, typed)
+            await _member(ctx, typed, "who")
     assert seen == []
 
 

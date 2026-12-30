@@ -4,8 +4,9 @@ import asyncio
 
 import pytest
 
-from slimbots import Button, rows
+from slimbots import ApiError, Button, Permissions, rows
 from slimbots.bot import Bot
+from slimbots.space import Space
 from slimbots.testing import FakeAsyncClient
 
 
@@ -125,7 +126,7 @@ async def test_a_handler_that_answers_nothing_is_acked_for_it():
     assert bot.client.acks == ["i1"]
 
 
-async def test_a_handler_that_raises_is_left_unanswered_so_the_member_sees_it_fail():
+async def test_the_member_reads_that_a_failing_handler_failed():
     bot = make_bot()
 
     @bot.button("hit")
@@ -134,6 +135,7 @@ async def test_a_handler_that_raises_is_left_unanswered_so_the_member_sees_it_fa
 
     await deliver(bot, press("hit"))
     assert bot.client.acks == []
+    assert [(e["interaction_id"], e["content"]) for e in bot.client.ephemerals] == [("i1", "something went wrong with that; try again in a moment.")]
 
 
 async def test_a_press_nobody_handles_is_not_acked_and_reaches_on_interaction():
@@ -168,3 +170,45 @@ def test_a_button_needs_exactly_one_of_custom_id_or_prefix():
         bot.button()(lambda i: None)
     with pytest.raises(ValueError):
         bot.button("a", prefix="b")(lambda i: None)
+
+
+async def test_a_press_the_bot_may_not_carry_out_names_the_missing_permission():
+    bot = make_bot()
+
+    @bot.button("kick")
+    async def kick(interaction):
+        await interaction.ack()
+        raise ApiError(403, {"error": "forbidden", "missing": ["KICK_MEMBERS"]})
+
+    await deliver(bot, press("kick"))
+    assert bot.client.ephemerals[-1]["content"] == "I can't do that: my account is missing a permission (Kick members)."
+
+
+async def test_an_answer_that_fails_too_is_only_logged(caplog):
+    bot = make_bot()
+    bot.client.respond("POST", "/channels/c1/ephemeral-messages", ApiError(403, {"error": "forbidden"}))
+
+    @bot.button("hit")
+    async def hit(interaction):
+        raise RuntimeError("boom")
+
+    await deliver(bot, press("hit"))
+    assert "could not tell the member why `hit` failed" in caplog.text
+
+
+@pytest.mark.parametrize("answer, may", [
+    ({"permissions": int(Permissions.MANAGE_MESSAGES), "channel_id": "c1"}, True), ({"permissions": 0, "channel_id": "c1"}, False),
+    (ApiError(503, {"error": "down"}), False),
+])
+async def test_a_press_can_be_asked_what_its_member_may_do(answer, may):
+    bot = make_bot()
+    bot.space = Space(bot.client)
+    bot.client.respond("GET", "/members/u1/permissions", answer)
+    got = []
+
+    @bot.button("close")
+    async def close(interaction):
+        got.append(await interaction.author_can(Permissions.MANAGE_MESSAGES))
+
+    await deliver(bot, press("close"))
+    assert got == [may]

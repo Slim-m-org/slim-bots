@@ -78,7 +78,8 @@ async def test_send_edit_and_the_plain_fallback_are_limited():
 
 @pytest.mark.parametrize(("error", "settled"), [
     (None, True),
-    (ApiError(403, {"error": "forbidden"}), True),
+    (ApiError(403, {"error": "forbidden"}), False),
+    (ApiError(400, {"error": "too long"}), True),
     (ApiError(429, {"error": "slow down"}), False),
     (ApiError(503), False),
     (ApiError(None, "no route"), False),
@@ -123,8 +124,8 @@ def test_escaping_never_makes_a_message_too_long(text):
     assert mentions_in(said) == set()
 
 
-def test_a_text_that_was_already_too_long_is_left_for_the_server_to_refuse():
-    assert len(limit_message("a" * 4001)) == 4001
+def test_a_text_that_was_already_too_long_is_cut_too():
+    assert limit_message("a" * 4001) == "a" * 3997 + "..." and limit_message("a" * 4000) == "a" * 4000
 
 
 def test_a_long_message_is_sent_and_edited_within_the_limit():

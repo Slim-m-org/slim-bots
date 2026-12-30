@@ -46,16 +46,23 @@ MAX_USAGE_LEN = 80
 def registration_body(prefix: str, commands: list[Command]) -> dict[str, Any]:
     """Every registered name and alias as its own composer entry; a group still counts as just one.
     A name the server would refuse is left out with a warning, so one bad alias cannot stop the whole registration."""
-    entries = []
+    entries: list[dict[str, Any]] = []
+    left_out: list[str] = []
     seen: set[str] = set()
     for command in commands:
         for name in command.names:
-            if len(entries) >= MAX_REGISTERED_COMMANDS:
-                break
             if not _registrable(name, seen):
+                continue
+            if len(entries) >= MAX_REGISTERED_COMMANDS:
+                left_out.append(name)
                 continue
             seen.add(name.lower())
             entries.append(_entry(command, name))
+    if left_out:
+        log.warning(
+            "the server lists %d command names per bot; these are not registered and cannot get a private answer: %s",
+            MAX_REGISTERED_COMMANDS, ", ".join(left_out),
+        )
     return {"prefix": prefix, "commands": entries}
 
 
@@ -93,8 +100,14 @@ def dropped_names(headers: Mapping[str, str]) -> list[str]:
     return [name.strip() for name in headers.get(DROPPED_HEADER, "").split(",") if name.strip()]
 
 
+def _say(level: int, key: str, message: str, *args: Any) -> None:
+    """Logs every time; a `Bot` passes its own, which says each `key` once per process."""
+    log.log(level, message, *args)
+
+
 async def register_commands(
     client: AsyncClient, *, prefix: str, commands: list[Command], on_dropped: Callable[[list[str]], None] | None = None,
+    say: Callable[..., None] = _say,
 ) -> bool:
     """PUT /bots/commands with the bot's whole set; returns False, quietly, against a server too old to have the route.
     Names the server gave to another bot are logged as a warning and passed to `on_dropped` (decision 0069)."""
@@ -103,7 +116,8 @@ async def register_commands(
         dropped = dropped_names(headers)
         if not dropped:
             return
-        log.warning("the server left these commands out because another bot holds them under %r: %s", prefix, ", ".join(dropped))
+        names = ", ".join(dropped)
+        say(logging.WARNING, f"dropped {names}", "the server left these commands out because another bot holds them under %r: %s", prefix, names)
         if on_dropped is not None:
             on_dropped(dropped)
 

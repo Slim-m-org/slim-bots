@@ -114,9 +114,11 @@ async def test_catch_up_replays_backlog_and_advances_the_cursor(monkeypatch, tmp
     import sqlite3
 
     from slimbots import cursor
+    from slimbots.position import Position
 
     bot._cursor_conn = sqlite3.connect(str(tmp_path / "cursor.db"), isolation_level=None)
     cursor.init_table(bot._cursor_conn)
+    bot._position = Position(bot._cursor_conn)
 
     seen = []
 
@@ -126,7 +128,7 @@ async def test_catch_up_replays_backlog_and_advances_the_cursor(monkeypatch, tmp
 
     await bot._catch_up()
     assert seen == ["m1"]
-    assert cursor.get(bot._cursor_conn, "c1") == 7
+    assert bot._position.get("c1") == 7
 
 
 async def test_a_plaintext_url_off_loopback_fails_at_start_before_any_request(monkeypatch):

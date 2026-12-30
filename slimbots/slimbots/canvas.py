@@ -66,6 +66,12 @@ class Canvas:
             body["h"] = h
         return await self._client.call("POST", f"/channels/{self.channel_id}/canvas/ops", body)
 
+    async def edit(self, object_id: str, props: dict[str, Any], *, op_id: str | None = None) -> Any:
+        """Changes an object's props, such as `{"text": "new"}` of a note, where a prop left out stays and None takes one away.
+        A text box's props are replaced as a whole. The answer's `affected` is 0 when the object was removed."""
+        body = {"id": op_id or str(uuid.uuid4()), "kind": "edit", "object_id": object_id, "props": props}
+        return await self._client.call("POST", f"/channels/{self.channel_id}/canvas/ops", body)
+
     async def remove(self, object_ids: Iterable[str], *, op_id: str | None = None) -> Any:
         body = {"id": op_id or str(uuid.uuid4()), "kind": "remove", "object_ids": list(object_ids)}
         return await self._client.call("POST", f"/channels/{self.channel_id}/canvas/ops", body)

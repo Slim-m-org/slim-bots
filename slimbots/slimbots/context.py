@@ -8,14 +8,17 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
-from .http import ApiError, is_token_revoked
+from .http import ApiError, is_forbidden, is_refusal, is_token_revoked
+from .mentions import MAX_MESSAGE_CHARS
 from .permissions import Permissions
+from .text import clip
 
 if TYPE_CHECKING:
     from .bot import Bot
     from .commands import Command
+    from .components import Rows
     from .embeds import Embed
-    from .models import Member
+    from .models import Member, Message
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +56,19 @@ class _Typing:
             await self._pulse()
 
 
+async def permissions_of(bot: Bot, user_id: str, channel_id: str | None) -> int:
+    """A member's effective bits in `channel_id`, zero when they cannot be read, so a check that fails to ask refuses."""
+    if channel_id is None or bot.space is None:
+        return Permissions.NONE
+    try:
+        return await bot.space.permissions_in(user_id, channel_id)
+    except (ApiError, KeyError, TypeError, ValueError) as err:
+        if is_token_revoked(err):
+            raise
+        log.warning("could not read %s's permissions in %s: %s", user_id, channel_id, err)
+        return Permissions.NONE
+
+
 class Context:
     """One invocation of one command."""
 
@@ -82,40 +98,49 @@ class Context:
         """Body content (never blank - slim-m refuses that) and the fallback text for a server that rejects `embeds`."""
         if embed is None:
             return content or "", None, None
-        rendered = embed.render_fallback()
+        rendered = clip(embed.render_fallback(), MAX_MESSAGE_CHARS)
         body_content = content if content else rendered
         fallback = f"{content}\n{rendered}" if content else rendered
         return body_content, [embed.to_wire()], fallback
 
     async def send(
         self, content: str | None = None, *, embed: Embed | None = None, channel_id: str | None = None,
-        mentions: Iterable[str] = (),
-    ) -> Any:
+        mentions: Iterable[str] = (), components: Rows | None = None, attachment_ids: list[str] | None = None,
+    ) -> Message:
+        """Posts in this channel, or `channel_id`; `components` are rows of buttons, `attachment_ids` what `upload_attachment` gave."""
         assert self.bot.client is not None
         target = channel_id or self.channel_id
         assert target is not None, "send() needs a channel_id - this message's own channel_id was missing"
         body_content, embeds, fallback = self._prepare(content, embed)
         return await self.bot.client.send(
             target, body_content, embeds=embeds, fallback_content=fallback, mentions=mentions,
+            components=components, attachment_ids=attachment_ids,
         )
 
     async def reply(
         self, content: str | None = None, *, embed: Embed | None = None, repost_of_author_id: str | None = None,
-        mentions: Iterable[str] = (),
-    ) -> Any:
+        mentions: Iterable[str] = (), components: Rows | None = None, attachment_ids: list[str] | None = None,
+    ) -> Message:
+        """`send`, as a reply to the command."""
         assert self.bot.client is not None
         assert self.channel_id is not None, "reply() needs a channel_id - this message's own channel_id was missing"
         body_content, embeds, fallback = self._prepare(content, embed)
         return await self.bot.client.send(
             self.channel_id, body_content, reply_to_id=self.message.get("id"), embeds=embeds, fallback_content=fallback,
-            repost_of_author_id=repost_of_author_id, mentions=mentions,
+            repost_of_author_id=repost_of_author_id, mentions=mentions, components=components, attachment_ids=attachment_ids,
         )
+
+    async def send_poll(self, question: str, options: Iterable[str], **settings: Any) -> Message:
+        """Posts a poll in this channel; `settings` are those of `AsyncClient.send_poll`, such as `closes_in=3600`."""
+        assert self.bot.client is not None and self.channel_id is not None
+        return await self.bot.client.send_poll(self.channel_id, question, options, **settings)
 
     async def reply_ephemeral(
         self, content: str = "", *, embed: Embed | None = None, attachment_ids: list[str] | None = None,
-        public_fallback: bool = False,
+        public_fallback: bool | str = False,
     ) -> Any:
-        """Answers only this message's author, never stored; see docs/framework.md for the rules."""
+        """Answers only this message's author, never stored. `public_fallback=True` lets an old server say the same words in the channel;
+        a text goes there instead of them, also when a private answer comes too late. See docs/framework.md."""
         assert self.bot.client is not None
         assert self.channel_id is not None, "reply_ephemeral() needs this message's channel_id, which was missing"
         message_id = self.message.get("id")
@@ -126,22 +151,15 @@ class Context:
                 attachment_ids=attachment_ids, embeds=[embed.to_wire()] if embed else None,
             )
         except ApiError as err:
-            if public_fallback and _predates_ephemeral(err):
+            if isinstance(public_fallback, str) and (_predates_ephemeral(err) or (is_forbidden(err) and is_refusal(err))):
+                return await self.reply(public_fallback)
+            if public_fallback is True and _predates_ephemeral(err):
                 return await self.reply(content, embed=embed)
             raise
 
     async def author_permissions(self, channel_id: str | None = None) -> int:
         """The author's effective bits in `channel_id` (default: this command's channel), zero when they cannot be read."""
-        target = channel_id or self.channel_id
-        if target is None or self.bot.space is None:
-            return Permissions.NONE
-        try:
-            return await self.bot.space.permissions_in(self.author.id, target)
-        except (ApiError, KeyError, TypeError, ValueError) as err:
-            if is_token_revoked(err):
-                raise
-            log.warning("could not read %s's permissions in %s: %s", self.author.id, target, err)
-            return Permissions.NONE
+        return await permissions_of(self.bot, self.author.id, channel_id or self.channel_id)
 
     async def author_can(self, permission: int, channel_id: str | None = None) -> bool:
         """Whether the author holds `permission` in `channel_id` (default: this command's channel); False when it cannot be checked."""
@@ -167,5 +185,5 @@ class Context:
 
 
 def _predates_ephemeral(err: ApiError) -> bool:
-    """An older server's missing route, never today's 404 for a command message deleted before the answer."""
-    return err.status == 405 or (err.status == 404 and err.reason != "message not found")
+    """An older server's missing route; never a proxy's own 404 page, nor today's 404 for a command deleted before the answer."""
+    return err.status == 405 or (err.status == 404 and (not err.body or err.reason == "not found"))

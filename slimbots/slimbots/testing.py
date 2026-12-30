@@ -21,7 +21,7 @@ from .voice import VoiceError
 class FakeAsyncClient(AsyncClient):
     """Duck-types `AsyncClient`; unstubbed calls raise loud instead of hanging - see docs/framework.md."""
 
-    _MESSAGE_ROUTE = re.compile(r"^/channels/[^/]+/messages$")
+    _MESSAGE_ROUTE = re.compile(r"^/channels/[^/]+/messages(/polls)?$")
     _EPHEMERAL_ROUTE = re.compile(r"^/channels/[^/]+/ephemeral-messages$")
     _COMPONENTS_ROUTE = re.compile(r"^/channels/[^/]+/messages/[^/]+/components$")
     _ACK_ROUTE = re.compile(r"^/channels/[^/]+/interactions/[^/]+/ack$")
@@ -79,7 +79,7 @@ class FakeAsyncClient(AsyncClient):
         if key in self._responses:
             return self._queued(self._responses[key])
         if seq is not None:
-            return {"id": (body or {}).get("id"), "seq": seq}
+            return {"id": (body or {}).get("id"), "seq": seq, **self._poll_of(body or {})}
         found, default = self._default_response(method, path, body)
         if found:
             return default
@@ -101,6 +101,15 @@ class FakeAsyncClient(AsyncClient):
         self._next_seq += 1
         self.sent.append({"channel_id": path.split("/")[2], "seq": seq, **(body or {})})
         return seq
+
+    @staticmethod
+    def _poll_of(body: dict[str, Any]) -> dict[str, Any]:
+        """The `poll` part of the stored message, for a poll."""
+        if "question" not in body:
+            return {}
+        options = [{"position": at, "label": label, "votes": 0} for at, label in enumerate(body["options"])]
+        same = {key: body.get(key) for key in ("question", "close_at", "multiple", "ranked")}
+        return {"poll": {**same, "options": options, "total_votes": 0, "closed": False}}
 
     def _record_ephemeral(self, method: str, path: str, body: Any) -> None:
         if method == "POST" and self._EPHEMERAL_ROUTE.match(path) is not None:
@@ -139,6 +148,8 @@ class FakeAsyncClient(AsyncClient):
             if method == "PUT":
                 until = int((time.time() + (body or {})["duration_seconds"]) * 1000)
                 return True, {"user_id": path.split("/")[2], "until": until}
+        if path.startswith("/messages/") and (method, path.rsplit("/", 1)[1]) in (("POST", "end"), ("DELETE", "reactions")):
+            return True, None
         if method == "POST" and path.startswith("/connectors/me/runs/"):
             return True, None
         if method == "DELETE" and path.startswith("/channels/") and "/messages/" in path:

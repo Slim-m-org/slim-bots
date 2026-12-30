@@ -55,8 +55,8 @@ class Store:
         return conn
 
     async def run(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
-        """Runs `fn(connection, *args, **kwargs)` on the single worker thread; a cancelled caller's call still finishes
-        before the next call or `close()` starts, so none overlap."""
+        """Runs `fn(connection, *args, **kwargs)` on the single worker thread as one transaction: all it wrote is saved
+        when it returns, and nothing when it raises. A cancelled caller's call still finishes before the next one starts."""
         executor = self._executor
         assert executor is not None, "run() needs an open store"
         return await asyncio.get_running_loop().run_in_executor(
@@ -64,14 +64,18 @@ class Store:
         )
 
     def _run_sync(self, fn: Callable[..., Any], args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-        """A raise between BEGIN and COMMIT would leave the shared connection in a transaction for every later call."""
         assert self._conn is not None, "run() needs an open store"
+        # sqlite3 now opens a transaction at the first write; `fn` may still run its own BEGIN before that, or commit on the way.
+        self._conn.isolation_level = self._isolation_level or "DEFERRED"
         try:
-            return fn(self._conn, *args, **kwargs)
+            result = fn(self._conn, *args, **kwargs)
+            self._conn.commit()
+            return result
         except BaseException:
-            if self._conn.in_transaction:
-                self._conn.rollback()
+            self._conn.rollback()
             raise
+        finally:
+            self._conn.isolation_level = self._isolation_level
 
     async def close(self) -> None:
         async with self._lock:
@@ -86,27 +90,19 @@ class Store:
     async def kv(self, table: str = "kv") -> KeyValue:
         """A key/value table on this store, created if missing; an existing `(key, value)` table keeps its rows."""
         handle = KeyValue(self, KeyValueTable(table))
-        await self.run(_committed(handle.table.create))
+        await self.run(handle.table.create)
         return handle
 
     async def ledger(self, table: str, *, key: str = "key", detail: str | None = "detail", at: str = "at") -> Ledger:
         """An "already handled" ledger on this store, created if missing; name the columns of an existing table to reuse it."""
         handle = Ledger(self, LedgerTable(table, key=key, detail=detail, at=at))
-        await self.run(_committed(handle.table.create))
+        await self.run(handle.table.create)
         return handle
 
     @property
     def connection(self) -> sqlite3.Connection | None:
         """The raw `sqlite3.Connection`, for a caller not yet moved onto `run()` (a background sweep, a test)."""
         return self._conn
-
-
-def _committed(fn: Callable[..., Any]) -> Callable[..., Any]:
-    def run(conn: sqlite3.Connection, *args: Any, **kwargs: Any) -> Any:
-        result = fn(conn, *args, **kwargs)
-        conn.commit()
-        return result
-    return run
 
 
 class KeyValue:
@@ -120,11 +116,11 @@ class KeyValue:
         return await self.store.run(self.table.get, key, default)
 
     async def set(self, key: str, value: object) -> None:
-        await self.store.run(_committed(self.table.set), key, value)
+        await self.store.run(self.table.set, key, value)
 
     async def advance(self, key: str, value: int | str) -> bool:
         """Stores `value` only if it is ahead of the current one; returns whether it moved."""
-        return await self.store.run(_committed(self.table.advance), key, value)
+        return await self.store.run(self.table.advance, key, value)
 
 
 class Ledger:
@@ -142,7 +138,7 @@ class Ledger:
 
     async def add(self, key: str, detail: str = "", *, replace: bool = False) -> bool:
         """Records `key`; returns True when it was new."""
-        return await self.store.run(_committed(self.table.add), key, detail, replace=replace)
+        return await self.store.run(self.table.add, key, detail, replace=replace)
 
     async def prune(self, older_than: int) -> int:
-        return await self.store.run(_committed(self.table.prune), older_than)
+        return await self.store.run(self.table.prune, older_than)
