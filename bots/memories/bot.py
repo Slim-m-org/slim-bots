@@ -24,6 +24,8 @@ MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "
 CHAT_KINDS = ("text", "canvas")
 # A recap can read thousands of messages, so one runs at a time.
 recapping = asyncio.Lock()
+# What a post the channel did not take will say, by its key, so the history is not read again every round.
+waiting = {}
 
 
 def listed(channel):
@@ -167,12 +169,15 @@ async def post_once(kv, key, text_for):
     A post the server did not take stays open for the next round, under the same message id."""
     if await kv.get(key):
         return
-    text = await text_for()
+    if key not in waiting:
+        waiting[key] = await text_for()
+    text = waiting[key]
     text, quoted = text if isinstance(text, tuple) else (text, None)
     message_id = delivery_id(f"slimm-memories:{POST_CHANNEL}:{key}")
     options = {"repost_of_author_id": quoted} if quoted else {}
     if not text or await bot.client.deliver(POST_CHANNEL, text, message_id=message_id, **options):
         await kv.set(key, "1")
+        waiting.pop(key, None)
 
 
 @bot.every(300, name="memories", on="ready", enabled=lambda: bool(POST_CHANNEL))
@@ -194,7 +199,14 @@ async def daily():
 
 
 @bot.event
+async def on_message_deleted(event):
+    """A text that waits may quote the message, so it is put together again."""
+    waiting.clear()
+
+
+@bot.event
 async def on_connect():
+    waiting.clear()
     for warning in channel_list_warnings():
         bot.log.warning(warning)
 

@@ -8,6 +8,7 @@ import os
 import sys
 import time
 import unittest
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -238,6 +239,32 @@ def test_the_request_timeout_reaches_the_sdk_client_and_defaults_to_90_seconds()
     assert ai.AnthropicPlanner("k", "m", 100).request_timeout == 90
     chosen = ai.make_planner(api_key="k", model="m", max_tokens=100, local_url=None, local_model=None, local_key="", request_timeout=45)
     assert chosen.request_timeout == 45
+
+
+def test_two_pictures_at_once_are_opened_one_after_the_other():
+    base.Rig()
+    held = []
+
+    async def answer(*_args, **_options):
+        return None
+
+    ctx = SimpleNamespace(message={}, reply_ephemeral=answer)
+
+    def build(data, free, face):
+        held.append("in")
+        time.sleep(0.05)
+        held.append("out")
+        return []
+
+    async def both():
+        jobs = [
+            draw._picture_job(ctx, "a cat", "c-voice", "Voice", runlog.RunLog("photo", "c-voice"), build, "{count}", focus="none")
+            for _ in range(2)
+        ]
+        await asyncio.gather(*jobs)
+
+    asyncio.run(both())
+    assert held == ["in", "out", "in", "out"]
 
 
 if __name__ == "__main__":

@@ -135,5 +135,36 @@ def test_a_refusal_without_slim_ms_error_body_is_retried_next_cycle():
     assert first == [] and after == [INCEPTION]
 
 
+def test_a_channel_that_takes_no_post_gets_the_poster_uploaded_once():
+    d.with_settings()
+    feed = d.Feed()
+    feed.items = [d.movie("m1", created="2024-01-01T00:00:00Z")]
+    uploads = []
+    clock = [1000.0]
+    refused = closed("c1", ApiError(403, {"error": "missing permission"}))
+
+    async def upload(_item_id):
+        uploads.append(1)
+        return f"att-{len(uploads)}"
+
+    saved = (core.items_since, jellyfin.upload_poster, jellyfin.time.time, jellyfin.bot.store, jellyfin.bot.client, jellyfin.bot.channels)
+    space = Space(refused)
+    core.items_since = asynced(lambda cursor: [i for i in feed.items if i["DateCreated"] >= cursor])
+    jellyfin.upload_poster, jellyfin.time.time = upload, lambda: clock[0]
+    jellyfin.bot.store, jellyfin.bot.client, jellyfin.bot.channels = d.FakeStore(feed.conn), space, {"c1"}
+    try:
+        for _ in range(3):
+            asyncio.run(jellyfin.poll_once())
+        assert len(uploads) == 1
+        clock[0] += 24 * 3600
+        asyncio.run(jellyfin.poll_once())
+        assert len(uploads) == 2, "the server has removed the first one by now"
+        space.refusal = lambda channel_id, text: None
+        asyncio.run(jellyfin.poll_once())
+        assert len(uploads) == 2 and len(space.posted) == 1
+    finally:
+        (core.items_since, jellyfin.upload_poster, jellyfin.time.time, jellyfin.bot.store, jellyfin.bot.client, jellyfin.bot.channels) = saved
+
+
 if __name__ == "__main__":
     run_module_tests(globals())

@@ -3,6 +3,7 @@
 Split per docs/framework.md: this is the entry point and the poll loop, jellyfin_core.py holds the rest."""
 
 import asyncio
+import time
 
 from slimbots import ApiError, Bot, style
 from slimbots.http import is_token_revoked
@@ -22,6 +23,12 @@ bot.load_extension("search_cog")
 bot.load_extension("watch_cog")
 
 
+# Posters of posts their channel did not take yet, by message id with the time of the upload, so not every poll uploads them again.
+waiting_posters = {}
+# The server removes an upload that no message shows after a day.
+POSTER_KEEPS_SECONDS = 12 * 3600
+
+
 async def upload_poster(poster_item_id):
     """Re-hosts a Jellyfin item's primary image as a slim-m attachment, or None if either step fails."""
     if not poster_item_id:
@@ -38,20 +45,30 @@ async def upload_poster(poster_item_id):
         return None
 
 
+async def poster_for(entry):
+    """The attachment id of the entry's poster, uploaded at most once while the post waits."""
+    attachment_id, uploaded = waiting_posters.get(entry["message_id"], (None, 0))
+    if attachment_id is None or time.time() - uploaded > POSTER_KEEPS_SECONDS:
+        attachment_id = await upload_poster(entry["poster_item_id"])
+        waiting_posters[entry["message_id"]] = (attachment_id, time.time())
+    return attachment_id
+
+
 async def send_post(entry):
     """The title rides once: as the embed when a poster attachment carries the post, else as plain text.
     False when the channel takes no posts right now, so this one is for a later cycle."""
     assert bot.client is not None, "send_post runs only once connected"
-    attachment_id = await upload_poster(entry["poster_item_id"])
+    attachment_id = await poster_for(entry)
     channel_id = jellyfin_core.target_channel(bot, entry.get("library_id"))
     text = jellyfin_core.render_text(entry)
-    if not attachment_id:
-        return await bot.client.deliver(channel_id, text, message_id=entry["message_id"])
-    embed = jellyfin_core.render_embed(entry)
-    return await bot.client.deliver(
-        channel_id, "", message_id=entry["message_id"], attachment_ids=[attachment_id],
-        **style.send_kwargs(embed, text),
-    )
+    options = {}
+    if attachment_id:
+        options = {"attachment_ids": [attachment_id], **style.send_kwargs(jellyfin_core.render_embed(entry), text)}
+        text = ""
+    delivered = await bot.client.deliver(channel_id, text, message_id=entry["message_id"], **options)
+    if delivered:
+        waiting_posters.pop(entry["message_id"], None)
+    return delivered
 
 
 async def bootstrap():

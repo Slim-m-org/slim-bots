@@ -83,6 +83,8 @@ last_draw = {}
 batch_state = {"available": None}
 # Channels with a drawing in progress: one at a time per canvas.
 busy = set()
+# A large picture takes some hundred megabytes while it is open, so the bot has one open at a time.
+one_picture = asyncio.Lock()
 STILL_DRAWING = "I am still drawing in this call; try again in a moment."
 
 
@@ -170,7 +172,8 @@ async def find_drawable(query):
     for candidate in found[:ATTEMPTS]:
         try:
             data = await asyncio.to_thread(sources.fetch_picture, get_picture, candidate["url"])
-            grid, width, height = await asyncio.to_thread(sources.decode_gray, data, GRID)
+            async with one_picture:
+                grid, width, height = await asyncio.to_thread(sources.decode_gray, data, GRID)
         except sources.SourceError as err:
             if "Pillow" in str(err):
                 return str(err) + "."
@@ -399,7 +402,8 @@ async def _first_picture(candidates, log, convert):
                 with log.stage("download"):
                     data = await asyncio.to_thread(sources.fetch_picture, get_picture, url)
                     if convert:
-                        data = await asyncio.to_thread(convert, data)
+                        async with one_picture:
+                            data = await asyncio.to_thread(convert, data)
             except sources.SourceError as err:
                 log.note(f"{candidate.get('source', '?')}: {err}")
                 continue
@@ -561,14 +565,15 @@ async def _picture_job(ctx, subject, channel_id, name, log, build, noun, focus="
             return
         data, candidate = source
         face_box = None
-        if focus != "none":
-            with log.stage("crop"):
-                data, face_box = await crop_picture(data, log, focus == "face")
-        with log.stage("trace"):
-            if inspect.iscoroutinefunction(build):
-                objects = await build(data, free, face_box)
-            else:
-                objects = await asyncio.to_thread(build, data, free, face_box)
+        async with one_picture:
+            if focus != "none":
+                with log.stage("crop"):
+                    data, face_box = await crop_picture(data, log, focus == "face")
+            with log.stage("trace"):
+                if inspect.iscoroutinefunction(build):
+                    objects = await build(data, free, face_box)
+                else:
+                    objects = await asyncio.to_thread(build, data, free, face_box)
     except (screenshot.ScreenshotError, sources.SourceError) as err:
         await refuse(ctx, log, f"refused: {err}", f"{err}.")
         return
