@@ -171,13 +171,18 @@ async def on_canvas_cleared(frame):
     await bot.store.run(forget_tiles)
 
 
-def resolve_channel():
+def wanted_channel():
+    """The channel the settings name, whether the bot can draw on it or not; None when there is no such channel."""
     wanted = CANVAS_CHANNEL or bot.channel
-    channel = bot.space.get_channel(wanted) if wanted else None
+    return bot.space.get_channel(wanted) if wanted else None
+
+
+def resolve_channel():
+    channel = wanted_channel()
     if channel is None:
         raise RuntimeError("set HOMELAB_CHANNEL to the voice or canvas channel whose canvas shows the tiles")
     if channel.kind not in ("voice", "canvas") or channel.is_thread:
-        raise RuntimeError(f"{wanted!r} is a {channel.kind} channel - the canvas belongs to a voice channel or a canvas channel")
+        raise RuntimeError(f"{CANVAS_CHANNEL or bot.channel!r} is a {channel.kind} channel - the canvas belongs to a voice channel or a canvas channel")
     if not channel.has_canvas:
         raise RuntimeError(f"The canvas is off in {channel.name}; turn it on in that channel's settings.")
     return channel
@@ -248,6 +253,9 @@ async def status_text(ctx):
     if not names:
         return missing_sources_text()
     if problem:
+        channel = wanted_channel()
+        if channel is not None and not await invoker_can_view(ctx, channel):
+            return "I draw nothing right now; the reason concerns a channel you cannot see."
         return problem
     lines = [f"{await where_text(ctx)}, every {INTERVAL}s", *unwatched_note()]
     lines += [f"- {name}: {status.get(name, 'not polled yet')}" for name in names]

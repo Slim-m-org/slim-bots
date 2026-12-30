@@ -236,7 +236,7 @@ def permit(rig, user, bits, channel="v1"):
     rig.client.respond("GET", f"/members/{user}/permissions?channel_id={channel}", {"permissions": bits, "channel_id": channel})
 
 
-def test_someone_outside_a_call_they_cannot_see_is_told_nothing_of_its_party():
+def test_answers_name_only_a_party_the_member_can_see():
     rig = Rig(member_channels={"u1": "v1"})
     permit(rig, "u2", 0)
 

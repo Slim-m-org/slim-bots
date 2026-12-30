@@ -442,5 +442,21 @@ def test_a_canvas_channel_outside_slimm_channels_is_pointed_out():
         homelab.bot.channels = None
 
 
+def test_a_member_elsewhere_learns_nothing_of_a_hidden_channel_the_bot_cannot_draw_on():
+    for setting, broken in (("c1", {"canvas_enabled": False}), ("voice", {"kind": "text"})):
+        homelab.CANVAS_CHANNEL = setting
+        rig = Rig()
+        channel = {"id": "c1", "name": "voice", "kind": "voice", "category_id": None, "created_at": 0, "voice_enabled": True, "restricted": True, **broken}
+        try:
+            asyncio.run(feed_frame(homelab.bot, {"type": "channel.updated", "channel": channel}))
+            rig.client.respond("GET", "/members/u-admin/permissions", {"permissions": 0, "channel_id": "c1"})
+            reply = rig.say("!homelab", permissions=0, channel_id="c-text")
+            assert "voice" not in reply and "a channel you cannot see" in reply, reply
+            rig.client.respond("GET", "/members/u-admin/permissions", {"permissions": Permissions.VIEW_CHANNEL, "channel_id": "c1"})
+            assert rig.say("!homelab", permissions=0, channel_id="c-text") == homelab.problem
+        finally:
+            homelab.CANVAS_CHANNEL = None
+
+
 if __name__ == "__main__":
     run_module_tests(globals())
