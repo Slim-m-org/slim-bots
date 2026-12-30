@@ -16,7 +16,7 @@ CHANNELS = [
 USER = human("u1", "spammer", "Spammer")
 MOD = human("u-mod", "mod", "Mod")
 DEFAULTS = {name: getattr(automod, name) for name in (
-    "FLOOD_MESSAGES", "MENTION_LIMIT", "LINK_POLICY", "LINK_DOMAINS", "NEW_MEMBER_HOURS", "WORDS", "WORD_CHANNELS", "LOG_CHANNEL",
+    "FLOOD_MESSAGES", "MENTION_LIMIT", "LINK_POLICY", "LINK_DOMAINS", "NEW_MEMBER_HOURS", "WORDS", "WORD_CHANNELS", "LOG_CHANNEL", "FLOOD_SECONDS", "FLOOD_TIMEOUT", "MENTION_TIMEOUT",
 )}
 _counter = [0]
 
@@ -27,6 +27,8 @@ def setup(**config):
     automod._recent.clear()
     automod._exempt_cache.clear()
     automod._log_channel_id = None
+    automod._checked_live.clear()
+    automod._thread_parents.clear()
     client = FakeAsyncClient(me_id="bot-1")
     client.respond("GET", "/channels", CHANNELS)
     client.respond("GET", "/categories", [{"id": "cat-1", "name": "general"}])
@@ -413,6 +415,161 @@ def test_an_edit_never_counts_toward_flood_and_moderators_may_edit_freely():
     automod.bot.space.members["u-mod"] = member
     edit("m-mod", "@a @b @c", user_id="u-mod")
     assert deleted(client) == []
+
+
+def test_mentions_are_counted_as_the_server_reads_them_around_code():
+    names = "@a @b @c @d @e @f"
+    for text in (
+        f"\\` {names} `", f"@[x`y] {names} `", f"```\ncode```\n{names}", f"```py\ncode```\n{names}",
+    ):
+        client = setup(MENTION_LIMIT=5)
+        say(text)
+        assert len(deleted(client)) == 1, repr(text)
+    client = setup(MENTION_LIMIT=5)
+    say(f"```quoted words\n{names}\n```")
+    assert deleted(client) == []
+
+
+def test_a_listed_word_is_found_between_marks_and_punctuation():
+    texts = (
+        "**damn**", "_damn_", "~~damn~~", "||damn||", "`damn`", "damn/x", "damn,hello", "damn-x", "da**mn**", "well\ndamn", "hello\tdamn",
+        "'damn'", "(Damn)",
+    )
+    for text in texts:
+        client = setup(WORDS=["damn"])
+        say(text)
+        assert len(deleted(client)) == 1, repr(text)
+    for text in ("damnation", "goddamn", "da mn"):
+        client = setup(WORDS=["damn"])
+        say(text)
+        assert deleted(client) == [], repr(text)
+
+
+def test_a_listed_phrase_and_a_listed_emoji_match():
+    for text in ("you total  FOOL", "you, total fool!"):
+        client = setup(WORDS=["total fool"])
+        say(text)
+        assert len(deleted(client)) == 1, repr(text)
+    client = setup(WORDS=["total fool"])
+    say("totally foolish")
+    assert deleted(client) == []
+    client = setup(WORDS=["\U0001f346"])
+    say("look \U0001f346!")
+    assert len(deleted(client)) == 1
+
+
+def test_a_thread_follows_the_word_rule_of_the_channel_it_hangs_off():
+    client = setup(WORDS=["damn"], WORD_CHANNELS=["chat"])
+    client.respond("GET", "/channels/t1/thread-parent", {"parent_channel_id": "c-chat", "parent_channel_name": "Chat"})
+    say("damn", channel="t1")
+    say("damn", channel="t1")
+    assert len(deleted(client)) == 2
+    assert len([c for c in client.calls if c[1] == "/channels/t1/thread-parent"]) == 1
+    client.respond("GET", "/channels/t2/thread-parent", {"parent_channel_id": "c-log", "parent_channel_name": "modlog"})
+    say("damn", channel="t2")
+    assert len(deleted(client)) == 2
+
+
+def configured(**config):
+    setup(**config)
+    return automod.settings_problem()
+
+
+def test_a_setting_that_would_switch_a_rule_off_stops_the_start():
+    assert configured() is None
+    assert configured(LINK_POLICY="deny", LINK_DOMAINS=["evil.example"], FLOOD_MESSAGES=5, WORDS=["damn"]) is None
+    for name, config in (
+        ("AUTOMOD_LINK_POLICY", {"LINK_POLICY": "block"}),
+        ("AUTOMOD_LINK_DOMAINS", {"LINK_POLICY": "deny"}),
+        ("AUTOMOD_LINK_DOMAINS", {"LINK_POLICY": "deny", "LINK_DOMAINS": ["https://"]}),
+        ("AUTOMOD_FLOOD_SECONDS", {"FLOOD_MESSAGES": 5, "FLOOD_SECONDS": 0}),
+        ("AUTOMOD_MENTION_LIMIT", {"MENTION_LIMIT": -1}),
+        ("AUTOMOD_FLOOD_TIMEOUT", {"FLOOD_TIMEOUT": 40 * 86400}),
+        ("AUTOMOD_WORDS", {"WORDS": ["!!!"]}),
+    ):
+        problem = configured(**config)
+        assert problem and name in problem, (config, problem)
+
+
+def test_a_domain_written_as_an_address_still_matches():
+    for written in ("www.evil.example", "https://evil.example/", "*.evil.example", "Evil.Example."):
+        client = setup(LINK_POLICY="deny", LINK_DOMAINS=[written])
+        say("https://evil.example/x")
+        assert len(deleted(client)) == 1, written
+        client = setup(LINK_POLICY="allow", LINK_DOMAINS=[written])
+        say("https://evil.example/x")
+        assert deleted(client) == [], written
+
+
+def test_a_word_channel_may_be_written_with_a_hash_or_its_category():
+    for written in ("#chat", "general/chat"):
+        client = setup(WORDS=["damn"], WORD_CHANNELS=[written])
+        say("damn")
+        assert len(deleted(client)) == 1, written
+
+
+def test_the_rules_name_a_word_channel_that_does_not_exist():
+    client = setup(WORDS=["damn"], WORD_CHANNELS=["chta"])
+    asyncio.run(automod.bot.process_message({"id": "cmd", "channel_id": "c-chat", "author_id": "u1", "content": "!automod rules", "seq": 1}))
+    assert "no channel called chta" in client.sent[-1]["content"]
+
+
+def missed(client, text, message_id="m-missed", age_seconds=60):
+    """A message handed over from the backlog after a reconnect."""
+    message = {
+        "id": message_id, "channel_id": "c-chat", "author_id": "u1", "content": text, "seq": 1,
+        "created_at": int((time.time() - age_seconds) * 1000),
+    }
+    automod.bot._replayed_ids.add(message_id)
+    try:
+        asyncio.run(automod.bot.process_message(message))
+    finally:
+        automod.bot._replayed_ids.clear()
+
+
+def test_a_message_posted_while_away_is_removed_without_a_late_timeout():
+    client = setup(MENTION_LIMIT=1, LOG_CHANNEL="modlog")
+    missed(client, "@a @b")
+    assert deleted(client) == ["/channels/c-chat/messages/m-missed"]
+    assert timed_out(client) == []
+    assert "[mention-spam]" in logged(client)[0]
+
+
+def test_an_old_or_already_checked_message_from_the_backlog_is_left_alone():
+    client = setup(WORDS=["damn"])
+    missed(client, "damn", age_seconds=2 * 86400)
+    assert deleted(client) == []
+    message_id = say("damn")
+    missed(client, "damn", message_id=message_id)
+    assert len(deleted(client)) == 1
+
+
+def test_the_backlog_never_counts_toward_flood():
+    client = setup(FLOOD_MESSAGES=1)
+    for n in range(4):
+        missed(client, "hi", message_id=f"b{n}")
+    assert deleted(client) == []
+
+
+def test_a_new_log_channel_is_found_after_the_old_one_was_deleted():
+    client = setup(MENTION_LIMIT=1, LOG_CHANNEL="modlog")
+    say("@a @b")
+    client.respond("POST", "/channels/c-log/messages", ApiError(404, {"error": "channel not found"}))
+    client.respond("GET", "/channels", [CHANNELS[0], {**CHANNELS[1], "id": "c-log2"}])
+    say("@a @b")
+    assert [s for s in client.sent if s["channel_id"] == "c-log2"]
+
+
+def test_lift_answers_even_when_the_log_cannot_be_written():
+    client = setup(LOG_CHANNEL="modlog")
+    client.respond("POST", "/channels/c-log/messages", ApiError(403, {"error": "forbidden"}))
+    mod = automod.bot.space._make_member({**MOD, "role_ids": []})
+    mod._base_permissions = Permissions.KICK_MEMBERS
+    automod.bot.space.members["u-mod"] = mod
+    automod.bot.space.members["u1"] = automod.bot.space._make_member(USER)
+    client.respond("GET", "/users/u1", {**USER, "top_role_position": 2})
+    asyncio.run(automod.bot.process_message({"id": "cmd", "channel_id": "c-chat", "author_id": "u-mod", "content": "!automod lift @spammer", "seq": 1}))
+    assert [s for s in client.sent if s["channel_id"] == "c-chat" and "can speak again" in s["content"]]
 
 
 if __name__ == "__main__":

@@ -8,10 +8,12 @@ import uuid
 from collections import defaultdict, deque
 
 from slimbots import ApiError, Bot, Member, Permissions, style
+from slimbots.http import is_not_found
+from slimbots.server_reading import mentions_read
 from slimbots.text import escape_mentions
 
-from link_rules import link_domains, strip_punctuation, visible_text
-from mention_rules import mention_count
+from link_rules import host_of, link_domains
+from word_rules import find_word, words_of
 
 def init_db(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE TABLE IF NOT EXISTS actions (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, rule TEXT NOT NULL)")
@@ -26,13 +28,16 @@ FLOOD_TIMEOUT = bot.setting("AUTOMOD_FLOOD_TIMEOUT", 300, type=int)
 MENTION_LIMIT = bot.setting("AUTOMOD_MENTION_LIMIT", 0, type=int)
 MENTION_TIMEOUT = bot.setting("AUTOMOD_MENTION_TIMEOUT", 300, type=int)
 LINK_POLICY = bot.setting("AUTOMOD_LINK_POLICY", "off").lower()
-LINK_DOMAINS = [d.lower() for d in bot.setting("AUTOMOD_LINK_DOMAINS", [], type=list)]
+LINK_DOMAINS = bot.setting("AUTOMOD_LINK_DOMAINS", [], type=list)
 NEW_MEMBER_HOURS = bot.setting("AUTOMOD_NEW_MEMBER_LINK_HOURS", 0, type=int)
 WORDS = [w.lower() for w in bot.setting("AUTOMOD_WORDS", [], type=list)]
 WORD_CHANNELS = [c.lower() for c in bot.setting("AUTOMOD_WORD_CHANNELS", [], type=list)]
 LOG_CHANNEL = bot.setting("AUTOMOD_LOG_CHANNEL", "")
 
 EXEMPT_PERMISSIONS = Permissions.MANAGE_MESSAGES
+LONGEST_TIMEOUT = 28 * 86400
+# A backlog message older than this is history people have long read, so it is left alone.
+CATCH_UP_SECONDS = 86400
 
 # user_id -> send times inside the flood window; memory only, a restart forgives everyone.
 _recent = defaultdict(deque)
@@ -40,16 +45,50 @@ _log_channel_id = None
 # user_id -> (read at, exempt) from the permissions route, used only while the bot cannot read the role table.
 _exempt_cache = {}
 EXEMPT_CACHE_SECONDS = 60
+# Ids of the latest messages checked as they arrived, so a replay of one is not judged twice.
+_checked_live = deque(maxlen=500)
+# channel id -> the name of the channel a thread hangs off, "" for anything that is no thread.
+_thread_parents = {}
+
+
+def listed_host(entry):
+    """The host an entry of the domain list means, however it was written; "" when it names none."""
+    host = host_of(entry).removeprefix("*.")
+    return "" if "*" in host or " " in host else host
 
 
 def domain_listed(host, listed):
-    return any(host == d or host.endswith("." + d) for d in listed)
+    return any((d := listed_host(entry)) and (host == d or host.endswith("." + d)) for entry in listed)
 
 
-def words_hit(text):
-    """The first listed word that appears as a whole word, or None; punctuation around a word does not hide it."""
-    tokens = {strip_punctuation(t) for t in visible_text(text).lower().split()}
-    return next((w for w in WORDS if w in tokens), None)
+def mention_count(text):
+    return len({at for at, _ in mentions_read(text)})
+
+
+def word_channels():
+    """The names in `AUTOMOD_WORD_CHANNELS`; `#chat` and `category/chat` both mean `chat`."""
+    return [entry.rsplit("/", 1)[-1].lstrip("#") for entry in WORD_CHANNELS]
+
+
+def settings_problem():
+    """Why a setting would leave a rule off or wrong, or None; checked at start so it is never silent."""
+    if LINK_POLICY not in ("off", "allow", "deny"):
+        return f"AUTOMOD_LINK_POLICY must be off, allow or deny, not {LINK_POLICY!r}"
+    if LINK_POLICY == "deny" and not LINK_DOMAINS:
+        return "AUTOMOD_LINK_POLICY is deny, so AUTOMOD_LINK_DOMAINS must name what to block"
+    if bad := [d for d in LINK_DOMAINS if not listed_host(d)]:
+        return f"AUTOMOD_LINK_DOMAINS has entries that are not domains: {', '.join(bad)}"
+    if FLOOD_MESSAGES > 0 and FLOOD_SECONDS < 1:
+        return "AUTOMOD_FLOOD_SECONDS must be at least 1"
+    counts = {"AUTOMOD_FLOOD_MESSAGES": FLOOD_MESSAGES, "AUTOMOD_MENTION_LIMIT": MENTION_LIMIT, "AUTOMOD_NEW_MEMBER_LINK_HOURS": NEW_MEMBER_HOURS}
+    if negative := [name for name, value in counts.items() if value < 0]:
+        return f"{', '.join(negative)} cannot be below 0"
+    timeouts = {"AUTOMOD_FLOOD_TIMEOUT": FLOOD_TIMEOUT, "AUTOMOD_MENTION_TIMEOUT": MENTION_TIMEOUT}
+    if wrong := [name for name, value in timeouts.items() if not 0 <= value <= LONGEST_TIMEOUT]:
+        return f"{', '.join(wrong)} must be between 0 and {LONGEST_TIMEOUT} seconds"
+    if unmatchable := [word for word in WORDS if not words_of(word).strip()]:
+        return f"AUTOMOD_WORDS has entries with no letters, digits or emoji: {', '.join(unmatchable)}"
+    return None
 
 
 def blocked_link(host):
@@ -95,7 +134,7 @@ def content_verdict(text, member, channel_name, now):
     bad = next((h for h in hosts if blocked_link(h)), None)
     if bad:
         return "link", f"{bad} is not allowed by the {LINK_POLICY} list", None
-    word = words_hit(text) if not WORD_CHANNELS or channel_name in WORD_CHANNELS else None
+    word = find_word(text, WORDS) if not WORD_CHANNELS or channel_name in word_channels() else None
     if word:
         return "word", "a listed word", None
     return None
@@ -111,13 +150,22 @@ async def write_modlog(text, *members):
     global _log_channel_id
     if not LOG_CHANNEL:
         return
-    if _log_channel_id is None:
-        _log_channel_id = await bot.space.find_channel_by_path(LOG_CHANNEL)
-    if _log_channel_id is None:
-        print(f"no log channel: nothing matches AUTOMOD_LOG_CHANNEL={LOG_CHANNEL!r}", flush=True)
-        return
     mentions = [member.mention() for member in members]
-    await bot.client.send(_log_channel_id, text, message_id=str(uuid.uuid4()), mentions=mentions)
+    message_id = str(uuid.uuid4())
+    for _ in range(2):
+        if _log_channel_id is None:
+            _log_channel_id = await bot.space.find_channel_by_path(LOG_CHANNEL)
+        if _log_channel_id is None:
+            print(f"no log channel: nothing matches AUTOMOD_LOG_CHANNEL={LOG_CHANNEL!r}", flush=True)
+            return
+        try:
+            await bot.client.send(_log_channel_id, text, message_id=message_id, mentions=mentions)
+            return
+        except ApiError as err:
+            if not is_not_found(err):
+                raise
+            # Deleted, perhaps made again under the same name: look it up once more.
+            _log_channel_id = None
 
 
 def _describe(member, channel_name, rule, reason, outcomes):
@@ -193,12 +241,26 @@ async def _subject(message):
     member = await bot.space.find_member(author_id)
     if member is None or await is_exempt(member, time.monotonic()):
         return None
-    channel = bot.space.channels.get(message.get("channel_id"))
-    return member, channel.name.lower() if channel else ""
+    return member, await _channel_name(message.get("channel_id"))
+
+
+async def _channel_name(channel_id):
+    """The channel's name in lower case; a thread goes by the channel it hangs off."""
+    channel = bot.space.channels.get(channel_id)
+    if channel is not None and not channel.is_thread:
+        return channel.name.lower()
+    if channel_id not in _thread_parents:
+        try:
+            parent = await bot.client.call("GET", f"/channels/{channel_id}/thread-parent")
+        except ApiError:
+            return ""
+        _thread_parents[channel_id] = (parent.get("parent_channel_name") or "").lower()
+    return _thread_parents[channel_id]
 
 
 @bot.event
 async def on_raw_message(message):
+    _checked_live.append(message.get("id"))
     subject = await _subject(message)
     found = subject and verdict(message, *subject, time.time())
     if found:
@@ -212,6 +274,21 @@ async def on_message_edited(event):
     found = subject and content_verdict(message.get("content") or "", *subject, time.time())
     if found:
         await enforce(message, *subject, *found)
+
+
+@bot.event
+async def on_message(message):
+    """Holds what was posted while the bot was away to the content rules; it removes, and times nobody out after the fact."""
+    if not bot.is_replay(message) or message.get("id") in _checked_live:
+        return
+    posted_at = (message.get("created_at") or 0) / 1000
+    if time.time() - posted_at > CATCH_UP_SECONDS:
+        return
+    subject = await _subject(message)
+    found = subject and content_verdict(message.get("content") or "", *subject, posted_at)
+    if found:
+        rule, reason, _timeout = found
+        await enforce(message, *subject, rule, f"{reason}, posted while I was away", None)
 
 
 def _count_actions(conn):
@@ -229,9 +306,21 @@ def rules_summary():
     if NEW_MEMBER_HOURS > 0:
         lines.append(f"- links from members who joined in the last {NEW_MEMBER_HOURS}h")
     if WORDS:
-        scope = f" in {', '.join(WORD_CHANNELS)}" if WORD_CHANNELS else ""
+        scope = f" in {', '.join(word_channels())}" if WORD_CHANNELS else ""
         lines.append(f"- words: {len(WORDS)} listed{scope}")
+        lines.extend(f"- there is no channel called {name}, so the word list does nothing there" for name in unknown_word_channels())
     return lines
+
+
+def unknown_word_channels():
+    known = {channel.name.lower() for channel in bot.space.channels.values()}
+    return [name for name in word_channels() if name not in known]
+
+
+@bot.event
+async def on_ready():
+    if WORDS and (unknown := unknown_word_channels()):
+        print(f"AUTOMOD_WORD_CHANNELS: no channel called {', '.join(unknown)}", flush=True)
 
 
 async def lift_refusal(invoker, target):
@@ -261,12 +350,12 @@ async def automod_cmd(ctx, sub: str, member: Member = None):
             await ctx.reply(refusal)
             return
         await bot.client.lift_member_timeout(member.id)
-        await write_modlog(f"automod: {ctx.author.mention()} lifted {member.mention()}'s timeout", ctx.author, member)
         await ctx.reply(f"{member.mention()} can speak again.", mentions=[member.mention()])
+        await write_modlog(f"automod: {ctx.author.mention()} lifted {member.mention()}'s timeout", ctx.author, member)
     else:
         p = bot.prefix
         await ctx.reply(style.usage_text(f"{p}automod lift @member"))
 
 
 if __name__ == "__main__":
-    bot.run_cli()
+    bot.run_cli(check=settings_problem)
