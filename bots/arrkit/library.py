@@ -9,6 +9,7 @@ from typing import Any, Callable
 from slimbots.chooser import Chooser, Pick
 from slimbots.limits import require_int, require_len
 from slimbots.text import escape_mentions
+from slimbots.web import ServiceUnreachable
 
 from .guard import UNREACHABLE, Guard
 from .service import AuthError
@@ -102,6 +103,8 @@ class Library:
             await self.core.add(item)
         except AuthError:
             return f"{self.core.SERVICE.name} rejected the bot's api key - an admin needs to fix it."
+        except ServiceUnreachable:
+            return f"could not add **{shown(item)}**: {self.core.SERVICE.name} is unavailable right now."
         except (*UNREACHABLE, RuntimeError) as err:
             reason = str(err) if isinstance(err, RuntimeError) else f"{self.core.SERVICE.name} did not accept it"
             return f"could not add **{shown(item)}**: {escape_mentions(reason)}."

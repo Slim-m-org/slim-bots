@@ -11,7 +11,7 @@ from types import SimpleNamespace
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import httpx  # noqa: E402
-from arrkit import history, library, poller, service, store  # noqa: E402
+from arrkit import arr, history, library, poller, service, store  # noqa: E402
 from slimbots.chooser import Chooser  # noqa: E402
 from arrkit.guard import Guard  # noqa: E402
 from arrkit.testkit import FakeApi, Harness, Patched, labels, newest_buttons  # noqa: E402
@@ -425,6 +425,23 @@ def test_a_failed_send_keeps_the_cursor_and_retries_without_repeating_what_lande
     asyncio.run(poller.history_poll_once(bot, core))
     assert [m["embeds"][0]["title"] for m in client.sent] == ["Downloaded: item 2 [HD]", "Downloaded: item 3 [HD]"]
     assert asyncio.run(bot.store.run(store.get_cursor)) == 3
+
+
+def test_a_poll_interval_of_zero_does_not_hammer_the_service():
+    settings = {"DEMO_URL": "http://demo:1", "DEMO_API_KEY": "k", "DEMO_POLL_SECONDS": 0}
+    configured = service.Service("demo", "/api")
+    configured.configure(SimpleNamespace(setting=lambda name, default=None, **_: settings.get(name, default)))
+    assert configured.poll_seconds == service.MIN_POLL_SECONDS
+
+
+def test_a_quality_profile_that_does_not_exist_is_refused_and_not_swapped_for_the_first():
+    api = FakeApi(**{"/qualityprofile": [{"id": 4, "name": "HD"}], "/rootfolder": [{"path": "/tv"}]})
+    try:
+        asyncio.run(arr.resolve_defaults(api, "demo", "Ultar", ""))
+    except RuntimeError as err:
+        assert "no quality profile called 'Ultar'" in str(err) and "HD" in str(err)
+    else:
+        raise AssertionError("a mistyped profile name was replaced by another profile")
 
 
 def test_the_poll_loop_stops_on_a_rejected_key_and_survives_an_outage():
