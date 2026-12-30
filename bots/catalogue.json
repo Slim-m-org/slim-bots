@@ -195,7 +195,7 @@
       "id": "seerr",
       "name": "Seerr",
       "summary": "Lets members ask for films and shows from your Seerr.",
-      "permissions": ["VIEW_CHANNEL", "SEND_MESSAGES", "MANAGE_ROLES"],
+      "permissions": ["VIEW_CHANNEL", "SEND_MESSAGES"],
       "settings": [
         {"name": "SLIMM_CHANNELS", "label": "Channel for requests", "required": true, "secret": false, "example": "", "kind": "channel"},
         {"name": "SEERR_URL", "label": "Address of your Seerr", "required": true, "secret": false, "example": "https://seerr.example.com"},

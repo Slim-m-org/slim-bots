@@ -3,8 +3,9 @@
 
 import asyncio
 
-from slimbots.testing import human, mentions_in, run_module_tests
-from test_bot import core, harness, process, message, seerr, seerr_api, setup
+from slimbots import Permissions
+from slimbots.testing import mentions_in, run_module_tests
+from test_bot import core, harness, may, process, message, seerr, seerr_api, setup
 
 import seerr_cog
 from arrkit.testkit import Patched
@@ -21,10 +22,8 @@ def answers(text, api, *, author="u1"):
 
 
 def approver_answers(text, api):
-    client = harness.setup(
-        members=[human("u1", "nick", "Nick", role_ids=["r-admin"]), human("u2", "amy", "Amy", role_ids=[])],
-        roles=[{"id": "r-admin", "name": "admin", "permissions": 1, "is_everyone": False}],
-    )
+    client = harness.setup()
+    may(client, "u1", Permissions.ADMINISTRATOR)
     seerr_cog.GUARD.cooldown._last.clear()
     with Patched(core, "api", api):
         process(message(text))

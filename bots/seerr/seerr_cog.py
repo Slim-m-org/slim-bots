@@ -95,7 +95,7 @@ async def run_pending(ctx):
 
 async def _approver_and_target(ctx, rest):
     """The member a link command names and the text after them, or None after saying what was wrong."""
-    refusal = await approvals.approver_refusal(ctx.bot, ctx.author.id, "link or unlink members")
+    refusal = await approvals.approver_refusal(ctx, "link or unlink members")
     if refusal:
         await ctx.reply_ephemeral(refusal, public_fallback="only approvers can do that.")
         return None

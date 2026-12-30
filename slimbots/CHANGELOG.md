@@ -62,6 +62,7 @@ They need this version. Their data stays as it is and nothing is posted a second
 - automod refuses to start with a rule that could never match, such as a list entry that is no domain.
 - starboard takes a highlight away when its message is deleted, and links to the message by itself.
 - modlog no longer keeps members' names in its own file.
+- seerr no longer needs the Manage roles permission to tell who may approve; you can take it away from its account.
 - jellyfin and music take `JELLYFIN_ALLOW_HTTP=1` for a Jellyfin on plain http in your own network.
 - sonarr, radarr, seerr, github-releases, modlog, roles and uptime-relay refuse more than one channel in `SLIMM_CHANNELS`. They used to start and post nowhere.
 

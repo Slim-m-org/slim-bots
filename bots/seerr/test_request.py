@@ -13,9 +13,9 @@ import approvals  # noqa: E402
 import seerr_cog  # noqa: E402
 import seerr_core as core  # noqa: E402
 from arrkit.testkit import Patched, labels, newest_buttons  # noqa: E402
-from test_bot import harness, request, seerr, seerr_api, setup  # noqa: E402
-from slimbots import ApiError  # noqa: E402
-from slimbots.testing import human, run_module_tests  # noqa: E402
+from test_bot import harness, may, request, seerr, seerr_api, setup  # noqa: E402
+from slimbots import ApiError, Permissions  # noqa: E402
+from slimbots.testing import run_module_tests  # noqa: E402
 from slimbots.web import ServiceUnreachable  # noqa: E402
 
 RESULTS = [
@@ -149,15 +149,12 @@ def test_the_default_user_stands_in_for_a_member_who_has_not_linked():
     assert api.headers[api.calls.index(api.posts()[0])] == {"x-api-user": "3"}
 
 
-def approval_setup(admin_ids=("u1",), with_roles=True):
-    """A pending request post on screen; `admin_ids` hold a role carrying the approver permission."""
-    members = [
-        {"id": "u1", "username": "nick", "display_name": "Nick", "is_bot": False, "is_webhook": False, "role_ids": ["r-admin"] if "u1" in admin_ids else []},
-        human("u2", "amy", "Amy", role_ids=[]),
-    ]
-    roles = [{"id": "r-admin", "name": "admin", "permissions": 1 << 15}, {"id": "r-all", "name": "everyone", "permissions": 4, "is_everyone": True}]
+def approval_setup():
+    """A pending request post on screen; u1 holds the approver permission and u2 does not."""
     seerr_cog.GUARD.cooldown._last.clear()
-    client = harness.setup(members=members, roles=roles if with_roles else None)
+    client = harness.setup()
+    may(client, "u1", Permissions.SEND_MESSAGES | Permissions.MANAGE_SERVER)
+    may(client, "u2", Permissions.SEND_MESSAGES)
     api = seerr_api()
     api.requests = [request(1, status=2, media_status=5)]
     with Patched(core, "api", api):
@@ -234,10 +231,11 @@ def test_a_member_without_the_permission_is_refused_and_nothing_changes():
     assert decisions(api) == [] and "only members with MANAGE_SERVER" in client.ephemerals[-1]["content"]
 
 
-def test_a_bot_that_cannot_read_roles_says_what_it_needs_and_approves_nothing():
-    client, api = approval_setup(with_roles=False)
+def test_nothing_is_approved_while_the_server_does_not_say_who_may():
+    client, api = approval_setup()
+    client.respond("GET", "/members/u1/permissions?channel_id=c1", ApiError(503))
     decide(client, api, f"{approvals.ID_PREFIX}approve:7", "u1")
-    assert decisions(api) == [] and "MANAGE_ROLES" in client.ephemerals[-1]["content"]
+    assert decisions(api) == [] and "only members with MANAGE_SERVER" in client.ephemerals[-1]["content"]
 
 
 def test_seerr_failing_the_approval_leaves_the_buttons_and_says_so():
@@ -325,12 +323,11 @@ def test_link_without_a_member_or_with_an_unknown_one_says_how_to_use_it():
     assert client.sent[-1]["content"].startswith("name a member first") and client.sent[-2]["content"].startswith("name a member first")
 
 
-def test_a_bot_that_cannot_read_roles_refuses_link_commands_and_says_what_it_needs():
-    client = harness.setup()
-    api = seerr_api()
-    api.users = USERS
+def test_no_link_is_made_while_the_server_does_not_say_who_may():
+    client, api = link_setup()
+    client.respond("GET", "/members/u1/permissions?channel_id=c1", ApiError(503))
     say(api, "!request link @amy amy")
-    assert "MANAGE_ROLES" in client.ephemerals[-1]["content"] and link_of("u2") is None
+    assert "only members with MANAGE_SERVER" in client.ephemerals[-1]["content"] and link_of("u2") is None
 
 
 if __name__ == "__main__":

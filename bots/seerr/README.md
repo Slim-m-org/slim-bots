@@ -37,7 +37,7 @@ An unlinked member is told to ask an approver, unless `SEERR_DEFAULT_USER_ID` na
 
 A new pending request is posted with Approve and Decline buttons.
 Pressing one, and running the link commands, needs the slim-m permission named by `SEERR_APPROVER_PERMISSION` (default `MANAGE_SERVER`; administrators pass every check).
-The check reads the member's roles, which needs the bot itself to hold `MANAGE_ROLES`, because slim-m only lists roles to a holder of that permission and `GET /me` answers only for the caller: without it the bot says so instead of guessing, and nobody can approve from the channel.
+The bot asks the server whether the member holds it in that channel, so it needs no permission of its own for this, and refuses when it gets no answer.
 The decision is made with the bot's Seerr key, so Seerr records the bot's account as the decider and the post names the member who pressed.
 
 ## Announcements
