@@ -28,7 +28,7 @@ SAMPLES = {
     },
     "message.pinned": {"channel_id": "c1", "message_id": "m1", "pinned_by": "u3", "pinned_at": 1800},
     "message.unpinned": {"channel_id": "c1", "message_id": "m1"},
-    "poll.voted": {"channel_id": "c1", "message_id": "m1", "options": [{"position": 0, "votes": 4}]},
+    "poll.voted": {"channel_id": "c1", "message_id": "m1", "options": [{"position": 0, "votes": 4}], "ended_at": 1900},
     "typing.started": {"channel_id": "c1", "user_id": "u4"},
     "typing.stopped": {"channel_id": "c1", "user_id": "u4"},
     "overwrite.changed": {"channel_id": "c1"},
@@ -38,6 +38,10 @@ SAMPLES = {
     "canvas.stroke_preview.updated": {
         "channel_id": "c1", "user_id": "u5", "object_id": "o3", "points": [[0, 0], [1, 1]], "ended": True,
     },
+    "voice.participant_joined": {"channel_id": "c1", "user_id": "u4"},
+    "voice.participant_left": {"channel_id": "c1", "user_id": "u4"},
+    "voice.screen_share_changed": {"channel_id": "c1", "user_id": "u4", "is_sharing_screen": True},
+    "canvas.object.edited": {"channel_id": "c1", "seq": 9, "op_id": "op4", "object_id": "o6", "props": {"text": "new"}},
     "canvas.object.moved": {"channel_id": "c1", "seq": 7, "op_id": "op2", "object_id": "o4", "x": 1, "y": 2, "w": 3, "h": 4},
     "canvas.object.reordered": {"channel_id": "c1", "seq": 8, "op_id": "op3", "object_id": "o5", "z_index": 12},
     "canvas.media_slot.changed": {

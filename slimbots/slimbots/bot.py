@@ -118,6 +118,10 @@ _CHANNEL_EVENT_FRAMES: dict[str, EventFrame] = {
     "canvas.objects.restored": ("on_canvas_objects_restored", ev.CanvasObjectsRestored),
     "canvas.cursor.moved": ("on_canvas_cursor_moved", ev.CanvasCursorMoved),
     "canvas.stroke_preview.updated": ("on_canvas_stroke_preview_updated", ev.CanvasStrokePreviewUpdated),
+    "voice.participant_joined": ("on_voice_join", ev.VoiceJoined),
+    "voice.participant_left": ("on_voice_leave", ev.VoiceLeft),
+    "voice.screen_share_changed": ("on_screen_share", ev.ScreenShareChanged),
+    "canvas.object.edited": ("on_canvas_object_edited", ev.CanvasObjectEdited),
     "canvas.object.moved": ("on_canvas_object_moved", ev.CanvasObjectMoved),
     "canvas.object.reordered": ("on_canvas_object_reordered", ev.CanvasObjectReordered),
     "canvas.media_slot.changed": ("on_canvas_media_slot_changed", ev.CanvasMediaSlotChanged),
@@ -732,6 +736,13 @@ class Bot:
             "GET /members/{id}/permissions instead",
         )
 
+    def _track_calls(self, kind: str, frame: dict[str, Any]) -> None:
+        """Never gated on `channels`: `voice.find_member` knows every call the bot can see."""
+        if kind == "voice.participant_joined":
+            self.voice._note_joined(frame["channel_id"], frame["user_id"])
+        elif kind == "voice.participant_left":
+            self.voice._note_left(frame["channel_id"], frame["user_id"])
+
     async def _apply_channel_frame(self, frame: dict[str, Any]) -> None:
         assert self.space is not None
         self.space.apply_channel_frame(frame)
@@ -804,6 +815,7 @@ class Bot:
         await self._track_channels(kind, frame)
         await self._track_roles(kind, frame)
         await self._track_members(kind, frame)
+        self._track_calls(kind, frame)
         if kind == "message.created":
             await self._route_message(frame)
         elif kind == "interaction.created":
@@ -814,11 +826,6 @@ class Bot:
                 self.background(dispatch, name=f"press-{frame.get('interaction_id', '?')}")
         elif kind == "connector.run":
             self.background(dispatch_run(self, self._runs, frame), name=f"run-{frame.get('run_id', '?')}")
-        elif kind == "voice.participant_joined":
-            # Never gated on self.channels - find_member() tracks every voice channel the bot can see.
-            self.voice._note_joined(frame["channel_id"], frame["user_id"])
-        elif kind == "voice.participant_left":
-            self.voice._note_left(frame["channel_id"], frame["user_id"])
         elif kind == "member.joined":
             # Special-cased, not a _GLOBAL_EVENT_FRAMES entry: on_member_join needs a resolved Member, which payload_cls(frame) cannot fetch.
             self._start_handler("on_member_join", self._dispatch_member_join, frame.get("user_id"))
