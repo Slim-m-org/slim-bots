@@ -72,7 +72,7 @@ async def post_entry(feed, entry, source_name, ping=""):
     except ApiError as err:
         if is_token_revoked(err):
             raise
-        raise PostFailed(f"could not post (http {err.status})") from err
+        raise PostFailed(f"could not post ({err})") from err
 
 
 def oldest_first(entries):

@@ -56,7 +56,7 @@ def offer_fallback(offer):
 
 
 def refusal_text(err):
-    cause = (err.reason or "missing permission") if is_forbidden(err) else f"http {err.status}"
+    cause = (err.reason or "missing permission") if is_forbidden(err) else str(err)
     return f"a post to the deals channel was refused ({cause}); check that I can send messages there."
 
 

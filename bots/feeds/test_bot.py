@@ -190,11 +190,21 @@ def test_a_refused_post_keeps_the_entry_for_retry_and_marks_the_feed():
     rig.client.respond("POST", "/channels/c1/messages", ApiError(403, {"error": "forbidden"}))
     with unittest.TestCase().assertLogs(feeds.bot.log, "WARNING") as logged:
         rig.poll()
-    assert [r.getMessage() for r in logged.records] == ["feed 1: could not post (http 403), trying later"]
+    assert [r.getMessage() for r in logged.records] == ["feed 1: could not post (HTTP 403: forbidden), trying later"]
     assert "could not post" in rig.sql(db.get_feed, 1)["last_error"]
     rig.client._responses.clear()
     rig.poll()
     assert rig.titles()[-1] == "One"
+
+
+def test_a_server_that_does_not_answer_is_named_so_and_not_http_none():
+    rig = Rig()
+    rig.serve(fixtures.rss_with(("g-0", "Zero", "x")))
+    rig.say(f"!feed add {URL}")
+    rig.serve(fixtures.rss_with(("g-1", "One", "x"), ("g-0", "Zero", "x")))
+    rig.client.respond("POST", "/channels/c1/messages", ApiError(None, "connection refused"))
+    rig.poll()
+    assert rig.sql(db.get_feed, 1)["last_error"] == "could not post (network error: connection refused)"
 
 
 def test_a_revoked_token_still_stops_the_bot():

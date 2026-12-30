@@ -150,7 +150,7 @@ async def draw_all():
         try:
             await draw(name, text)
         except ApiError as err:
-            status[name] = f"the canvas refused the update (http {err.status}); check that I can use the canvas"
+            status[name] = f"the canvas refused the update ({err}); check that I can use the canvas"
     last_poll[0] = time.time()
 
 
