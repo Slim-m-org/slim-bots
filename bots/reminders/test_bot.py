@@ -466,5 +466,35 @@ def test_due_checker_still_stops_on_a_revoked_token():
     assert died and is_token_revoked(reminders.bot._fatal_error)
 
 
+def test_a_full_list_of_long_reminders_still_fits_in_one_message():
+    client = setup()
+    conn = reminders.bot.store.connection
+    weekly = {"kind": "weekly", "weekday": 2, "hour": 9, "minute": 0, "tz": "America/Argentina/Buenos_Aires"}
+    for n in range(reminders.MAX_PENDING_PER_USER):
+        reminders.add_reminder(conn, f"r{n}", "c1", "u1", "m0", int(time.time()) + 3600 + n, "word\n" * 100, recur=weekly)
+    process(client, message("!reminders"))
+    reply = client.ephemerals[-1]["content"]
+    assert len(reply) <= 4000 and len(reply.splitlines()) == reminders.MAX_PENDING_PER_USER and "25. " in reply
+
+
+def test_a_deleted_accounts_reminders_and_timezone_are_removed():
+    setup()
+    every_hour("a", "u1")
+    every_hour("c", "u2")
+    reminders.set_timezone(reminders.bot.store.connection, "u1", "Europe/Berlin")
+    asyncio.run(feed_frame(reminders.bot, {"type": "member.removed", "user_id": "u1", "deleted": True}))
+    conn = reminders.bot.store.connection
+    assert [r[0] for r in conn.execute("SELECT id FROM reminders")] == ["c"]
+    assert conn.execute("SELECT COUNT(*) FROM user_prefs").fetchone()[0] == 0
+
+
+def test_a_deleted_channels_reminders_are_cancelled():
+    setup()
+    every_hour("a", "u1")
+    every_hour("b", "u1", channel_id="c2")
+    asyncio.run(feed_frame(reminders.bot, {"type": "channel.deleted", "channel_id": "c2"}))
+    assert open_count("u1") == 1
+
+
 if __name__ == "__main__":
     run_module_tests(globals())
