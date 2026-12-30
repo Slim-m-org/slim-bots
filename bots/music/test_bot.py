@@ -15,6 +15,7 @@ from slimbots.models import Channel
 from slimbots.permissions import Permissions
 from slimbots.testing import FakeAsyncClient, FakeAudioSource, FakeVoice, FakeVoiceSession, run_module_tests, wire_bot
 from slimbots.voice import VoiceError
+from slimbots.web import ServiceUnreachable
 
 REAL_BUILD_ARGS = player.build_ffmpeg_args
 PUBLIC_URL = "https://93.184.216.34/stream.mp3"
@@ -252,6 +253,52 @@ def test_a_stream_that_does_not_answer_is_refused_with_a_reason():
     setup()
     assert refusal("https://93.184.216.34/gone") == "that stream answered HTTP 404."
     assert refusal("https://93.184.216.34/refused") == "could not open that stream."
+
+
+def test_play_with_nothing_after_it_resumes_or_says_how_to_use_it():
+    client = setup(jellyfin=True)
+    scenario(client, "~play")
+    assert "give a song" in replies(client)[-1] and not music.bot.voice.sessions
+
+    client = setup()
+    scenario(client, "~play https://93.184.216.34/long.mp3", "~pause", "~play")
+    assert "resumed." in replies(client), replies(client)
+
+
+def test_jellyfin_being_down_is_said_to_whoever_asked():
+    client = setup(jellyfin=True)
+
+    async def down(*_args, **_kwargs):
+        raise ServiceUnreachable("jellyfin did not answer")
+
+    saved, music_core.search_tracks = music_core.search_tracks, down
+    try:
+        scenario(client, "~play some song")
+    finally:
+        music_core.search_tracks = saved
+    assert replies(client)[-1] == "jellyfin is unavailable right now."
+
+
+def test_a_call_that_is_slow_to_join_does_not_hold_up_another():
+    client = setup(member_channels={"u1": "v1", "u2": "v2"})
+
+    async def body():
+        held = asyncio.Event()
+        real = music.bot.voice.join
+
+        async def join(channel_id):
+            if channel_id == "v1":
+                await held.wait()
+            return await real(channel_id)
+
+        music.bot.voice.join = join
+        slow = asyncio.create_task(music.bot.process_message(message(f"~play {PUBLIC_URL}")))
+        await asyncio.wait_for(music.bot.process_message(message(f"~play {PUBLIC_URL}", author="u2", msg_id="m2")), 5)
+        assert "v2" in music_cog.active_sessions() and not slow.done()
+        held.set()
+        await slow
+
+    scenario(client, body)
 
 
 def test_play_replies_with_the_refusal_and_never_joins_the_call():
