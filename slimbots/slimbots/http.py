@@ -411,9 +411,9 @@ class AsyncClient:
         )
         return Attachment(response)
 
-    async def set_avatar(self, picture: PictureSource) -> None:
+    async def set_avatar(self, picture: PictureSource) -> Any:
         """Sets this account's picture from bytes or a path: a still image of at most 2 MiB; raises `PictureError`."""
-        await self._set_picture("avatar", picture)
+        return await self._set_picture("avatar", picture)
 
     async def clear_avatar(self) -> None:
         await self.call("DELETE", "/me/avatar")
@@ -425,10 +425,10 @@ class AsyncClient:
     async def clear_banner(self) -> None:
         await self.call("DELETE", "/me/banner")
 
-    async def _set_picture(self, kind: str, picture: PictureSource) -> None:
+    async def _set_picture(self, kind: str, picture: PictureSource) -> Any:
         data = await read_picture(picture)
         try:
-            await self.call("POST", f"/me/{kind}", raw_body=data, headers={"content-type": "application/octet-stream"})
+            return await self.call("POST", f"/me/{kind}", raw_body=data, headers={"content-type": "application/octet-stream"})
         except ApiError as err:
             if err.status not in (400, 413):
                 raise
