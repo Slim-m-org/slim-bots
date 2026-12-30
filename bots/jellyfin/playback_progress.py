@@ -3,7 +3,7 @@ The API key can act as any user; a linked member uses theirs, anyone else the sh
 
 from __future__ import annotations
 
-import sys
+import logging
 import time
 from datetime import datetime, timezone
 
@@ -15,6 +15,8 @@ TICKS_PER_SECOND = 10_000_000
 MIN_RESUME_SECONDS = 30
 NEAR_END_SECONDS = 60
 REPORT_EVERY_SECONDS = 30
+
+log = logging.getLogger("jellyfin")
 
 JELLYFIN_USER_ID = ""
 
@@ -60,7 +62,7 @@ async def startup_problem():
     except SharedAccountError as err:
         return str(err)
     except ServiceError as err:
-        print(f"could not check JELLYFIN_USER_ID yet, checking at first use: {err}", file=sys.stderr)
+        log.warning("could not check JELLYFIN_USER_ID yet, checking at first use: %s", err)
     return None
 
 
@@ -71,7 +73,7 @@ async def resolve_user_id():
     try:
         await check_shared_account()
     except SharedAccountError as err:
-        print(f"not using the shared account: {err}", file=sys.stderr)
+        log.warning("not using the shared account: %s", err)
         return None
     return JELLYFIN_USER_ID
 

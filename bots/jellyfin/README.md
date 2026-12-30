@@ -18,7 +18,8 @@ python3 bot.py
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 `Bot` owns `SLIMM_URL`, `SLIMM_BOT_TOKEN`, `SLIMM_CHANNELS` and `SLIMM_DB_PATH` (where this bot's own tables live); every `JELLYFIN_*` variable is read through `bot.setting()`.
 A missing `JELLYFIN_URL` or `JELLYFIN_API_KEY` is reported in the same start-up error as a missing `SLIMM_URL`.
-The Jellyfin side is the library's `JsonService` (`slimbots.jellyfin`), so a redirect never leaves the Jellyfin host and a plaintext `JELLYFIN_URL` is refused unless it is loopback.
+The Jellyfin side is the library's `JsonService` (`slimbots.jellyfin`), so a redirect never leaves the Jellyfin host.
+A plaintext `http` address is taken for this machine and for a Jellyfin container beside the bot (`http://jellyfin:8096`); `JELLYFIN_ALLOW_HTTP=1` allows one in your own network, and a public host always needs https.
 It is called at most once per `JELLYFIN_POLL_SECONDS` and cooldown-guarded from a command.
 
 The bot always holds a websocket connection.

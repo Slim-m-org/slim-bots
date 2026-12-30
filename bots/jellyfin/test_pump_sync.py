@@ -3,6 +3,7 @@
 Run directly: python3 test_pump_sync.py."""
 
 import asyncio
+import unittest
 from types import SimpleNamespace
 
 import pump_sync
@@ -252,17 +253,12 @@ def test_a_pause_in_the_last_moments_after_the_sound_ended_keeps_nothing_to_repl
     assert not rig.session._held and not rig.session._recent_chunks and playback.underruns == 0
 
 
-def test_underruns_left_unreported_are_printed_when_the_stream_stops():
-    lines = []
-    session = SimpleNamespace(title="Film", _underruns_unreported=4)
-    saved = getattr(stream_session, "print", None)
-    stream_session.print = lambda text, **_: lines.append(text)
-    try:
+def test_underruns_left_unreported_are_logged_when_the_stream_stops():
+    session = SimpleNamespace(_underruns_unreported=4)
+    with unittest.TestCase().assertLogs("jellyfin") as logged:
         stream_session.WatchSession._report_unreported_underruns(session)
         stream_session.WatchSession._report_unreported_underruns(session)
-    finally:
-        del stream_session.print
-    assert len(lines) == 1 and "4 time" in lines[0]
+    assert len(logged.output) == 1 and "4 time" in logged.output[0]
 
 
 def test_steady_playback_counts_no_underruns():
@@ -278,18 +274,18 @@ def test_a_pause_and_resume_count_no_underrun():
 
 
 def test_underruns_are_reported_at_most_once_per_interval():
-    lines, clock = [], [100.0]
+    clock = [100.0]
     session = session_noting_underruns(_audio_source=SimpleNamespace(queued_duration=0.0))
     saved_time = stream_session.time
     stream_session.time = SimpleNamespace(monotonic=lambda: clock[0])
-    stream_session.print = lambda text, **_: lines.append(text)
     try:
-        for step in (0, 1, 2, 31):
-            clock[0] = 100.0 + step
-            stream_session.WatchSession._note_underrun(session)
+        with unittest.TestCase().assertLogs("jellyfin") as logged:
+            for step in (0, 1, 2, 31):
+                clock[0] = 100.0 + step
+                stream_session.WatchSession._note_underrun(session)
     finally:
         stream_session.time = saved_time
-        del stream_session.print
+    lines = logged.output
     assert len(lines) == 2 and "1 time" in lines[0] and "3 time" in lines[1], lines
 
 

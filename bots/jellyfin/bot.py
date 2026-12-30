@@ -3,10 +3,9 @@
 Split per docs/framework.md: this is the entry point and the poll loop, jellyfin_core.py holds the rest."""
 
 import asyncio
-import sys
 
 from slimbots import ApiError, Bot, style
-from slimbots.http import is_refusal, is_token_revoked
+from slimbots.http import is_token_revoked
 
 import accounts
 import jellyfin_core
@@ -40,16 +39,16 @@ async def upload_poster(poster_item_id):
 
 
 async def send_post(entry):
-    """The title rides once: as the embed when a poster attachment carries the post, else as plain text."""
+    """The title rides once: as the embed when a poster attachment carries the post, else as plain text.
+    False when the channel takes no posts right now, so this one is for a later cycle."""
     assert bot.client is not None, "send_post runs only once connected"
     attachment_id = await upload_poster(entry["poster_item_id"])
     channel_id = jellyfin_core.target_channel(bot, entry.get("library_id"))
     text = jellyfin_core.render_text(entry)
     if not attachment_id:
-        await bot.client.send(channel_id, text, message_id=entry["message_id"])
-        return
+        return await bot.client.deliver(channel_id, text, message_id=entry["message_id"])
     embed = jellyfin_core.render_embed(entry)
-    await bot.client.send(
+    return await bot.client.deliver(
         channel_id, "", message_id=entry["message_id"], attachment_ids=[attachment_id],
         **style.send_kwargs(embed, text),
     )
@@ -61,11 +60,6 @@ async def bootstrap():
         return
     plan = await jellyfin_core.bootstrap_plan()
     await bot.store.run(jellyfin_core.apply_bootstrap, plan)
-
-
-def refused_for_good(err):
-    """slim-m refused the post itself. A 403 or 404 is about the channel, which an admin can put right, so that post waits."""
-    return is_refusal(err) and err.status not in (403, 404)
 
 
 @bot.every(lambda: jellyfin_core.JELLYFIN_POLL_SECONDS, name="jellyfin-poll", fatal=(jellyfin_core.JellyfinAuthError,), before=bootstrap)
@@ -84,31 +78,15 @@ async def poll_once():
         newest = max(item["DateCreated"] for item in excluded)
         await bot.store.run(jellyfin_core.advance_cursor, jellyfin_core.cursor_below_unsent(newest, postable))
     waiting = []  # items of posts left for a later cycle, which the cursor must not pass
-    closed = set()  # channels that refused a post in this cycle
+    closed = set()  # channels that took no post in this cycle
     for index, entry in enumerate(posts):
         channel_id = jellyfin_core.target_channel(bot, entry.get("library_id"))
         entry_items = [by_id[i] for i in entry["item_ids"] if i in by_id]
-        if channel_id in closed:
+        if channel_id in closed or not await send_post(entry):
+            closed.add(channel_id)
             waiting += entry_items
             continue
-        try:
-            await send_post(entry)
-        except ApiError as err:
-            if is_token_revoked(err):
-                raise
-            if refused_for_good(err):
-                print(f"slim-m refused the post {entry['title']!r}, skipping it: {err}", file=sys.stderr)
-                await bot.store.run(jellyfin_core.mark_posted, entry["item_ids"], quiet=True)
-            elif is_refusal(err):
-                print(f"no post in {channel_id} for now, will retry next cycle: {err}", file=sys.stderr)
-                closed.add(channel_id)
-                waiting += entry_items
-                continue
-            else:
-                print(f"send failed, will retry next cycle: {err}", file=sys.stderr)
-                break
-        else:
-            await bot.store.run(jellyfin_core.mark_posted, entry["item_ids"], items=entry_items)
+        await bot.store.run(jellyfin_core.mark_posted, entry["item_ids"], items=entry_items)
         later = [by_id[i] for post in posts[index + 1:] for i in post["item_ids"] if i in by_id]
         await bot.store.run(jellyfin_core.advance_cursor, jellyfin_core.cursor_below_unsent(entry["max_created"], waiting + later))
 
@@ -124,4 +102,4 @@ def check_shared_account():
 
 
 if __name__ == "__main__":
-    bot.run_cli(check=(jellyfin_core.check_jellyfin_config, check_shared_account))
+    bot.run_cli(check=(jellyfin_core.check_jellyfin_config, lambda: jellyfin_core.channel_problem(bot), check_shared_account))

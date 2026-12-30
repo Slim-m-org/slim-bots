@@ -3,10 +3,10 @@
 
 import asyncio
 import contextlib
-import io
 import subprocess
 import sys
 import time
+import unittest
 import urllib.parse
 from types import SimpleNamespace
 
@@ -478,8 +478,7 @@ async def test_a_paused_still_is_never_replaced_by_the_loading_screen(rig, jelly
 
 @scenario(choice="off", ready=True)
 async def test_artwork_is_asked_for_once_a_title_and_its_absence_logged_once(rig, jellyfin):
-    log = io.StringIO()
-    with contextlib.redirect_stderr(log):
+    with unittest.TestCase().assertLogs("jellyfin") as logged:
         for _ in range(3):
             shown = len(rig.screens)
             await rig.session._publish()
@@ -487,7 +486,7 @@ async def test_artwork_is_asked_for_once_a_title_and_its_absence_logged_once(rig
             await until(lambda: len(rig.screens) > shown + 2)
             screen.cancel()
     assert jellyfin.images == 2, "the backdrop, then the poster, once between them"
-    assert log.getvalue().count("\n") == 1 and "no artwork for 'film'" in log.getvalue(), log.getvalue()
+    assert len(logged.output) == 1 and "no artwork" in logged.output[0], logged.output
 
 
 class Undrawable:
