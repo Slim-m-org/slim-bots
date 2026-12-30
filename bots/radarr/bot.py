@@ -12,7 +12,7 @@ from slimbots import Bot  # noqa: E402
 
 import radarr_core  # noqa: E402
 
-bot = Bot(prefix="!", require_channels=True, default_data_path="radarr.db", store_migrate=radarr_core.init_db)
+bot = Bot(prefix="!", one_channel=True, default_data_path="radarr.db", store_migrate=radarr_core.init_db)
 radarr_core.configure(bot)
 bot.load_extension("radarr_cog")
 

@@ -24,7 +24,7 @@ class Service:
         prefix = self.name.upper()
         self.url = (bot.setting(f"{prefix}_URL", required=True) or "").rstrip("/")
         self.key = bot.setting(f"{prefix}_API_KEY", required=True) or ""
-        self.poll_seconds = max(MIN_POLL_SECONDS, bot.setting(f"{prefix}_POLL_SECONDS", 60, type=int))
+        self.poll_seconds = bot.setting(f"{prefix}_POLL_SECONDS", 60, type=int, minimum=MIN_POLL_SECONDS)
         self.allow_http = bot.setting(f"{prefix}_ALLOW_HTTP", False, type=bool)
 
     def problem(self):

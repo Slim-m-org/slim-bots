@@ -1,10 +1,6 @@
 """The poll wiring: fatal on a rejected key or revoked token, otherwise retry next cycle."""
 
-import asyncio
-import sys
-
-from slimbots import ApiError, style
-from slimbots.http import is_token_revoked
+from slimbots import style
 from slimbots.text import escape_mentions
 
 from . import history, store
@@ -12,11 +8,12 @@ from .service import AuthError
 
 
 async def send_history_post(bot, post):
+    """False when the channel takes no posts right now, so this one is for the next cycle."""
     assert bot.client is not None, "send_history_post runs only once connected"
     text = history.render_text(post)
     embed = style.card(history.STYLES[post["kind"]], title=text)
     safe = escape_mentions(text)
-    await bot.client.send(bot.channel, safe, message_id=post["message_id"], **style.send_kwargs(embed, safe))
+    return await bot.client.deliver(bot.channel, safe, message_id=post["message_id"], **style.send_kwargs(embed, safe))
 
 
 async def history_poll_once(bot, core):
@@ -30,12 +27,7 @@ async def history_poll_once(bot, core):
         return
     events = await bot.store.run(core.plan_events, records)
     for post in core.build_posts(events):
-        try:
-            await send_history_post(bot, post)
-        except ApiError as err:
-            if is_token_revoked(err):
-                raise
-            print(f"send failed, will retry next cycle: {err}", file=sys.stderr)
+        if not await send_history_post(bot, post):
             return
         await bot.store.run(store.mark_announced, post["marks"])
     await bot.store.run(store.advance_cursor, records[-1]["id"])

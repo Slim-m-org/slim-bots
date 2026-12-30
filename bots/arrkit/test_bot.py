@@ -427,11 +427,20 @@ def test_a_failed_send_keeps_the_cursor_and_retries_without_repeating_what_lande
     assert asyncio.run(bot.store.run(store.get_cursor)) == 3
 
 
-def test_a_poll_interval_of_zero_does_not_hammer_the_service():
-    settings = {"DEMO_URL": "http://demo:1", "DEMO_API_KEY": "k", "DEMO_POLL_SECONDS": 0}
-    configured = service.Service("demo", "/api")
-    configured.configure(SimpleNamespace(setting=lambda name, default=None, **_: settings.get(name, default)))
-    assert configured.poll_seconds == service.MIN_POLL_SECONDS
+def test_a_poll_interval_of_zero_stops_the_bot_at_start_and_is_named():
+    settings = {"DEMO_URL": "http://demo:1", "DEMO_API_KEY": "k", "DEMO_POLL_SECONDS": "0"}
+    os.environ.update(settings)
+    demo = Bot()
+    try:
+        service.Service("demo", "/api").configure(demo)
+        demo.run_cli(logs=False)
+    except SystemExit as stop:
+        assert "DEMO_POLL_SECONDS must be at least 15" in str(stop)
+    else:
+        raise AssertionError("the bot started and polls without a pause")
+    finally:
+        for name in settings:
+            del os.environ[name]
 
 
 def test_a_quality_profile_that_does_not_exist_is_refused_and_not_swapped_for_the_first():

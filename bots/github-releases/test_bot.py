@@ -201,9 +201,29 @@ def test_malformed_json_and_a_rate_limit_do_not_raise_and_set_the_next_wait():
     assert rig.client.sent == []
 
 
-def test_the_poll_interval_is_never_under_a_minute():
-    assert releases.clamp_poll(5) == 60
-    assert releases.clamp_poll(600) == 600
+def test_a_release_the_channel_does_not_take_is_posted_once_it_does():
+    rig = Rig()
+    rig.serve(R_OLD)
+    rig.poll()
+    rig.serve(R_CLIENT, R_OLD, etag='W/"2"')
+    rig.client.respond("POST", "/channels/c1/messages", ApiError(403, {"error": "insufficient permissions"}))
+    rig.poll()
+    rig.client.respond("POST", "/channels/c1/messages", {"id": "m1", "seq": 1})
+    for _ in range(3):
+        rig.poll()
+    refused, posted = rig.client.sent
+    assert refused["id"] == posted["id"]
+
+
+def test_a_release_the_server_refuses_for_its_text_does_not_hold_up_the_next_one():
+    rig = Rig()
+    rig.serve(R_OLD)
+    rig.poll()
+    rig.serve(R_CLIENT, R_OLD, etag='W/"2"')
+    rig.client.respond("POST", "/channels/c1/messages", ApiError(400, {"error": "bad content"}))
+    rig.poll()
+    rig.poll()
+    assert len(rig.client.sent) == 1
 
 
 def test_startup_refuses_without_a_repo_to_watch():

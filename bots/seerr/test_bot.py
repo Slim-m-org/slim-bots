@@ -13,6 +13,7 @@ import seerr_cog  # noqa: E402
 import seerr_core as core  # noqa: E402
 from arrkit.service import AuthError  # noqa: E402
 from arrkit.testkit import FakeApi, Harness, Patched  # noqa: E402
+from slimbots import ApiError  # noqa: E402
 from slimbots.testing import run_module_tests  # noqa: E402
 
 harness = Harness(seerr.bot, core.init_db)
@@ -164,7 +165,7 @@ def test_a_failed_send_retries_without_repeating_what_landed():
     async def flaky(*args, **kwargs):
         attempts.append(1)
         if len(attempts) == 2:
-            raise seerr.ApiError(500, "boom")
+            raise ApiError(500, "boom")
         return await real_send(*args, **kwargs)
 
     client.send = flaky
