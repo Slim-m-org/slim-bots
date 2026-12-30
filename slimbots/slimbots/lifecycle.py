@@ -10,7 +10,7 @@ from typing import Any, Awaitable, Callable
 
 from websockets.exceptions import WebSocketException
 
-from .http import ApiError, is_token_revoked
+from .http import ApiError, is_forbidden, is_token_revoked
 from .web import ServiceError
 
 log = logging.getLogger(__name__)
@@ -64,6 +64,16 @@ async def guard_dispatch(
         else:
             log_failure(log, err, "unhandled error in %s", getattr(func, "__qualname__", None) or repr(func))
         return None
+
+
+def refusal_words(err: BaseException) -> str | None:
+    """What a member reads when the server refused something the bot did for them, naming the permission the bot lacks; else None."""
+    if not isinstance(err, ApiError) or not is_forbidden(err):
+        return None
+    if err.missing:
+        names = ", ".join(name.replace("_", " ").capitalize() for name in err.missing)
+        return f"I can't do that: my account is missing a permission ({names})."
+    return f"I can't do that: {err.reason or 'missing permission'}"
 
 
 @dataclass

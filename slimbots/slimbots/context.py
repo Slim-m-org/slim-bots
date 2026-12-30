@@ -55,6 +55,19 @@ class _Typing:
             await self._pulse()
 
 
+async def permissions_of(bot: Bot, user_id: str, channel_id: str | None) -> int:
+    """A member's effective bits in `channel_id`, zero when they cannot be read, so a check that fails to ask refuses."""
+    if channel_id is None or bot.space is None:
+        return Permissions.NONE
+    try:
+        return await bot.space.permissions_in(user_id, channel_id)
+    except (ApiError, KeyError, TypeError, ValueError) as err:
+        if is_token_revoked(err):
+            raise
+        log.warning("could not read %s's permissions in %s: %s", user_id, channel_id, err)
+        return Permissions.NONE
+
+
 class Context:
     """One invocation of one command."""
 
@@ -137,16 +150,7 @@ class Context:
 
     async def author_permissions(self, channel_id: str | None = None) -> int:
         """The author's effective bits in `channel_id` (default: this command's channel), zero when they cannot be read."""
-        target = channel_id or self.channel_id
-        if target is None or self.bot.space is None:
-            return Permissions.NONE
-        try:
-            return await self.bot.space.permissions_in(self.author.id, target)
-        except (ApiError, KeyError, TypeError, ValueError) as err:
-            if is_token_revoked(err):
-                raise
-            log.warning("could not read %s's permissions in %s: %s", self.author.id, target, err)
-            return Permissions.NONE
+        return await permissions_of(self.bot, self.author.id, channel_id or self.channel_id)
 
     async def author_can(self, permission: int, channel_id: str | None = None) -> bool:
         """Whether the author holds `permission` in `channel_id` (default: this command's channel); False when it cannot be checked."""

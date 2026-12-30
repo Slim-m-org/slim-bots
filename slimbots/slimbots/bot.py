@@ -29,7 +29,7 @@ from .exceptions import CommandError, CommandNotFound, MissingPermissions
 from .gateway import Gateway
 from .interactions import ButtonHandler, ButtonRoutes, dispatch_press, dispatch_ui
 from .http import ApiError, AsyncClient, is_forbidden, is_token_revoked
-from .lifecycle import Periodic, guard_dispatch, log_failure, run_periodic, run_with_shutdown
+from .lifecycle import Periodic, guard_dispatch, log_failure, refusal_words, run_periodic, run_with_shutdown
 from .logs import name_nameless, setup_logging
 from .models import Member
 from .outage import Outage, server_restarted
@@ -172,16 +172,6 @@ def _start_refusal(problems: list[str]) -> str:
     if len(problems) == 1:
         return problems[0]
     return "\n- ".join(["this bot cannot start until these are put right:", *problems])
-
-
-def _refused_by_server(err: ApiError) -> str:
-    """What a member reads when the server refused something a command did; the permission the bot lacks, when it is named."""
-    if not is_forbidden(err):
-        return UNEXPECTED_ERROR_REPLY
-    if err.missing:
-        names = ", ".join(name.replace("_", " ").capitalize() for name in err.missing)
-        return f"I can't do that: my account is missing a permission ({names})."
-    return f"I can't do that: {err.reason or 'missing permission'}"
 
 
 class Bot:
@@ -826,7 +816,7 @@ class Bot:
             if is_token_revoked(err):
                 raise
             log_failure(log, err, "command `%s` in channel %s stopped", command.name, ctx.channel_id)
-            await self._reply_refusal(ctx, _refused_by_server(err))
+            await self._reply_refusal(ctx, refusal_words(err) or UNEXPECTED_ERROR_REPLY)
             await self._dispatch_event("on_command_error", ctx, err)
         except Exception as err:
             log.error("unhandled error in command `%s`", command.name, exc_info=err)

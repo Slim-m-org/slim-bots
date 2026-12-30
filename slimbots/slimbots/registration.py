@@ -46,16 +46,23 @@ MAX_USAGE_LEN = 80
 def registration_body(prefix: str, commands: list[Command]) -> dict[str, Any]:
     """Every registered name and alias as its own composer entry; a group still counts as just one.
     A name the server would refuse is left out with a warning, so one bad alias cannot stop the whole registration."""
-    entries = []
+    entries: list[dict[str, Any]] = []
+    left_out: list[str] = []
     seen: set[str] = set()
     for command in commands:
         for name in command.names:
-            if len(entries) >= MAX_REGISTERED_COMMANDS:
-                break
             if not _registrable(name, seen):
+                continue
+            if len(entries) >= MAX_REGISTERED_COMMANDS:
+                left_out.append(name)
                 continue
             seen.add(name.lower())
             entries.append(_entry(command, name))
+    if left_out:
+        log.warning(
+            "the server lists %d command names per bot; these are not registered and cannot get a private answer: %s",
+            MAX_REGISTERED_COMMANDS, ", ".join(left_out),
+        )
     return {"prefix": prefix, "commands": entries}
 
 
