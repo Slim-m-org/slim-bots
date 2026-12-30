@@ -14,6 +14,7 @@ REQUIRED_FILES = ("test_bot.py", "README.md", "requirements.txt")
 
 # Feature pattern in bot source -> first slim-m release that provides it (see slimbots/CHANGELOG.md).
 FEATURES: tuple[tuple[str, str, tuple[int, ...]], ...] = (
+    (r"\.try_send\(|\bbot\.log\b", "client.try_send and bot.log", (0, 32, 0)),
     (r"\bmentions\s*=|\.deliver\(|\b(?:delivery_id|is_refusal|limit_mentions|written_mentions)\b|\.reset_cooldown\(", "mentions=, client.deliver and reset_cooldown", (0, 30, 0)),
     (r"(?s)\bset_watch_session\(.{0,400}?\bplayer\s*=|\.seek_control\b", "set_watch_session player and bot.seek_control", (0, 28, 0)),
     (r"\.has_canvas\b|\.hosts_call\b|\.is_thread\b|\b(?:canvas|voice)_enabled\b", "Channel.has_canvas, hosts_call and the canvas and call flags", (0, 27, 0)),
