@@ -121,9 +121,9 @@ pip install -r requirements.txt
 SLIMM_URL=https://your.space SLIMM_BOT_TOKEN=slimbot_... python3 bot.py
 ```
 
-A bot token is minted by an admin in the Bots section of Space settings, is
-shown once, and does not rotate. A `401` is terminal: it means the token was
-revoked, so exit rather than retrying.
+An admin makes a bot's token in Space settings, Bots.
+It is shown once; "Re-issue token" there makes a new one and ends the old one.
+A `401` is final: the token was revoked or re-issued, so exit rather than retrying.
 
 ## Shipping a bot
 

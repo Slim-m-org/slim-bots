@@ -17,10 +17,11 @@ Keep your own bot in your own repository if it is not meant to be maintained her
 ## 2. Make the account and the token
 
 An admin opens Space settings, then Bots, and creates a bot.
-The token is shown once and does not rotate, so put it straight into the secret store you will run the bot from.
+The token is shown once, so put it straight into the secret store you will run the bot from.
+If it is lost, "Re-issue token" on the bot makes a new one and ends the old one.
 Treat it as a password: a bot is a member of the Space, and whoever holds the token acts as that member.
 
-A `401` from the server means the token was revoked.
+A `401` from the server means the token was revoked or re-issued.
 The framework exits on it rather than retrying, which is the behaviour you want.
 
 ## 3. Give it the permissions it needs, and no more
