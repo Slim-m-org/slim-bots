@@ -18,6 +18,7 @@ import track_prefs
 import tracks
 
 MAX_ITEMS_PER_POLL = 500
+MIN_POLL_SECONDS = 15
 PAGE_SIZE = 200
 OVERVIEW_MAX_CHARS = 220
 # Named so a CDN in front of either server can tell this apart from a browser.
@@ -128,7 +129,7 @@ def configure(bot):
     JELLYFIN_API_KEY = bot.setting("JELLYFIN_API_KEY", required=True) or ""
     JELLYFIN_ITEM_TYPES = bot.setting("JELLYFIN_ITEM_TYPES", ["Movie", "Episode"], type=list)
     JELLYFIN_LIBRARY_IDS = bot.setting("JELLYFIN_LIBRARY_IDS", [], type=list)
-    JELLYFIN_POLL_SECONDS = bot.setting("JELLYFIN_POLL_SECONDS", 300, type=int)
+    JELLYFIN_POLL_SECONDS = max(MIN_POLL_SECONDS, bot.setting("JELLYFIN_POLL_SECONDS", 300, type=int))
     JELLYFIN_BATCH_THRESHOLD = bot.setting("JELLYFIN_BATCH_THRESHOLD", 3, type=int)
     JELLYFIN_LIBRARY_ROUTES = parse_library_routes(bot.setting("JELLYFIN_LIBRARY_ROUTES", "") or "")
     JELLYFIN_EXCLUDE_GENRES = {g.lower() for g in bot.setting("JELLYFIN_EXCLUDE_GENRES", [], type=list)}

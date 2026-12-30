@@ -8,17 +8,21 @@ import sqlite3
 os.environ.setdefault("JELLYFIN_URL", "https://fake-jellyfin.invalid")
 os.environ.setdefault("JELLYFIN_API_KEY", "fake-key")
 
+import accounts
 import bot as jellyfin
+import jellyfin_core as core
 import picker
 import playback_progress
 import pipeline
 import stream_session
 import session_registry
+import track_prefs
 import watch_cog
 from slimbots import ApiError, Permissions, Store, media
 from slimbots.models import Channel
 from slimbots.testing import FakeAsyncClient, FakeAudioSource, FakeVideoSource, FakeVoice, FakeVoiceSession, human, run_module_tests, wire_bot
 from slimbots.voice import VoiceError
+from slimbots.web import ServiceUnreachable
 
 def asynced(fn):
     """Wraps a sync fake as the coroutine function the real call became."""
@@ -639,6 +643,42 @@ def test_a_refused_command_answers_privately_and_stays():
         assert _deleted(client) == []
     finally:
         session_registry.clear()
+
+
+def test_an_answer_to_a_deleted_command_is_not_posted_in_the_channel():
+    client = setup_with_voice()
+    client.respond("POST", "/channels/c1/ephemeral-messages", ApiError(404, {"error": "message not found"}))
+    for command in ("!np", "!jellyfin account", "!jellyfin unlink", "!jellyfin link cancel"):
+        process(client, message(command))
+    assert client.sent == [], client.sent
+
+
+def test_a_member_whose_account_is_deleted_is_forgotten():
+    setup()
+    store = jellyfin.bot.store
+    asyncio.run(store.run(accounts.set_link, "u1", "jf-1", "nick", True))
+    asyncio.run(store.run(track_prefs.remember, "u1", audio="eng"))
+    handler = jellyfin.bot._listeners["on_member_deleted"][0]
+    asyncio.run(handler({"user_id": "u1"}))
+    assert asyncio.run(store.run(accounts.get_link, "u1")) is None
+    assert asyncio.run(store.run(track_prefs.get, "u1")) == (None, None)
+
+
+def test_jellyfin_being_down_is_said_to_whoever_asked():
+    async def down(*_args, **_kwargs):
+        raise ServiceUnreachable("jellyfin did not answer")
+
+    saved = core.watch_search, core.search_items, core.items_since
+    core.watch_search, core.search_items, core.items_since = down, down, down
+    try:
+        for command in ("!watch dune", "!jellyfin search dune", "!jellyfin recent"):
+            client = setup_with_voice()
+            core._command_cooldown._last.clear()
+            process(client, message(command))
+            said = [m["content"] for m in client.sent + client.ephemerals]
+            assert said and "unavailable" in said[-1], (command, said)
+    finally:
+        core.watch_search, core.search_items, core.items_since = saved
 
 
 def test_an_answer_the_server_refuses_to_keep_private_still_reaches_the_channel():

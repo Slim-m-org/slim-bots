@@ -11,6 +11,7 @@ import stream_session
 from test_bot import jellyfin, message, movie_for_watch, process, asynced
 from test_panel import client_in_call, episode_for_watch, labels, started_session
 from test_resume import Patched, press_button, settle
+from slimbots.web import ServiceUnreachable
 from slimbots.testing import run_module_tests
 
 
@@ -156,6 +157,18 @@ def test_someone_else_pressing_the_choice_is_refused_privately():
         click("jfp:sel:0", user_id="u9")
     assert client.ephemerals[-1]["content"].startswith("only ")
     assert not client.acks and session_registry.live_sessions() == {}
+
+
+def test_jellyfin_going_down_while_a_series_is_opened_is_said_in_the_chooser():
+    async def down(*_args, **_kwargs):
+        raise ServiceUnreachable("jellyfin did not answer")
+
+    client = client_in_call()
+    with searching([series(), series("Other", "s2")]), Patched((jellyfin_core, "series_seasons", down)):
+        start_watch(client)
+        click("jfp:sel:0")
+    assert "unavailable" in client.edited[-1]["content"]
+    assert client.component_edits[-1]["components"] == []
 
 
 def test_cancel_clears_the_buttons():

@@ -14,6 +14,7 @@ from slimbots.web import ServiceError, ServiceHTTPError
 import jellyfin_core
 import playback_progress
 import quick_connect
+import track_prefs
 
 POLL_SECONDS = 5.0
 CODE_LIFETIME_SECONDS = 300.0
@@ -95,6 +96,13 @@ def remove_link(conn, slimm_user_id):
     return removed > 0
 
 
+def forget_member(conn, slimm_user_id):
+    """Drops everything kept for a deleted account, and any link still waiting for its code."""
+    _flows.pop(slimm_user_id, None)
+    track_prefs.forget(conn, slimm_user_id)
+    remove_link(conn, slimm_user_id)
+
+
 async def user_for(bot, slimm_user_id):
     """The Jellyfin user id to read and write for this member: their link, else the shared account."""
     link = await bot.store.run(get_link, slimm_user_id) if slimm_user_id else None
@@ -103,11 +111,18 @@ async def user_for(bot, slimm_user_id):
     return await playback_progress.resolve_user_id()
 
 
+def _command_deleted(err):
+    """The member deleted what they typed, so there is nobody to answer privately."""
+    return err.status == 404 and err.reason == "message not found"
+
+
 async def _tell(ctx, text, fallback):
     """Answers privately; a server without private replies gets the name-free `fallback` in the channel."""
     try:
         await ctx.reply_ephemeral(text)
     except ApiError as err:
+        if _command_deleted(err):
+            return
         if err.status not in (404, 405):
             raise
         await ctx.reply(fallback)
@@ -148,6 +163,8 @@ async def run_start(ctx):
             "Only enter a code you asked for yourself."
         )
     except ApiError as err:
+        if _command_deleted(err):
+            return
         if err.status not in (404, 405):
             raise
         await ctx.reply("this server cannot send private replies, and the code has to stay private, so linking is not available here.")

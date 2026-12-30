@@ -39,14 +39,6 @@ def _names(bot, channel_ids):
     return ", ".join(bot.space.channel_label(channel_id) for channel_id in channel_ids)
 
 
-def _invoker_can_view(ctx, channel_id):
-    """A stopgap until slimbots can check a member's view in one channel: public, the channel typed in, or an administrator."""
-    if channel_id == ctx.channel_id or ctx.author.has_permission(Permissions.ADMINISTRATOR):
-        return True
-    channel = ctx.bot.space.channels.get(channel_id)
-    return channel is not None and channel.restricted is False
-
-
 async def resolve_session(ctx):
     """The party in the voice channel the invoker is in; replies and returns None when there isn't one.
     A person in no call gets the only party they can see, so `!np` still works from a phone; a party they cannot see is never named."""
@@ -57,7 +49,7 @@ async def resolve_session(ctx):
     channel_id = await ctx.bot.voice.find_member(ctx.author.id)
     if channel_id in live:
         return live[channel_id]
-    visible = [cid for cid in live if _invoker_can_view(ctx, cid)]
+    visible = [cid for cid in live if await ctx.author_can(Permissions.VIEW_CHANNEL, cid)]
     if channel_id is None and len(visible) == 1:
         return live[visible[0]]
     running = _names(ctx.bot, visible)

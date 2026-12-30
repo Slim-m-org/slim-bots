@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 from slimbots import ApiError
+from slimbots.http import is_not_found
 
 
 async def tell(ctx, content="", *, embed=None):
     """Answers only the invoker; the room sees a playback change on the panel and in the call itself.
-    Falls back to a public reply once the server refuses a private one (past its 15-minute window), so an error is never lost."""
+    Falls back to a public reply once the server refuses a private one (past its 15-minute window), so an error is never lost.
+    A command the member deleted gets no answer at all: the channel is no place for a private one."""
     try:
         await ctx.reply_ephemeral(content, embed=embed, public_fallback=True)
-    except ApiError:
-        await ctx.reply(content, embed=embed)
+    except ApiError as err:
+        if not is_not_found(err):
+            await ctx.reply(content, embed=embed)
 
 
 async def tidy(ctx):
