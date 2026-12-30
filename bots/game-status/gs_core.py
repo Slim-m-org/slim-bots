@@ -76,6 +76,8 @@ def init_db(conn: sqlite3.Connection) -> None:
         "host TEXT NOT NULL, port INTEGER NOT NULL, position INTEGER NOT NULL)"
     )
     conn.execute("CREATE TABLE IF NOT EXISTS boards (channel_id TEXT PRIMARY KEY, message_id TEXT NOT NULL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS pending_boards (channel_id TEXT PRIMARY KEY, message_id TEXT NOT NULL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS unboarded (channel_id TEXT PRIMARY KEY)")
     conn.commit()
 
 
@@ -106,18 +108,45 @@ def txn_list_servers(conn):
     return [{"name": n, "kind": k, "host": h, "port": p} for n, k, h, p in rows]
 
 
+def txn_pending_board(conn, channel_id, fresh_id):
+    """The id the channel's next status message is posted under: the same again until a post is known to have gone through."""
+    conn.execute("INSERT OR IGNORE INTO pending_boards (channel_id, message_id) VALUES (?, ?)", (channel_id, fresh_id))
+    conn.commit()
+    return conn.execute("SELECT message_id FROM pending_boards WHERE channel_id = ?", (channel_id,)).fetchone()[0]
+
+
+def txn_drop_pending(conn, channel_id):
+    conn.execute("DELETE FROM pending_boards WHERE channel_id = ?", (channel_id,))
+    conn.commit()
+
+
 def txn_set_board(conn, channel_id, message_id):
     conn.execute(
         "INSERT INTO boards (channel_id, message_id) VALUES (?, ?) ON CONFLICT(channel_id) DO UPDATE SET message_id = excluded.message_id",
         (channel_id, message_id),
     )
+    txn_drop_pending(conn, channel_id)
+
+
+def txn_unboard(conn, channel_id):
+    """Forgets the channel's status message and keeps GAMESTATUS_CHANNELS from bringing it back; returns its message id or None."""
+    row = conn.execute("SELECT message_id FROM boards WHERE channel_id = ?", (channel_id,)).fetchone()
+    conn.execute("DELETE FROM boards WHERE channel_id = ?", (channel_id,))
+    conn.execute("INSERT OR IGNORE INTO unboarded (channel_id) VALUES (?)", (channel_id,))
+    txn_drop_pending(conn, channel_id)
+    return row[0] if row else None
+
+
+def txn_allow_board(conn, channel_id):
+    conn.execute("DELETE FROM unboarded WHERE channel_id = ?", (channel_id,))
     conn.commit()
 
 
-def txn_remove_board(conn, channel_id):
-    removed = conn.execute("DELETE FROM boards WHERE channel_id = ?", (channel_id,)).rowcount
-    conn.commit()
-    return removed > 0
+def txn_board_channels(conn, pinned):
+    """{channel id: message id or None} for every channel that gets a status message."""
+    boards = dict(conn.execute("SELECT channel_id, message_id FROM boards").fetchall())
+    removed = {row[0] for row in conn.execute("SELECT channel_id FROM unboarded")}
+    return {channel_id: boards.get(channel_id) for channel_id in [*pinned, *boards] if channel_id not in removed}
 
 
 def txn_list_boards(conn):
