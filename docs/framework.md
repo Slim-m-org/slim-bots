@@ -294,7 +294,7 @@ A bot without `channels=` replays every channel it can see, the same as a scoped
 A replayed command older than `max_replay_age` (300 seconds by default, `None` to replay all) is skipped with one log line while the cursor still advances; plain messages are never skipped, so event handlers see the whole backlog.
 A handler can tell a replayed command with `ctx.replayed` (or `bot.is_replay(message)`); `on_raw_message` and the other frame events are live only and never fire for a replay.
 Unscoped bots, decided per bot: `deals`, `feeds`, `game-status`, `tickets` and `pelican` have no `on_message` handler, so a replay only runs a command typed within `max_replay_age`, the same as a scoped bot.
-`automod` acts in `on_raw_message`, which a replay never reaches, so it neither re-moderates nor double-acts; spam posted while it was down is not swept.
+`automod` judges live messages in `on_raw_message`, which a replay never reaches, and what was posted while it was away in `on_message`, where `bot.is_replay(message)` keeps it from judging a message twice.
 `greeter` acts on `on_member_join`, a live frame, so nothing is re-greeted.
 `cursor_path=` on `Bot()` still exists to point the cursor at a file *other* than `data_path`, for the rare bot that wants them separate.
 A live message's seq is noted in memory and written about a tenth of a second later with its neighbours in one transaction, from a thread, so a burst of messages costs one commit and the bot never waits for the disk (`slimbots/position.py`).
