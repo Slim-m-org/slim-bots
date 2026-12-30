@@ -6,6 +6,7 @@ what is on offer, `!roles status` to diagnose what this bot can currently
 grant. At startup it also posts that same listing in its channel, and on
 every later connect it edits that message in place.
 
+A listing that could not be posted, because the bot may not write there yet, is tried again on the next connect.
 A listing someone deletes stays gone: the bot does not put it back on the
 next reconnect. `!roles post` (Manage Roles) posts a fresh one.
 
