@@ -424,5 +424,33 @@ def test_an_account_deletion_drops_its_warns_and_a_removal_keeps_them():
     assert asyncio.run(warns.bot.store.run(warns.active_warns, "u-ann")) == []
 
 
+def test_a_long_list_still_answers_with_as_many_of_the_latest_as_fit():
+    client = setup()
+    seed_member(client)
+    for n in range(20):
+        asyncio.run(warns.bot.store.run(warns.add_warn, "u-ann", "u-mod", f"reason {n} " + "x" * 290))
+    say("!warns @ann")
+    text = client.ephemerals[-1]["content"]
+    assert len(text) <= 4000
+    assert "reason 19 " in text and "reason 0 " not in text
+    assert "of 20)" in text and "20 active warns" in text
+
+
+def test_a_deleted_moderator_is_no_longer_named_on_the_warns_they_gave():
+    client = setup()
+    seed_member(client)
+    say("!warn @ann x")
+    handle_frame(warns.bot, {"type": "member.removed", "user_id": "u-mod", "deleted": True})
+    rows = asyncio.run(warns.bot.store.run(warns.active_warns, "u-ann"))
+    assert [row[1] for row in rows] == [""]
+
+
+def test_a_number_nobody_can_mean_is_answered_like_any_wrong_one():
+    client = setup()
+    for typed in ("\u00b2", "9" * 40):
+        say(f"!unwarn {typed}")
+        assert "usage" in client.ephemerals[-1]["content"].lower() or "try" in client.ephemerals[-1]["content"], typed
+
+
 if __name__ == "__main__":
     run_module_tests(globals())
