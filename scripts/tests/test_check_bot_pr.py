@@ -109,6 +109,13 @@ def test_a_bot_importing_a_sibling_package_needs_the_siblings_floor(tmp_path):
     assert c.check_bot(ok) == [] and c.check_bot(alone) == []
 
 
+def test_a_bots_own_file_is_not_the_bot_of_the_same_name(tmp_path):
+    make_bot(tmp_path, "youtube", req="slim-m>=0.32.0\n", code="bot.log.info('')\n")
+    feeds = make_bot(tmp_path, "feeds", req="slim-m>=0.13.0\n", code="import youtube\n")
+    (feeds / "youtube.py").write_text("import json\n")
+    assert c.check_bot(feeds) == []
+
+
 def test_changed_bots_includes_dependents_of_a_changed_sibling(tmp_path):
     for name, code in (("shared", "x = 1\n"), ("user", "from shared import mod\n"), ("other", "import json\n")):
         make_bot(tmp_path, name, code=code)
@@ -205,6 +212,27 @@ def test_the_0_11_to_0_22_features_need_their_release(tmp_path, needed, code):
 
 
 @pytest.mark.parametrize("code", [
+    "await client.try_send(channel, text)\n",
+    "bot.log.info(text)\n",
+    "bot = Bot(one_channel=True)\n",
+    "bot.background(serve(), name=name, once=True)\n",
+    "EVERY = bot.setting('EVERY', 60, type=int, minimum=5)\n",
+    "await ctx.send_poll(question, options)\n",
+    "page = await bot.client.history(channel)\n",
+    "if await interaction.author_can(Permissions.SPEAK):\n    pass\n",
+    "@bot.event\nasync def on_voice_join(event):\n    pass\n",
+    "await ctx.reply(text, components=buttons)\n",
+    "await ctx.reply_ephemeral(text, public_fallback='ask me again')\n",
+])
+def test_the_0_32_features_need_a_0_32_pin(tmp_path, code):
+    (problem,) = c.check_bot(make_bot(tmp_path, "b", req="slim-m>=0.31.0\n", code=code))
+    assert "needs >=0.32.0" in problem
+    assert c.check_bot(make_bot(tmp_path / "ok", "b", req="slim-m>=0.32.0\n", code=code)) == []
+
+
+@pytest.mark.parametrize("code", [
+    "await ctx.reply_ephemeral(text, public_fallback=True)\n",
+    "store.history(user)\n",
     "downloader.download(url)\n",
     "await httpx_client.download(url)\n",
     "suggest = pick_one(words)\n",

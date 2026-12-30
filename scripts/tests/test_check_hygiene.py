@@ -44,5 +44,21 @@ def test_tabs_newlines_and_escapes_pass(tmp_path):
     assert check_hygiene.check(tmp_path) == []
 
 
+def test_a_print_in_a_bot_fails_the_gate_and_one_in_a_string_or_a_comment_does_not(tmp_path):
+    bot = tmp_path / "bots" / "greeter"
+    bot.mkdir(parents=True)
+    write(bot, "bot.py", "# print('no')\nhelp = 'print(x)'\nprint('hello')\nif help:\n    print(help, flush=True)\n")
+    assert check_hygiene.check(tmp_path) == [
+        "bots/greeter/bot.py:3: print in a bot, use bot.log", "bots/greeter/bot.py:5: print in a bot, use bot.log",
+    ]
+
+
+def test_ping_tests_and_scripts_may_print(tmp_path):
+    for folder, name in (("bots/ping", "bot.py"), ("bots/greeter", "test_bot.py"), ("scripts", "tool.py")):
+        (tmp_path / folder).mkdir(parents=True)
+        write(tmp_path / folder, name, "print('hello')\n")
+    assert check_hygiene.check(tmp_path) == []
+
+
 def test_the_repo_itself_passes():
     assert check_hygiene.check() == []

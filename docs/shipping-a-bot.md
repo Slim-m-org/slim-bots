@@ -39,6 +39,7 @@ Adversarial pass, told to break it, at least:
 - **Permissions**: the bot lacking a permission it needs (the reply names what is missing), the invoker lacking one the command requires, the command typed in a channel the bot cannot see.
 - **Rate limits and cost**: a loop or spammed command cannot flood the channel, the server, or an outside API; cooldowns exist where they should.
 - **Secrets**: no token, key, or private URL in a log line, a reply, an error message, or a committed file.
+- **Private words**: no log line quotes what a member typed or names a member; a channel, a number or the bot's own row is enough to find it again.
 
 ## 5. UI pass (any output members see)
 
@@ -69,6 +70,7 @@ All of them come from [`docker/bot.Dockerfile`](../docker/bot.Dockerfile), and a
 - The bot runs as uid 10001 and may write only to `/data` and `/tmp`; its database is `/data/<bot>.db`.
   Settings for a file of your own, such as a picture, need a mounted path.
 - `docker ps` says `unhealthy` when a bot has not been connected for 90 seconds.
+- A bot whose token was re-issued ends with exit code 77 and one line that says so; `docker inspect` shows the code.
 
 To build and try one on your own machine:
 
@@ -107,7 +109,7 @@ Passes 1 and 3 to 6 are not machine-checked; the PR template is the only enforce
 ## What CI runs on every PR
 
 - `bot-templates`: each bot's own `test_bot.py` and its other `test_*.py`, with no server involved.
-- `bot-checklist`: `scripts/check_bot_pr.py` on the bots the PR changed, the tests for the checker, the smoke harness and `bots/_template`, and `scripts/check_hygiene.py`, which fails on an em dash, an emoji, or a plain comment longer than one line anywhere in the repo.
+- `bot-checklist`: `scripts/check_bot_pr.py` on the bots the PR changed, the tests for the checker, the smoke harness and `bots/_template`, and `scripts/check_hygiene.py`, which fails on an em dash, an emoji, or a plain comment longer than one line anywhere in the repo, and on a `print` in a bot (`bot.log` is for that).
   It also runs `scripts/check_catalogue.py`.
 - `images`, only when the image files changed: builds greeter and jellyfin on amd64 and arm64 and starts both.
 - `slimbots` and `typecheck`: the library's suite, docstring length and pyright.

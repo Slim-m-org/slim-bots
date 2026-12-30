@@ -22,7 +22,8 @@ If it is lost, "Re-issue token" on the bot makes a new one and ends the old one.
 Treat it as a password: a bot is a member of the Space, and whoever holds the token acts as that member.
 
 A `401` from the server means the token was revoked or re-issued.
-The framework exits on it rather than retrying, which is the behaviour you want.
+The framework ends with exit code 77 rather than trying again: a restart does not help, a new token does.
+Under systemd, `RestartPreventExitStatus=77` leaves such a bot stopped; Docker's restart rules treat every error alike and start it again.
 
 ## 3. Give it the permissions it needs, and no more
 
@@ -40,6 +41,7 @@ Develop in a private channel that holds only you and the bot.
 ## 5. Settings
 
 The bot's own settings are environment variables read through `bot.setting(name, default, type=...)`.
+A number that has limits takes `minimum=` and `maximum=`; whatever is missing or wrong is named in one message when the bot starts.
 `SLIMM_URL` and `SLIMM_BOT_TOKEN` are read by `Bot` itself.
 `SLIMM_DB_PATH` moves the sqlite file if your bot keeps state.
 
