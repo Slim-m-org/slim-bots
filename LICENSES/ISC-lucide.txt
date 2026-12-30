@@ -1,4 +1,4 @@
-The bots' icon.png files draw glyphs from Lucide (https://lucide.dev), drawn by scripts/make_bot_icons.py.
+The bots' icon.png files draw glyphs from Lucide (https://lucide.dev); scripts/make_bot_icons.py draws some of them.
 
 ISC License
 

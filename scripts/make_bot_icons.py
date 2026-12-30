@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws each bots/*/icon.png; needs ImageMagick with librsvg.
+"""Draws some of the bots/*/icon.png files; needs ImageMagick with librsvg.
 Run: python scripts/make_bot_icons.py path/to/lucide-static/icons"""
 
 from __future__ import annotations

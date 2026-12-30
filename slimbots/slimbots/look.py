@@ -7,9 +7,7 @@ import hashlib
 import logging
 import os
 import sqlite3
-import sys
 import threading
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Coroutine, TypeVar, Union
 
 from .exceptions import SlimBotsError
@@ -20,11 +18,8 @@ if TYPE_CHECKING:
 
 MAX_PICTURE_BYTES = 2 * 1024 * 1024
 SETTINGS = (("avatar", "SLIMM_BOT_AVATAR"), ("banner", "SLIMM_BOT_BANNER"))
-# The picture a bot ships beside its program, and the setting value that keeps it off the account.
-ICON_NAME = "icon.png"
+# The value of SLIMM_BOT_AVATAR that leaves the account's picture alone.
 ICON_OFF = "off"
-# A first upload was started, or somebody else's choice was seen, so the icon keeps out for good.
-_PENDING, _KEPT = "pending", "kept"
 # The limit on each startup upload.
 UPLOAD_SECONDS = 30.0
 # How long a locked state file is waited for, off the loop.
@@ -125,7 +120,8 @@ def _store(path: str, key: str, value: str) -> None:
         conn.close()
 
 
-async def _remember(bot: Bot, key: str, value: str) -> None:
+async def _remember(bot: Bot, key: str, value: str) -> bool:
+    """Keeps `value` for this process and writes it down; False, after saying why, when it could not be written."""
     bot._pictures[key] = value
     try:
         path = _state_path(bot._cursor_conn)
@@ -135,6 +131,8 @@ async def _remember(bot: Bot, key: str, value: str) -> None:
         log.warning(
             "could not save which picture was uploaded: %s. This process will not send it again, the next start will", err
         )
+        return False
+    return True
 
 
 async def _remembered(bot: Bot, key: str) -> str | None:
@@ -189,53 +187,6 @@ async def clear_picture(bot: Bot, kind: str) -> None:
         await _remember(bot, key, "")
 
 
-def icon_beside_program() -> Path | None:
-    """The icon.png next to the script that was started, or None for an interactive or in-line program."""
-    script = getattr(sys.modules.get("__main__"), "__file__", None)
-    if not script or not os.path.isfile(script):
-        return None
-    icon = Path(script).resolve().parent / ICON_NAME
-    return icon if icon.is_file() else None
-
-
-async def upload_icon(bot: Bot) -> None:
-    """Puts icon.png on an account with no picture, or replaces the bot's own upload; see docs/framework.md."""
-    icon = icon_beside_program()
-    if icon is None or bot.connector:
-        return
-    data = await read_picture(icon)
-    digest = hashlib.sha256(data).hexdigest()
-    account = await _account(bot)
-    key, last_key = f"{account}|icon", f"{account}|avatar"
-    assert bot.client is not None
-    async with bot._picture_locks["avatar"]:
-        path = _state_path(bot._cursor_conn)
-        if not path:
-            return
-        # Read without the fallbacks of `_remembered`: an unreadable state must not look like a new account.
-        record = await _in_thread(_load, path, (key,))
-        sent = await _in_thread(_load, path, (last_key, f"{bot.client.base}|{last_key}"))
-        ours, _, stamp = (record[1] if record else _PENDING).partition(" ")
-        first = ours == _PENDING
-        last = bot._pictures.get(last_key, sent[1] if sent else None)
-        if ours == _KEPT or (first and last is not None) or (not first and (ours == digest or last != ours)):
-            return
-        me = await bot.client.me()
-        if "avatar_updated_at" not in me:
-            return
-        shown = me["avatar_updated_at"]
-        if (shown is not None) if first else (str(shown) != stamp):
-            await _in_thread(_store, path, key, _KEPT)
-            return
-        if first:
-            # Written before the upload, so state that cannot be written means no upload at all.
-            await _in_thread(_store, path, key, _PENDING)
-        reply = await bot.client.set_avatar(data)
-        await _remember(bot, last_key, digest)
-        uploaded = reply.get("avatar_updated_at") if isinstance(reply, dict) else None
-        await _in_thread(_store, path, key, _KEPT if uploaded is None else f"{digest} {uploaded}")
-
-
 async def _attempt(work: Coroutine[Any, Any, Any], kind: str, source: str) -> None:
     try:
         await asyncio.wait_for(work, UPLOAD_SECONDS)
@@ -246,10 +197,8 @@ async def _attempt(work: Coroutine[Any, Any, Any], kind: str, source: str) -> No
 
 
 async def apply_configured(bot: Bot) -> None:
-    """Uploads the files the settings name, else the shipped icon; one attempt each, and a failure is only logged."""
+    """Uploads the files the settings name, one attempt each; a failure is logged and nothing else."""
     for kind, name in SETTINGS:
         path = bot.setting(name)
-        if kind == "avatar" and not path:
-            await _attempt(upload_icon(bot), kind, ICON_NAME)
-        elif path and not (kind == "avatar" and path.strip().lower() == ICON_OFF):
+        if path and not (kind == "avatar" and path.strip().lower() == ICON_OFF):
             await _attempt(set_picture(bot, kind, path), kind, name)

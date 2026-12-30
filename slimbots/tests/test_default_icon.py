@@ -1,5 +1,6 @@
 """The icon.png beside a bot's program: uploaded to a bare account, never over somebody else's choice."""
 
+import asyncio
 import logging
 import os
 import sqlite3
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from slimbots import Bot, cursor, look
+from slimbots import Bot, cursor, default_icon, look
 from slimbots.http import ApiError
 from slimbots.testing import FakeAsyncClient
 
@@ -36,15 +37,19 @@ class Server:
 
 
 class Client(FakeAsyncClient):
+    """Answers the routes themselves, so the library's own request path runs."""
+
     def __init__(self, server, me_id):
         super().__init__(me_id=me_id)
         self.server = server
         self.respond("GET", "/me", lambda: {"id": me_id, "avatar_updated_at": server.stamp})
 
-    async def set_avatar(self, picture):
-        self.server.uploads.append(picture)
-        self.server.set(picture)
-        return {"avatar_updated_at": self.server.stamp}
+    async def call(self, method, path, body=None, **kwargs):
+        if (method, path) == ("POST", "/me/avatar") and (method, path) not in self._responses:
+            self.server.uploads.append(kwargs["raw_body"])
+            self.server.set(kwargs["raw_body"])
+            return {"avatar_updated_at": self.server.stamp}
+        return await super().call(method, path, body, **kwargs)
 
 
 @pytest.fixture
@@ -52,6 +57,7 @@ def program(tmp_path, monkeypatch):
     monkeypatch.delenv("SLIMM_BOT_AVATAR", raising=False)
     monkeypatch.delenv("SLIMM_BOT_BANNER", raising=False)
     monkeypatch.delenv("SLIMM_CONNECTOR", raising=False)
+    monkeypatch.setattr(default_icon, "RETRY_SECONDS", 0)
     (tmp_path / "bot.py").write_text("")
     (tmp_path / "icon.png").write_bytes(PNG)
     monkeypatch.setattr(sys.modules["__main__"], "__file__", str(tmp_path / "bot.py"), raising=False)
@@ -68,15 +74,22 @@ def _start(tmp_path, server, *, me_id="bot-1"):
     return bot
 
 
+async def _apply(bot):
+    """Both startup uploads, as a ready bot runs them."""
+    await look.apply_configured(bot)
+    bot._ready_dispatched.set()
+    await default_icon.apply_icon(bot)
+
+
 async def _run(tmp_path, server, **kwargs):
-    await look.apply_configured(_start(tmp_path, server, **kwargs))
+    await _apply(_start(tmp_path, server, **kwargs))
 
 
 async def test_a_bare_account_gets_the_icon_once(program):
     server = Server()
     await _run(program, server)
     restarted = _start(program, server)
-    await look.apply_configured(restarted)
+    await _apply(restarted)
     assert server.uploads == [PNG]
     assert restarted.client.calls == []
 
@@ -158,23 +171,206 @@ async def test_a_server_that_does_not_say_whether_there_is_a_picture_is_left_alo
     server = Server()
     bot = _start(program, server)
     bot.client.respond("GET", "/me", {"id": "bot-1"})
-    await look.apply_configured(bot)
+    await _apply(bot)
     assert server.uploads == []
 
 
-async def test_a_refused_upload_is_one_line_and_is_tried_again_next_start(program, caplog):
+def _refusing(bot, status, *, stored=None, times=99):
+    """POST /me/avatar fails `times` times; `stored` runs first, as a server that acted and then lost the answer."""
+    tries = []
+
+    def answer():
+        tries.append(status)
+        if stored is not None:
+            stored()
+        if len(tries) >= times:
+            del bot.client._responses[("POST", "/me/avatar")]
+        raise ApiError(status, "")
+
+    bot.client.respond("POST", "/me/avatar", answer)
+    return tries
+
+
+async def test_a_refusal_is_said_once_per_icon_and_tried_again_each_start(program, caplog):
+    server = Server()
+    with caplog.at_level(logging.WARNING):
+        for _ in range(2):
+            bot = _start(program, server)
+            tries = _refusing(bot, 404)
+            await _apply(bot)
+            assert tries == [404]
+    assert [record.getMessage().count("icon.png") for record in caplog.records] == [1]
+    caplog.clear()
+    (program / "icon.png").write_bytes(NEWER)
+    bot = _start(program, server)
+    _refusing(bot, 404)
+    with caplog.at_level(logging.WARNING):
+        await _apply(bot)
+    assert len(caplog.records) == 1
+    await _run(program, server)
+    assert server.uploads == [NEWER]
+
+
+@pytest.mark.parametrize("status", [503, 429, None])
+async def test_a_passing_failure_is_tried_again_at_most_three_times(program, status):
     server = Server()
     bot = _start(program, server)
+    tries = _refusing(bot, status, times=2)
+    await _apply(bot)
+    assert (len(tries), server.uploads) == (2, [PNG])
 
-    async def refuse(picture):
-        raise ApiError(404, "")
+    other = Server()
+    stuck = _start(program, other, me_id="bot-2")
+    tries = _refusing(stuck, status)
+    await _apply(stuck)
+    assert len(tries) == 3
 
-    bot.client.set_avatar = refuse
-    with caplog.at_level(logging.WARNING):
-        await look.apply_configured(bot)
-    assert [record.getMessage().count("icon.png") for record in caplog.records] == [1]
+
+async def test_a_retry_reads_the_picture_again_and_keeps_one_set_meanwhile(program):
+    server = Server()
+    bot = _start(program, server)
+    tries = _refusing(bot, 503, stored=lambda: server.set(OWN))
+    await _apply(bot)
+    assert (len(tries), server.picture) == (1, OWN)
+
+
+async def test_a_retry_of_a_replacement_never_brings_back_a_removed_picture(program):
+    server = Server()
     await _run(program, server)
+    (program / "icon.png").write_bytes(NEWER)
+    bot = _start(program, server)
+    tries = _refusing(bot, 502, stored=server.remove)
+    await _apply(bot)
+    assert (len(tries), server.picture) == (1, None)
+
+
+async def test_the_retries_are_the_librarys_own(program):
+    server = Server()
+    bot = _start(program, server)
+    seen = []
+    real = bot.client.call
+
+    async def spy(method, path, body=None, **kwargs):
+        if method == "POST":
+            seen.append(kwargs.get("retries"))
+        return await real(method, path, body, **kwargs)
+
+    bot.client.call = spy
+    await _apply(bot)
+    assert seen == [0]
+
+
+async def test_a_state_file_that_cannot_be_written_uploads_nothing(program, caplog):
+    server = Server()
+    await _run(program, Server(), me_id="someone-else")
+    bot = _start(program, server)
+    (program / "state.db").chmod(0o400)
+    with caplog.at_level(logging.WARNING):
+        await _apply(bot)
+    assert server.uploads == []
+    assert "icon.png" in caplog.text
+
+
+async def test_a_state_file_locked_after_the_upload_warns_once_and_truly(program, monkeypatch, caplog):
+    monkeypatch.setattr(look, "STATE_SECONDS", 0.05)
+    server = Server()
+    bot = _start(program, server)
+    holder = sqlite3.connect(program / "state.db", isolation_level=None)
+    real = bot.client.call
+
+    async def lock_after(method, path, body=None, **kwargs):
+        reply = await real(method, path, body, **kwargs)
+        if method == "POST":
+            holder.execute("BEGIN EXCLUSIVE")
+        return reply
+
+    bot.client.call = lock_after
+    with caplog.at_level(logging.WARNING):
+        await _apply(bot)
+    holder.close()
+    assert len(caplog.records) == 1
+    assert "could not set" not in caplog.text
+
+
+async def test_an_upload_remembered_under_the_server_address_counts(program):
+    server = Server()
+    bot = _start(program, server)
+    table = look.KeyValueTable("slimbots_pictures")
+    table.create(bot._cursor_conn)
+    table.set(bot._cursor_conn, f"{bot.client.base}|bot-1|avatar", "an earlier digest")
+    await _apply(bot)
+    assert server.uploads == []
+
+
+async def test_an_upload_remembered_only_in_memory_counts(program):
+    server = Server()
+    bot = _start(program, server)
+    bot._pictures["bot-1|avatar"] = "sent, never written down"
+    await _apply(bot)
+    assert server.uploads == []
+
+
+async def test_an_upload_the_server_put_no_time_on_is_never_replaced(program):
+    server = Server()
+    bot = _start(program, server)
+    bot.client.respond("POST", "/me/avatar", {})
+    await _apply(bot)
+    server.set(PNG)
+    (program / "icon.png").write_bytes(NEWER)
+    await _run(program, server)
+    assert server.uploads == []
+
+
+async def test_two_starts_at_once_upload_once(program):
+    server = Server()
+    bot = _start(program, server)
+    bot._ready_dispatched.set()
+    await asyncio.gather(default_icon.apply_icon(bot), default_icon.apply_icon(bot))
     assert server.uploads == [PNG]
+
+
+def _ready(program, server, on_ready):
+    bot = _start(program, server)
+
+    async def nothing_to_replay():
+        return None
+
+    bot._catch_up = nothing_to_replay
+    bot.event(on_ready)
+    return bot
+
+
+async def test_a_picture_on_ready_sets_itself_is_not_replaced_by_the_icon(program):
+    server = Server()
+
+    async def on_ready():
+        await asyncio.sleep(0.05)
+        server.set(OWN)
+
+    bot = _ready(program, server, on_ready)
+    await bot._catch_up_then_ready(lambda: None)
+    await asyncio.wait_for(asyncio.gather(*bot._background_tasks), 5)
+    assert (server.uploads, server.picture) == ([], OWN)
+
+
+async def test_an_on_ready_that_never_returns_does_not_hold_the_icon_back(program, monkeypatch):
+    monkeypatch.setattr(default_icon, "READY_SECONDS", 0.05)
+    server = Server()
+
+    async def on_ready():
+        await asyncio.Event().wait()
+
+    bot = _ready(program, server, on_ready)
+    running = asyncio.create_task(bot._catch_up_then_ready(lambda: None))
+    try:
+        for _ in range(200):
+            if server.uploads:
+                break
+            await asyncio.sleep(0.01)
+        assert server.uploads == [PNG]
+    finally:
+        running.cancel()
+        await asyncio.gather(running, *bot._background_tasks, return_exceptions=True)
 
 
 async def test_state_that_cannot_be_read_uploads_nothing(program, caplog):
@@ -182,7 +378,7 @@ async def test_state_that_cannot_be_read_uploads_nothing(program, caplog):
     bot = _start(program, server)
     bot._cursor_conn.close()
     with caplog.at_level(logging.WARNING):
-        await look.apply_configured(bot)
+        await _apply(bot)
     assert server.uploads == []
     assert "icon.png" in caplog.text
 
@@ -192,7 +388,7 @@ async def test_off_switches_the_icon_off(program, monkeypatch, value):
     monkeypatch.setenv("SLIMM_BOT_AVATAR", value)
     server = Server()
     bot = _start(program, server)
-    await look.apply_configured(bot)
+    await _apply(bot)
     assert bot.client.calls == [] and server.uploads == []
 
 
@@ -216,14 +412,14 @@ async def test_no_icon_and_a_connector_do_nothing(program):
     bot = _start(program, server)
     bot.connector = True
     bot._host_settings = {}
-    await look.apply_configured(bot)
+    await _apply(bot)
     (program / "icon.png").unlink()
     bare = _start(program, server)
-    await look.apply_configured(bare)
+    await _apply(bare)
     assert bot.client.calls == [] and bare.client.calls == []
 
 
-SHOW = "from slimbots import look\nprint(look.icon_beside_program())\n"
+SHOW = "from slimbots import default_icon\nprint(default_icon.icon_beside_program())\n"
 
 
 def _find(cwd, *args, stdin=None):

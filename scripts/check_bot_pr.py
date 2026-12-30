@@ -72,6 +72,7 @@ RELEASES_WITHOUT_A_FEATURE: dict[tuple[int, int], str] = {
     (0, 3): "the framework rewrite, which every bot here already runs on",
     (0, 10): "fixes and a breaking AuthorFilter change, nothing a bot opts into",
     (0, 14): "an error-reply behaviour change, nothing a bot opts into",
+    (0, 31): "the icon.png upload happens by itself, nothing in a bot's source asks for it",
 }
 
 PIN = re.compile(r"^\s*slim-m\s*(?P<op>>=|==|~=|>|<=|<|!=)?\s*(?P<ver>\d[\d.a-z]*)?", re.IGNORECASE)

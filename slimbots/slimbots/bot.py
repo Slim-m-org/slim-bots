@@ -16,7 +16,7 @@ import time
 from types import ModuleType
 from typing import Any, Awaitable, Callable, Coroutine, Iterable, Literal, Mapping, NoReturn, Sequence
 
-from . import catchup, connector, cursor, look
+from . import catchup, connector, cursor, default_icon, look
 from . import events as ev
 from .authors import AuthorFilter
 from .canvas import Canvas
@@ -176,6 +176,7 @@ class Bot:
         self._picture_locks = {kind: asyncio.Lock() for kind, _ in look.SETTINGS}
         self._refused_pictures: dict[str, tuple[str, str]] = {}
         self._look_applied = False
+        self._ready_dispatched = asyncio.Event()
         self._pending_seqs = cursor.Pending()
         self._cursor_flush: asyncio.TimerHandle | None = None
         self._background_tasks: set[asyncio.Task[Any]] = set()
@@ -999,7 +1000,9 @@ class Bot:
             self._look_applied = True
             # Behind the connection, never in its way: an upload can be slow or refused.
             self.background(look.apply_configured(self), name="configured-look")
+            self.background(default_icon.apply_icon(self), name="default-icon")
         await self._dispatch_event("on_ready")
+        self._ready_dispatched.set()
 
     def _release_held_messages(self) -> None:
         """Processes the live messages held during the replay, minus any the replay already covered; never awaits."""
