@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
-from slimbots.web import JsonService, ServiceAuthError, ServiceError
+from slimbots.web import JsonService, ServiceError
 
 _ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "youtube-nocookie.com", "www.youtube-nocookie.com"}
@@ -138,17 +138,17 @@ class Lookup:
         if self.api_key:
             try:
                 return await self._from_data_api(video_id)
-            except ServiceAuthError as err:
-                self._note_key_refused(err)
+            except ServiceError as err:
+                self._note_data_api_failed(err)
         details = await self._oembed(video_id)
         duration = await self._page_duration(video_id)
         return Video(video_id, details["title"], details.get("author_name"), duration)
 
-    def _note_key_refused(self, err):
+    def _note_data_api_failed(self, err):
         now = time.monotonic()
         if self._key_logged_at is None or now - self._key_logged_at >= KEY_LOG_INTERVAL_SECONDS:
             self._key_logged_at = now
-            log.warning("the YouTube Data API refused YOUTUBE_API_KEY (bad key or quota used up): %s; using oEmbed instead", err)
+            log.warning("the YouTube Data API did not answer (a bad YOUTUBE_API_KEY, quota used up, or an outage): %s; using oEmbed instead", err)
 
     async def _oembed(self, video_id):
         response = await self.service.send(

@@ -9,7 +9,7 @@ import contextlib
 import logging
 
 from slimbots import ApiError, Bot, Permissions
-from slimbots.http import is_token_revoked
+from slimbots.http import is_not_found, is_token_revoked
 from slimbots.limits import Cooldown
 from slimbots.media import format_hms, parse_hms
 from slimbots.registration import RegistrationRejected
@@ -34,11 +34,13 @@ link_cooldown = Cooldown(5.0)
 
 
 async def tell(ctx, text):
-    """Answers only the invoker, falling back to a public reply once the server refuses a private one."""
+    """Answers only the invoker, falling back to a public reply once the server refuses a private one.
+    A command the member deleted gets no answer at all: the channel is no place for a private one."""
     try:
         await ctx.reply_ephemeral(text, public_fallback=True)
-    except ApiError:
-        await ctx.reply(text)
+    except ApiError as err:
+        if not is_not_found(err):
+            await ctx.reply(text)
 
 
 def may_control(user_id, member, party):
@@ -87,7 +89,7 @@ async def refresh_dock():
 
 
 async def resolve(ctx):
-    """The party in the invoker's call; with no call, the only one running. Replies and returns None otherwise."""
+    """The party in the invoker's call; with no call, the only one they can view. Replies and returns None otherwise."""
     live = parties.live_parties()
     if not live:
         await tell(ctx, NOT_PLAYING)
@@ -95,12 +97,13 @@ async def resolve(ctx):
     channel_id = await bot.voice.find_member(ctx.author.id)
     if channel_id in live:
         return live[channel_id]
-    if channel_id is None and len(live) == 1:
-        return next(iter(live.values()))
-    if channel_id is None:
-        await tell(ctx, "join the voice channel whose party you mean, then try again.")
-    else:
+    if channel_id is not None:
         await tell(ctx, f"nothing is playing in {bot.space.channel_label(channel_id)}.")
+        return None
+    visible = [party for cid, party in live.items() if await ctx.author_can(Permissions.VIEW_CHANNEL, cid)]
+    if len(visible) == 1:
+        return visible[0]
+    await tell(ctx, "join the voice channel whose party you mean, then try again." if visible else NOT_PLAYING)
     return None
 
 
@@ -299,12 +302,23 @@ async def np_cmd(ctx):
         await tell(ctx, f"{state} {describe(party.current)} at {format_hms(party.position_seconds)}: {party.current.url}")
 
 
+async def _member_for_press(user_id):
+    """The presser with their permissions, read one by one when the bot may not read roles, as a typed command does."""
+    if bot.space is None:
+        return None
+    member = await bot.space.find_member(user_id)
+    if member is not None and bot.space.roles_readable is False:
+        with contextlib.suppress(ApiError):
+            await bot.space.refresh_permissions(member)
+    return member
+
+
 async def _party_for_press(interaction):
     party = parties.party_in(interaction.channel_id) or parties.party_in(await bot.voice.find_member(interaction.user_id))
     if party is None:
         await interaction.reply_ephemeral("nothing is playing in your call.")
         return None
-    member = await bot.space.find_member(interaction.user_id) if bot.space is not None else None
+    member = await _member_for_press(interaction.user_id)
     if not may_control(interaction.user_id, member, party):
         await interaction.reply_ephemeral("only the person who started this party, whoever queued this video, or a channel manager can steer it.")
         return None

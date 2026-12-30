@@ -32,6 +32,8 @@ The bot needs `VIEW_CHANNEL` and `CONNECT` in the voice channel, and `SEND_MESSA
 
 The call dock shows Pause, Next video and Stop while the bot is on the call.
 Steering is for whoever started the party, whoever queued the current video, or a member with Manage Channels; anyone can queue.
+From outside a call, `!yt np`, `!yt queue` and the steering commands reach only a party in a call you can view.
+Anyone on a call may start a party there, also someone who may not speak in it: the bot sends no sound of its own.
 Everything acts on the call the invoker is in, not on the channel the command was typed in.
 The party ends when the queue runs out, when someone stops it, or when the bot is the only one left on the call.
 
