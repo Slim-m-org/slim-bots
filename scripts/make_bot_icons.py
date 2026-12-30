@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Draws some of the bots/*/icon.png files; needs ImageMagick with librsvg.
-Run: python scripts/make_bot_icons.py path/to/lucide-static/icons"""
+Run: npm install --no-save lucide-static && python scripts/make_bot_icons.py"""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+GLYPHS = ROOT / "node_modules" / "lucide-static" / "icons"
 SIDE = 512
 # Lucide draws on a 24 unit grid with a 2 unit stroke; 12 px a unit leaves an even margin.
 SCALE = 12
@@ -54,15 +55,14 @@ def draw(svg: str, target: Path) -> None:
     subprocess.run(command, input=svg.encode(), check=True)
 
 
-def main(argv: list[str]) -> int:
-    if len(argv) != 1:
+def main() -> int:
+    if not GLYPHS.is_dir():
         print(__doc__, file=sys.stderr)
         return 2
-    glyphs = Path(argv[0])
     for bot, (name, colour) in ICONS.items():
-        draw(svg_for((glyphs / f"{name}.svg").read_text(encoding="utf-8"), colour), ROOT / "bots" / bot / "icon.png")
+        draw(svg_for((GLYPHS / f"{name}.svg").read_text(encoding="utf-8"), colour), ROOT / "bots" / bot / "icon.png")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main())
