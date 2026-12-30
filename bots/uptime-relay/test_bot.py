@@ -442,6 +442,13 @@ def without_role_read(client, user_id, bits):
     client.respond("GET", f"/members/{user_id}/permissions", {"user_id": user_id, "permissions": int(bits)})
 
 
+def test_a_silence_that_is_over_is_not_kept():
+    client = setup()
+    now = silenced_outage(client)
+    after_the_silence(now)
+    assert asyncio.run(relay_bot.bot.store.run(lambda conn: conn.execute("SELECT * FROM silences").fetchall())) == []
+
+
 def test_without_manage_roles_a_manager_may_still_acknowledge():
     client = setup()
     handle(DOWN, now=1_000_000)

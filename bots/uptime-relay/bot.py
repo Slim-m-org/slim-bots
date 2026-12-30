@@ -97,6 +97,12 @@ def ack_alert(conn, alert_id, by):
     return alert_by_id(conn, alert_id)
 
 
+def forget_old_silences(conn, now):
+    """A silence names whoever pressed it, so it is not kept once it is over."""
+    conn.execute("DELETE FROM silences WHERE until <= ?", (now,))
+    conn.commit()
+
+
 def set_silence(conn, key, until, by):
     conn.execute("INSERT INTO silences (key, until, by) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET until = excluded.until, by = excluded.by", (key, until, by))
     conn.commit()
@@ -304,6 +310,7 @@ async def retry_pending():
 
 
 async def _announce_after_silence():
+    await bot.store.run(forget_old_silences, int(time.time()))
     for row in await bot.store.run(due_after_silence, int(time.time())):
         try:
             await _post(row)
