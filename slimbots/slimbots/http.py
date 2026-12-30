@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import time
 import urllib.parse
 import uuid
 from typing import Any, Awaitable, Callable, Iterable, Mapping
@@ -17,10 +18,13 @@ from .components import to_wire as components_to_wire
 from .look import PictureError, PictureSource, read_picture
 from .mentions import cut_message, limit_message
 from .models import Attachment, DmConversation, Message
+from .text import clip
 
 DEFAULT_TIMEOUT = 15.0
 MAX_RETRY_AFTER = 15.0
 DEFAULT_DOWNLOAD_BYTES = 10 * 1024 * 1024
+MAX_POLL_QUESTION = 300
+MAX_POLL_OPTION = 100
 log = logging.getLogger(__name__)
 
 MAX_ERROR_CHARS = 200
@@ -434,6 +438,14 @@ class AsyncClient:
             body["embeds"] = embeds
         return await self.call("PATCH", f"/channels/{_seg(channel_id)}/messages/{_seg(message_id)}", body)
 
+    async def history(
+        self, channel_id: str, *, before: int | None = None, around: int | None = None, limit: int = 50,
+    ) -> list[Message]:
+        """Up to 100 messages, the newest first; the last one's `seq` as `before` reads the page before it, `around` the page around a `seq`."""
+        params = {key: value for key, value in (("before", before), ("around", around), ("limit", limit)) if value is not None}
+        page = await self.call("GET", f"/channels/{_seg(channel_id)}/messages", params=params)
+        return [Message(data, client=self, channel_id=channel_id) for data in page]
+
     async def delete_message(self, channel_id: str, message_id: str) -> None:
         await self.call("DELETE", f"/channels/{_seg(channel_id)}/messages/{_seg(message_id)}")
 
@@ -442,6 +454,23 @@ class AsyncClient:
 
     async def remove_reaction(self, message_id: str, emoji: str) -> None:
         await self.call("DELETE", f"/messages/{_seg(message_id)}/reactions/{_seg(emoji)}")
+
+    async def reaction_users(self, message_id: str, emoji: str) -> list[str]:
+        """The user ids of everybody who left `emoji` on a message, the first one first; read page by page."""
+        user_ids: list[str] = []
+        after: str | None = None
+        while True:
+            params = {"limit": 100, **({"after": after} if after else {})}
+            page = await self.call("GET", f"/messages/{_seg(message_id)}/reactions/{_seg(emoji)}", params=params)
+            user_ids += [user["user_id"] for user in page["users"]]
+            after = page.get("next_cursor")
+            if not after:
+                return user_ids
+
+    async def clear_reactions(self, message_id: str, *, emoji: str | None = None, user_id: str | None = None) -> None:
+        """Takes reactions of others off a message: all, one emoji's, or one member's; needs MANAGE_MESSAGES."""
+        params = {key: value for key, value in (("emoji", emoji), ("user_id", user_id)) if value is not None}
+        await self.call("DELETE", f"/messages/{_seg(message_id)}/reactions", params=params or None)
 
     async def pin_message(self, channel_id: str, message_id: str) -> None:
         await self.call("PUT", f"/channels/{_seg(channel_id)}/messages/{_seg(message_id)}/pin")
@@ -455,6 +484,30 @@ class AsyncClient:
 
     async def open_thread(self, channel_id: str, message_id: str) -> Any:
         return await self.call("POST", f"/channels/{_seg(channel_id)}/messages/{_seg(message_id)}/thread")
+
+    async def send_poll(
+        self, channel_id: str, question: str, options: Iterable[str], *, closes_in: float | None = None,
+        multiple: bool = False, ranked: bool = False, content: str = "", message_id: str | None = None,
+        reply_to_id: str | None = None, mentions: Iterable[str] = (),
+    ) -> Message:
+        """Posts a poll with 2 to 10 options; `closes_in` seconds from now it ends, at most 31 days, and without it when somebody ends it.
+        `multiple` lets everybody pick several, `ranked` lets them put the options in order, `content` is a line above it."""
+        body: dict[str, Any] = {
+            "id": message_id or str(uuid.uuid4()), "question": clip(question, MAX_POLL_QUESTION),
+            "options": [clip(option, MAX_POLL_OPTION) for option in options], "multiple": multiple, "ranked": ranked,
+        }
+        if content:
+            body["content"] = limit_message(content, mentions)
+        if closes_in is not None:
+            body["close_at"] = int((time.time() + closes_in) * 1000)
+        if reply_to_id:
+            body["reply_to_id"] = reply_to_id
+        data = await self.call("POST", f"/channels/{_seg(channel_id)}/messages/polls", body)
+        return Message(data, client=self, channel_id=channel_id)
+
+    async def end_poll(self, message_id: str) -> None:
+        """Ends a poll before its time: the bot's own, or any with MANAGE_MESSAGES."""
+        await self.call("POST", f"/messages/{_seg(message_id)}/polls/end")
 
     async def vote_poll(self, message_id: str, option: int) -> None:
         await self.call("PUT", f"/messages/{_seg(message_id)}/polls/vote", {"option": option})

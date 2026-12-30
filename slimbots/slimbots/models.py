@@ -146,6 +146,35 @@ class Attachment:
         return f"Attachment(id={self.id!r})"
 
 
+class PollOption:
+    """One answer of a poll and how many picked it; `position` is what `Message.vote` takes. Who picked it is never told."""
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        self.position: int = data["position"]
+        self.label: str = data["label"]
+        self.votes: int = data.get("votes", 0)
+
+    def __repr__(self) -> str:
+        return f"PollOption({self.label!r}, votes={self.votes})"
+
+
+class Poll:
+    """The poll a message carries, as it stood when the message was read."""
+
+    def __init__(self, data: dict[str, Any]) -> None:
+        self.question: str = data["question"]
+        self.options: list[PollOption] = [PollOption(option) for option in data["options"]]
+        self.total_votes: int = data.get("total_votes", 0)
+        self.closed = bool(data.get("closed"))
+        # Unix milliseconds; None for a poll that stays open until somebody ends it.
+        self.close_at: int | None = data.get("close_at")
+        self.multiple = bool(data.get("multiple"))
+        self.ranked = bool(data.get("ranked"))
+
+    def __repr__(self) -> str:
+        return f"Poll({self.question!r}, total_votes={self.total_votes})"
+
+
 class DmConversation:
     """One of the caller's direct-message conversations; `.channel_id` works with the ordinary message routes."""
 
@@ -169,6 +198,7 @@ class Message:
         self.content = data.get("content")
         self.author_id = data.get("author_id")
         self.attachments: list[Attachment] = [Attachment(a) for a in data.get("attachments") or []]
+        self.poll: Poll | None = Poll(data["poll"]) if data.get("poll") else None
         self._client = client
         self._raw = data
 
@@ -197,6 +227,14 @@ class Message:
         """Removes the bot's own reaction of `emoji`; idempotent if it was never there."""
         await self._client.remove_reaction(self.id, emoji)
 
+    async def reaction_users(self, emoji: str) -> list[str]:
+        """The user ids of everybody who reacted with `emoji`, the first one first."""
+        return await self._client.reaction_users(self.id, emoji)
+
+    async def clear_reactions(self, *, emoji: str | None = None, user_id: str | None = None) -> None:
+        """Takes reactions of others off: all, one emoji's, or one member's; needs MANAGE_MESSAGES in this channel."""
+        await self._client.clear_reactions(self.id, emoji=emoji, user_id=user_id)
+
     async def pin(self) -> None:
         """Pins this message; idempotent, needs MANAGE_MESSAGES in this channel."""
         await self._client.pin_message(self.channel_id, self.id)
@@ -213,6 +251,10 @@ class Message:
     async def vote(self, option: int) -> None:
         """Casts (or replaces) the bot's own vote on this message's poll, by 0-based option position."""
         await self._client.vote_poll(self.id, option)
+
+    async def end_poll(self) -> None:
+        """Ends this message's poll now; the bot's own, or any with MANAGE_MESSAGES. One that is over already is no error."""
+        await self._client.end_poll(self.id)
 
     def __repr__(self) -> str:
         return f"Message(id={self.id!r}, channel_id={self.channel_id!r})"

@@ -29,7 +29,7 @@ from .interactions import Interaction
 from .limits import Cooldown, Quota, RateLimiter, ValidationError, require_int, require_len, require_range
 from .logs import setup_logging
 from .look import PictureError
-from .models import Attachment, Channel, DmConversation, Member, Message, Role
+from .models import Attachment, Channel, DmConversation, Member, Message, Poll, PollOption, Role
 from .permissions import Permissions
 from .runs import Caller, Run, RunError, scene
 from .space import Space
@@ -75,6 +75,8 @@ __all__ = [
     "MissingPermissions",
     "MissingRequiredArgument",
     "Permissions",
+    "Poll",
+    "PollOption",
     "Pick",
     "PictureError",
     "Quota",

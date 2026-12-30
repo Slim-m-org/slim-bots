@@ -16,8 +16,9 @@ from .text import clip
 if TYPE_CHECKING:
     from .bot import Bot
     from .commands import Command
+    from .components import Rows
     from .embeds import Embed
-    from .models import Member
+    from .models import Member, Message
 
 log = logging.getLogger(__name__)
 
@@ -104,27 +105,35 @@ class Context:
 
     async def send(
         self, content: str | None = None, *, embed: Embed | None = None, channel_id: str | None = None,
-        mentions: Iterable[str] = (),
-    ) -> Any:
+        mentions: Iterable[str] = (), components: Rows | None = None, attachment_ids: list[str] | None = None,
+    ) -> Message:
+        """Posts in this channel, or `channel_id`; `components` are rows of buttons, `attachment_ids` what `upload_attachment` gave."""
         assert self.bot.client is not None
         target = channel_id or self.channel_id
         assert target is not None, "send() needs a channel_id - this message's own channel_id was missing"
         body_content, embeds, fallback = self._prepare(content, embed)
         return await self.bot.client.send(
             target, body_content, embeds=embeds, fallback_content=fallback, mentions=mentions,
+            components=components, attachment_ids=attachment_ids,
         )
 
     async def reply(
         self, content: str | None = None, *, embed: Embed | None = None, repost_of_author_id: str | None = None,
-        mentions: Iterable[str] = (),
-    ) -> Any:
+        mentions: Iterable[str] = (), components: Rows | None = None, attachment_ids: list[str] | None = None,
+    ) -> Message:
+        """`send`, as a reply to the command."""
         assert self.bot.client is not None
         assert self.channel_id is not None, "reply() needs a channel_id - this message's own channel_id was missing"
         body_content, embeds, fallback = self._prepare(content, embed)
         return await self.bot.client.send(
             self.channel_id, body_content, reply_to_id=self.message.get("id"), embeds=embeds, fallback_content=fallback,
-            repost_of_author_id=repost_of_author_id, mentions=mentions,
+            repost_of_author_id=repost_of_author_id, mentions=mentions, components=components, attachment_ids=attachment_ids,
         )
+
+    async def send_poll(self, question: str, options: Iterable[str], **settings: Any) -> Message:
+        """Posts a poll in this channel; `settings` are those of `AsyncClient.send_poll`, such as `closes_in=3600`."""
+        assert self.bot.client is not None and self.channel_id is not None
+        return await self.bot.client.send_poll(self.channel_id, question, options, **settings)
 
     async def reply_ephemeral(
         self, content: str = "", *, embed: Embed | None = None, attachment_ids: list[str] | None = None,
