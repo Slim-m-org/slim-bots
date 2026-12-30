@@ -38,7 +38,7 @@ With no log channel configured, the power commands are off.
 | `PELICAN_CONTROL_PERMISSION` | `MANAGE_SERVER` | A `slimbots` permission name that also grants control. `ADMINISTRATOR` always passes. |
 | `PELICAN_LOG_CHANNEL` | none | Channel id for the power-action log. |
 | `PELICAN_STATUS_CHANNEL` | none | Channel id for the status message. Unset means no status message. |
-| `PELICAN_STATUS_INTERVAL` | `60` | Seconds between status refreshes, never below 30. |
+| `PELICAN_STATUS_INTERVAL` | `60` | Seconds between status refreshes, at least 30. |
 
 The key is only ever sent as the `Authorization` header to `PELICAN_URL`.
 It is not logged, and error replies never contain it.
@@ -63,12 +63,14 @@ After changing `connector.json`, copy it there and bump `version` in both it and
 It also declares a `/servers` command and a Game servers panel, gated on its "See game servers" permission, which an admin gives to roles in the Dock.
 `/servers` answers the same list as `!servers`, and the panel draws one row per server with its state, CPU and RAM, refreshing every 30 seconds while it is open.
 In connector mode the `!` commands are not published to the composer's list, though typing them still works.
+There `!servers` and `!server` are for members with control; everyone else uses `/servers` and the panel.
 
 ## The status message
 
 The message id is stored in a small `pelican.db` (`SLIMM_DB_PATH`), starting from an id derived from the channel id, so a restart finds and edits the same message.
 If someone deletes the message, the next change posts a new one under a fresh id and remembers it.
 It is edited only when the text changed.
+While the panel does not answer, the message says so and since when, in place of old states.
 The panel caches resource stats for about 20 seconds, so an interval under that shows the same numbers.
 
 ## What it deliberately does not do

@@ -20,7 +20,6 @@ MIN_STRENGTH = 14
 SIMPLIFY = 1.3  # Douglas-Peucker tolerance in pixels
 SMOOTH = 4  # moving-average half window over a traced path, before simplifying
 CHUNK_POINTS = 150
-CENTRE_WEIGHT = 0.15
 STROKE_WIDTH = 2.0
 INK = {"dark": "#f2f2f2", "light": "#1f1f1f"}  # a light ink on a dark board, a dark ink on a light one
 FACE_SENSITIVITY = 0.55  # inside the face ellipse an edge needs only this share of the usual strength: eyes, nose and lips are faint

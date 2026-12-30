@@ -3,7 +3,6 @@
 
 import asyncio
 import contextlib
-import functools
 import inspect
 import itertools
 from dataclasses import replace
@@ -48,24 +47,24 @@ bot = Bot(prefix="!", default_data_path="draw.db", store_migrate=store_db.init_d
 ORIGIN_X = bot.setting("DRAW_X", 900.0, type=float)
 ORIGIN_Y = bot.setting("DRAW_Y", 600.0, type=float)
 SIZE = bot.setting("DRAW_SIZE", 480.0, type=float)
-MAX_STROKES = min(max(bot.setting("DRAW_MAX_STROKES", 150, type=int), 10), 300)
-PACE_SECONDS = max(bot.setting("DRAW_PACE", 0.15, type=float), 0.1)
+MAX_STROKES = bot.setting("DRAW_MAX_STROKES", 150, type=int, minimum=10, maximum=300)
+PACE_SECONDS = bot.setting("DRAW_PACE", 0.15, type=float, minimum=0.1)
 GOOGLE_KEY = bot.setting("GOOGLE_CSE_KEY")
 GOOGLE_ENGINE = bot.setting("GOOGLE_CSE_ID")
 GOOGLE = (GOOGLE_KEY, GOOGLE_ENGINE) if GOOGLE_KEY and GOOGLE_ENGINE else None
 SERPAPI_KEY = bot.setting("SERPAPI_KEY")
 VIEW_X = bot.setting("DRAW_VIEW_X", 0.0, type=float)
 VIEW_Y = bot.setting("DRAW_VIEW_Y", 0.0, type=float)
-SHADED_MAX = min(max(bot.setting("DRAW_SHADED_MAX", bot.setting("DRAW_DOTS_MAX", 1500, type=int), type=int), 200), 4000)
-PHOTO_MAX = min(max(bot.setting("DRAW_PHOTO_MAX", 300, type=int), 20), 1500)
-COLOR_MAX = min(max(bot.setting("DRAW_COLOR_MAX", 2000, type=int), 200), 4000)
+SHADED_MAX = bot.setting("DRAW_SHADED_MAX", bot.setting("DRAW_DOTS_MAX", 1500, type=int, minimum=200, maximum=4000), type=int, minimum=200, maximum=4000)
+PHOTO_MAX = bot.setting("DRAW_PHOTO_MAX", 300, type=int, minimum=20, maximum=1500)
+COLOR_MAX = bot.setting("DRAW_COLOR_MAX", 2000, type=int, minimum=200, maximum=4000)
 PHOTO_SHADING = bot.setting("DRAW_PHOTO_SHADING", False, type=bool)
 BOARD = "light" if str(bot.setting("DRAW_BOARD", "dark")).lower() == "light" else "dark"
-AI_TIME_CAP = max(bot.setting("DRAW_AI_TIME_CAP", 180, type=int), 30)
-AI_REQUEST_TIMEOUT = max(bot.setting("DRAW_AI_REQUEST_TIMEOUT", 90, type=int), 10)
+AI_TIME_CAP = bot.setting("DRAW_AI_TIME_CAP", 180, type=int, minimum=30)
+AI_REQUEST_TIMEOUT = bot.setting("DRAW_AI_REQUEST_TIMEOUT", 90, type=int, minimum=10)
 AI_COOLDOWN = bot.setting("DRAW_AI_COOLDOWN", 120, type=int)
 AI_DAILY_CAP = bot.setting("DRAW_AI_DAILY_CAP", 100, type=int)
-AI_MAX_TOKENS = min(max(bot.setting("DRAW_AI_MAX_TOKENS", 16000, type=int), 1536), 32000)
+AI_MAX_TOKENS = bot.setting("DRAW_AI_MAX_TOKENS", 16000, type=int, minimum=1536, maximum=32000)
 AI_THINKING_BUDGET = bot.setting("DRAW_AI_THINKING_BUDGET", 2048, type=int)
 GRID = 96
 
@@ -76,12 +75,16 @@ planner = ai.make_planner(
     local_url=bot.setting("DRAW_LLM_URL"), thinking_budget=AI_THINKING_BUDGET, request_timeout=AI_REQUEST_TIMEOUT, local_model=bot.setting("DRAW_LLM_MODEL"), local_key=bot.setting("DRAW_LLM_KEY") or "",
 )
 COOLDOWN_SECONDS = 60
+# The wait after an attempt that drew nothing and asked no model; not zero, a picture search may cost a paid lookup.
+RETRY_SECONDS = 10
 # user id -> monotonic time of that member's last drawing, so one person cannot keep the pen busy.
 last_draw = {}
 # Whether the server has the batch placement route: None until first tried, False once it answered 404 or 405.
 batch_state = {"available": None}
 # Channels with a drawing in progress: one at a time per canvas.
 busy = set()
+# A large picture takes some hundred megabytes while it is open, so the bot has one open at a time.
+one_picture = asyncio.Lock()
 STILL_DRAWING = "I am still drawing in this call; try again in a moment."
 
 
@@ -165,11 +168,12 @@ async def find_drawable(query):
     """(candidate, pieces, width, height) for the first search result that traces to something, else a sentence."""
     found = await asyncio.to_thread(lambda: list(itertools.islice(sources.find_pictures(get, query, GOOGLE), ATTEMPTS)))
     if not found:
-        return "no openly licensed picture matched that; try a simpler word."
+        return "no picture matched that; try a simpler word."
     for candidate in found[:ATTEMPTS]:
         try:
             data = await asyncio.to_thread(sources.fetch_picture, get_picture, candidate["url"])
-            grid, width, height = await asyncio.to_thread(sources.decode_gray, data, GRID)
+            async with one_picture:
+                grid, width, height = await asyncio.to_thread(sources.decode_gray, data, GRID)
         except sources.SourceError as err:
             if "Pillow" in str(err):
                 return str(err) + "."
@@ -259,9 +263,9 @@ async def canvas_failed(ctx, log, err, text):
         await refuse(ctx, log, f"canvas error: http {err.status}", text)
 
 
-async def guarded(ctx, cooldown, run, *, command, prompt, ack):
+async def guarded(ctx, cooldown, run, *, command, ack):
     """Resolves the invoker's call, applies the cooldown and one-at-a-time rule, acks publicly, runs `run(channel_id, name, log)`; every path logs one line."""
-    log = runlog.RunLog(command, ctx.channel_id, prompt)
+    log = runlog.RunLog(command, ctx.channel_id)
     owned = None
     try:
         found = await where.resolve(ctx)
@@ -294,6 +298,8 @@ async def guarded(ctx, cooldown, run, *, command, prompt, ack):
     finally:
         if owned is not None:
             busy.discard(owned)
+            if not {"model", "place"} & log.stages.keys():
+                last_draw[ctx.author.id] = time.monotonic() - cooldown + min(cooldown, RETRY_SECONDS)
 
 
 MODES = ("photo", "shaded", "color", "paste", "trace", "undo", "clear")
@@ -320,7 +326,7 @@ async def draw(ctx, mode: str = ""):
         return
     await guarded(
         ctx, AI_COOLDOWN, lambda channel_id, name, log: _ai_draw(ctx, query, channel_id, name, log),
-        command="draw", prompt=query, ack=f"drawing {defuse(query)}, this takes a minute or two.",
+        command="draw", ack=f"drawing {defuse(query)}, this takes a minute or two.",
     )
 
 
@@ -396,7 +402,8 @@ async def _first_picture(candidates, log, convert):
                 with log.stage("download"):
                     data = await asyncio.to_thread(sources.fetch_picture, get_picture, url)
                     if convert:
-                        data = await asyncio.to_thread(convert, data)
+                        async with one_picture:
+                            data = await asyncio.to_thread(convert, data)
             except sources.SourceError as err:
                 log.note(f"{candidate.get('source', '?')}: {err}")
                 continue
@@ -406,7 +413,7 @@ async def _first_picture(candidates, log, convert):
 
 
 async def find_reference(prompt, log):
-    """(reference for the model, candidate) of the best freely licensed picture of the subject, or None; never raises."""
+    """(reference for the model, candidate) of the best picture from the web of the subject, or None; never raises."""
     try:
         return await first_picture(candidate_pictures(prompt[:100], log), log, sources.reference_image)
     except sources.SourceError:
@@ -465,8 +472,20 @@ async def _trace_request(ctx, query):
         return
     await guarded(
         ctx, COOLDOWN_SECONDS, lambda channel_id, name, log: _trace(ctx, query, channel_id, log),
-        command="trace", prompt=query, ack=f"tracing {defuse(query)}, one moment.",
+        command="trace", ack=f"tracing {defuse(query)}, one moment.",
     )
+
+
+async def free_empty_slots(channel_id):
+    """Frees the places of traced drawings that are no longer on the canvas, as after a clear in the app; returns how many."""
+    low_x, low_y = corner(0)
+    high_x, high_y = corner(SLOTS - 1)
+    area = plan.Region(low_x, low_y, max(high_x, corner(PER_ROW - 1)[0]) + SIZE - low_x, high_y + SIZE - low_y)
+    try:
+        objects = await screenshot.read_objects(bot.canvas(channel_id), area)
+    except screenshot.ScreenshotError:
+        return 0
+    return await bot.store.run(store_db.free_slots, channel_id, {o["id"] for o in objects})
 
 
 async def _trace(ctx, query, channel_id, log):
@@ -480,8 +499,10 @@ async def _trace(ctx, query, channel_id, log):
         await refuse(ctx, log, "no source", outcome)
         return
     candidate, pieces, width, height = outcome
-    log.source = "openverse"
+    log.source = candidate.get("source", "unknown")
     started = await bot.store.run(new_drawing, ctx.author.id, query, channel_id, True)
+    if started is None and await free_empty_slots(channel_id):
+        started = await bot.store.run(new_drawing, ctx.author.id, query, channel_id, True)
     if started is None:
         await refuse(ctx, log, "grid full", f"the drawing area holds {SLOTS} drawings; `{bot.prefix}draw undo` or `clear` makes room.")
         return
@@ -497,7 +518,7 @@ async def _trace(ctx, query, channel_id, log):
 
 
 async def dots_source(ctx, subject, log):
-    """(picture bytes, candidate or None) from an image attached to the command, else the best freely licensed picture of the subject; a sentence when neither works."""
+    """(picture bytes, candidate or None) from an image attached to the command, else the best picture from the web of the subject; a sentence when neither works."""
     for attached in ctx.message.get("attachments") or []:
         if str(attached.get("content_type") or "").startswith("image/"):
             try:
@@ -529,7 +550,7 @@ async def crop_picture(data, log, detect_face):
 
 
 async def _picture_job(ctx, subject, channel_id, name, log, build, noun, focus="trim"):
-    """Draws what `build(picture bytes, free region, face box)` makes from an attached image or the best freely licensed picture of the subject."""
+    """Draws what `build(picture bytes, free region, face box)` makes from an attached image or the best picture from the web of the subject."""
     canvas = bot.canvas(channel_id)
     window = plan.Region(VIEW_X - 800, VIEW_Y - 500, 1600, 1000)
     try:
@@ -544,14 +565,15 @@ async def _picture_job(ctx, subject, channel_id, name, log, build, noun, focus="
             return
         data, candidate = source
         face_box = None
-        if focus != "none":
-            with log.stage("crop"):
-                data, face_box = await crop_picture(data, log, focus == "face")
-        with log.stage("trace"):
-            if inspect.iscoroutinefunction(build):
-                objects = await build(data, free, face_box)
-            else:
-                objects = await asyncio.to_thread(build, data, free, face_box)
+        async with one_picture:
+            if focus != "none":
+                with log.stage("crop"):
+                    data, face_box = await crop_picture(data, log, focus == "face")
+            with log.stage("trace"):
+                if inspect.iscoroutinefunction(build):
+                    objects = await build(data, free, face_box)
+                else:
+                    objects = await asyncio.to_thread(build, data, free, face_box)
     except (screenshot.ScreenshotError, sources.SourceError) as err:
         await refuse(ctx, log, f"refused: {err}", f"{err}.")
         return
@@ -583,7 +605,7 @@ async def _picture_command(ctx, subject, command, build, noun, ack, focus="trim"
         return
     await guarded(
         ctx, COOLDOWN_SECONDS, lambda channel_id, name, log: _picture_job(ctx, subject, channel_id, name, log, build, noun, focus),
-        command=command, prompt=subject or "attachment", ack=ack.format(subject=defuse(subject) or "your image"),
+        command=command, ack=ack.format(subject=defuse(subject) or "your image"),
     )
 
 
@@ -623,13 +645,19 @@ async def draw_photo(ctx, subject: str = ""):
     )
 
 
-@draw.command(name="trace", help="Trace an openly licensed picture of a word")
+@draw.command(name="trace", help="Trace a picture from the web of a word")
 async def draw_trace(ctx, query: str = ""):
     query = query.strip()
     if not query:
         await ctx.reply_ephemeral(f"`{bot.prefix}draw trace <word>`", public_fallback=True)
         return
     await _trace_request(ctx, query)
+
+
+@bot.event
+async def on_member_deleted(frame):
+    """A deleted account's name and words go; its drawings stay on the canvas and `!draw clear` still finds them."""
+    await bot.store.run(store_db.forget_member, frame["user_id"])
 
 
 @draw.command(name="undo", help="Remove your latest drawing in your call, all of it at once")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import logging
 from typing import Any
 
 MAX_TITLE = 256
@@ -12,6 +13,10 @@ MAX_FIELD_NAME = 256
 MAX_FIELD_VALUE = 1024
 MAX_FOOTER = 2048
 MAX_AUTHOR_NAME = 256
+# Title, description, author, footer and every field of an embed together.
+MAX_TOTAL = 6000
+
+log = logging.getLogger(__name__)
 
 
 def _unix_millis(value: int | str | datetime.datetime | None) -> int | None:
@@ -30,6 +35,25 @@ def _unix_millis(value: int | str | datetime.datetime | None) -> int | None:
             value = value.replace(tzinfo=datetime.timezone.utc)
         return int(value.timestamp() * 1000)
     raise ValueError(f"an embed timestamp must be Unix milliseconds, a datetime or an ISO 8601 string, not {value!r}")
+
+
+def _length(body: dict[str, Any]) -> int:
+    texts = [body.get("title"), body.get("description"), body.get("author", {}).get("name"), body.get("footer", {}).get("text")]
+    texts += [text for field in body.get("fields", []) for text in (field["name"], field["value"])]
+    return sum(len(text or "") for text in texts)
+
+
+def _fit(body: dict[str, Any]) -> dict[str, Any]:
+    """Drops the last fields, then the end of the description, until the server takes the embed."""
+    fields = list(body.get("fields", []))
+    while fields and _length({**body, "fields": fields}) > MAX_TOTAL:
+        fields.pop()
+    dropped = len(body.get("fields", [])) - len(fields)
+    if dropped:
+        log.warning("an embed was longer than %d characters in all; its last %d fields were left out", MAX_TOTAL, dropped)
+        body = {**body, "fields": fields}
+    over = _length(body) - MAX_TOTAL
+    return {**body, "description": body["description"][:-over]} if over > 0 else body
 
 
 class Embed:
@@ -67,8 +91,10 @@ class Embed:
         return self
 
     def add_field(self, name: str, value: str, *, inline: bool = False) -> Embed:
-        if len(self.fields) < MAX_FIELDS:
-            self.fields.append({"name": name[:MAX_FIELD_NAME], "value": value[:MAX_FIELD_VALUE], "inline": inline})
+        if len(self.fields) >= MAX_FIELDS:
+            log.warning("an embed holds %d fields; `%s` was left out", MAX_FIELDS, name)
+            return self
+        self.fields.append({"name": name[:MAX_FIELD_NAME], "value": value[:MAX_FIELD_VALUE], "inline": inline})
         return self
 
     def to_wire(self) -> dict[str, Any]:
@@ -94,7 +120,7 @@ class Embed:
             body["image"] = {"url": self.image_url}
         if self.thumbnail_url:
             body["thumbnail"] = {"url": self.thumbnail_url}
-        return body
+        return _fit(body)
 
     def render_fallback(self) -> str:
         """A markdown rendering, used as the message's own `content` (never blank) and as the whole reply if the server rejects `embeds`."""

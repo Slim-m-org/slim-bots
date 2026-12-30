@@ -3,13 +3,12 @@
 
 import asyncio
 import functools
-import sys
 import time
 import uuid
 
 import relay
 from slimbots import ApiError, Bot, Button, Permissions, rows
-from slimbots.http import is_not_found, is_token_revoked
+from slimbots.http import delivery_id, is_not_found, is_token_revoked
 from slimbots.migrations import ensure_columns
 from slimbots.text import escape_mentions, format_duration
 
@@ -29,20 +28,20 @@ def init_db(conn):
         );
         """
     )
-    ensure_columns(conn, "alerts", {"posted": "INTEGER NOT NULL DEFAULT 1"})
+    ensure_columns(conn, "alerts", {"posted": "INTEGER NOT NULL DEFAULT 1", "silenced": "INTEGER NOT NULL DEFAULT 0"})
 
 
-bot = Bot(prefix="!", require_channels=True, default_data_path="uptime-relay.db", store_migrate=init_db)
+bot = Bot(prefix="!", one_channel=True, default_data_path="uptime-relay.db", store_migrate=init_db)
 
 SECRET = bot.setting("UPTIME_RELAY_SECRET", required=True)
 HOST = bot.setting("UPTIME_RELAY_HOST", "0.0.0.0")
 PORT = bot.setting("UPTIME_RELAY_PORT", 8790, type=int)
-SILENCE_SECONDS = max(60, bot.setting("UPTIME_RELAY_SILENCE_MINUTES", 60, type=int) * 60)
+SILENCE_SECONDS = bot.setting("UPTIME_RELAY_SILENCE_MINUTES", 60, type=int, minimum=1) * 60
 OPERATOR_ROLE = bot.setting("UPTIME_RELAY_OPERATOR_ROLE", "")
 RETRY_SECONDS = 30
 HOLD_SECONDS = 24 * 3600
 
-COLUMNS = "id, key, source, service, message, url, message_id, since, repeats, acked_by, posted"
+COLUMNS = "id, key, source, service, message, url, message_id, since, repeats, acked_by, posted, silenced"
 PENDING_COLUMNS = "id, key, source, service, down, message, url, ident, former, at"
 
 
@@ -64,13 +63,21 @@ def silence_of(conn, key, now):
     return {"until": found[0], "by": found[1]} if found else None
 
 
-def insert_alert(conn, alert, message_id, now):
+def insert_alert(conn, alert, message_id, now, silenced):
+    """`silenced` marks an outage that began in a silence: unposted, and announced once the silence is over."""
     conn.execute(
-        "INSERT INTO alerts (key, source, service, message, url, message_id, since, posted) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
-        (alert.key, alert.source, alert.service, alert.message, alert.url, message_id, now),
+        "INSERT INTO alerts (key, source, service, message, url, message_id, since, posted, silenced) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+        (alert.key, alert.source, alert.service, alert.message, alert.url, message_id, now, int(silenced)),
     )
     conn.commit()
     return open_alert(conn, alert.key)
+
+
+def due_after_silence(conn, now):
+    found = conn.execute(
+        f"SELECT {COLUMNS} FROM alerts WHERE posted = 0 AND silenced = 1 AND key NOT IN (SELECT key FROM silences WHERE until > ?)", (now,)
+    ).fetchall()
+    return [dict(zip(COLUMNS.split(", "), row)) for row in found]
 
 
 def mark_posted(conn, key):
@@ -87,6 +94,12 @@ def ack_alert(conn, alert_id, by):
     conn.execute("UPDATE alerts SET acked_by = ? WHERE id = ?", (by, alert_id))
     conn.commit()
     return alert_by_id(conn, alert_id)
+
+
+def forget_old_silences(conn, now):
+    """A silence names whoever pressed it, so it is not kept once it is over."""
+    conn.execute("DELETE FROM silences WHERE until <= ?", (now,))
+    conn.commit()
 
 
 def set_silence(conn, key, until, by):
@@ -150,12 +163,13 @@ def clock(epoch):
 def render(row, silence=None):
     lines = [f"DOWN - {row['service']} ({row['source']})"]
     if row["message"]:
-        lines.append(row["message"])
+        lines.append(relay.short_addresses(row["message"]))
     meta = [f"since {clock(row['since'])}"]
     if row["repeats"]:
         meta.append(f"{row['repeats'] + 1} alerts")
-    if row["url"]:
-        meta.append(row["url"])
+    url = relay.short_address(row["url"])
+    if url:
+        meta.append(url)
     lines.append(" - ".join(meta))
     if row["acked_by"]:
         lines.append(f"acknowledged by {row['acked_by']}")
@@ -186,7 +200,7 @@ async def _tolerate(row, call):
             raise
         if is_not_found(err):
             return False
-        print(f"could not edit the alert for {row['key']}: {err}", file=sys.stderr)
+        bot.log.warning("could not edit the alert for %s: %s", row["key"], err)
     return True
 
 
@@ -235,27 +249,40 @@ async def _open_row(alert):
     return row
 
 
+async def _post_notice(alert, now):
+    text = escape_mentions(f"NOTICE ({alert.source}) - {alert.message}")
+    await bot.client.send(bot.channel, text, message_id=delivery_id(f"uptime-relay:notice:{now}:{alert.message}"))
+
+
 async def handle(alert, now=None):
     now = int(now if now is not None else time.time())
+    if not alert.service:
+        await _post_notice(alert, now)
+        return
     row = await _open_row(alert)
     if not alert.down:
-        if row:
+        if row and row["silenced"] and not row["posted"]:
+            await bot.store.run(close_alert, row["key"])
+        elif row:
             await _resolve(row, now)
         return
-    if row and not row["posted"]:
-        await _post(row)
-        return
     silence = await bot.store.run(silence_of, row["key"] if row else alert.key, now)
-    if row:
-        row = {**row, "repeats": row["repeats"] + 1, "message": alert.message}
-        if not await _edit(row, render(row, silence)) and not silence:
-            await _post_again(row)
-        await bot.store.run(bump_alert, row["key"], alert.message)
+    if row is None:
+        # Stored first, so the buttons can name the row; it stays unposted until the send goes through.
+        row = await bot.store.run(insert_alert, alert, str(uuid.uuid4()), now, bool(silence))
+        if not silence:
+            await _post(row)
         return
-    if silence:
+    if not row["posted"]:
+        if silence:
+            await bot.store.run(bump_alert, row["key"], alert.message)
+        else:
+            await _post(row)
         return
-    # Stored first, so the buttons can name the row; it stays unposted until the send goes through.
-    await _post(await bot.store.run(insert_alert, alert, str(uuid.uuid4()), now))
+    row = {**row, "repeats": row["repeats"] + 1, "message": alert.message}
+    if not await _edit(row, render(row, silence)) and not silence:
+        await _post_again(row)
+    await bot.store.run(bump_alert, row["key"], alert.message)
 
 
 _handling = asyncio.Lock()
@@ -273,6 +300,18 @@ async def handle_all(alerts):
 async def retry_pending():
     async with _handling:
         await _deliver_held()
+        await _announce_after_silence()
+
+
+async def _announce_after_silence():
+    await bot.store.run(forget_old_silences, int(time.time()))
+    for row in await bot.store.run(due_after_silence, int(time.time())):
+        try:
+            await _post(row)
+        except ApiError as err:
+            if is_token_revoked(err):
+                raise
+            bot.log.warning("could not post the alert for %s, trying later: %s", row["key"], err)
 
 
 async def _deliver_held():
@@ -285,7 +324,7 @@ async def _deliver_held():
             undelivered.add(entry["id"])
             continue
         if now - entry["at"] > HOLD_SECONDS:
-            print(f"gave up on the alert for {entry['key']} held since {clock(entry['at'])}", file=sys.stderr)
+            bot.log.warning("gave up on the alert for %s held since %s", entry["key"], clock(entry["at"]))
             await bot.store.run(close_unposted, entry["key"])
             outcome = "dropped"
         else:
@@ -307,24 +346,22 @@ async def _deliver_one(entry):
     except ApiError as err:
         if is_token_revoked(err):
             raise
-        print(f"could not deliver the alert for {entry['key']}, will retry: {err}", file=sys.stderr)
+        bot.log.warning("could not deliver the alert for %s, trying later: %s", entry["key"], err)
         return "unreachable" if err.status is None or err.status >= 500 else "refused"
     except Exception as err:
-        print(f"{type(err).__name__} handling {entry['key']}, dropped: {err}", file=sys.stderr)
+        bot.log.error("dropped the alert for %s", entry["key"], exc_info=err)
         return "dropped"
     return "sent"
 
 
-async def is_operator(user_id):
-    """Manage Server, or the role UPTIME_RELAY_OPERATOR_ROLE names."""
-    try:
-        member = await bot.space.find_member(user_id)
-    except ApiError:
-        return False
+async def holds_operator_role(user_id):
+    member = await bot.space.find_member(user_id) if OPERATOR_ROLE else None
     if member is None:
         return False
-    role = bot.space.get_role(OPERATOR_ROLE) if OPERATOR_ROLE else None
-    return member.has_permission(Permissions.MANAGE_SERVER) or (role is not None and role.id in member.role_ids)
+    role = bot.space.get_role(OPERATOR_ROLE)
+    if (role.id if role else OPERATOR_ROLE) in member.role_ids:
+        return True
+    return OPERATOR_ROLE.lower() in (name.lower() for name in member.roles)
 
 
 @bot.button(prefix="ur:")
@@ -333,7 +370,7 @@ async def on_press(interaction):
     if action not in ("ack", "silence"):
         await interaction.ack()
         return
-    if not await is_operator(interaction.user_id):
+    if not await holds_operator_role(interaction.user_id) and not await interaction.author_can(Permissions.MANAGE_SERVER):
         await interaction.reply_ephemeral("only someone with Manage Server or the operator role can acknowledge or silence alerts.")
         return
     row = await bot.store.run(alert_by_id, int(raw_id)) if raw_id.isdigit() else None
@@ -354,20 +391,14 @@ async def on_press(interaction):
 async def serve():
     handler = functools.partial(relay.handle_connection, secret=SECRET, on_alerts=handle_all)
     server = await asyncio.start_server(handler, HOST, PORT)
-    print(f"uptime-relay listening on {HOST}:{PORT}", file=sys.stderr)
+    bot.log.info("listening on %s:%s", HOST, PORT)
     async with server:
         await server.serve_forever()
 
 
-started = []
-
-
 @bot.event
 async def on_connect():
-    if started:
-        return
-    started.append(True)
-    bot.background(serve(), name="uptime-relay-http")
+    bot.background(serve(), name="uptime-relay-http", once=True)
 
 
 if __name__ == "__main__":

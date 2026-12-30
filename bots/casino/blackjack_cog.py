@@ -21,11 +21,11 @@ def _txn_deal_blackjack(conn, request_id, channel_id, user_id, amount_spec):
         return None
     if blackjack.has_round(conn, channel_id, user_id):
         conn.execute("ROLLBACK")
-        return {"error": "finish your hand first - `!hit`, `!stand`, `!double`, `!split` or `!surrender`"}
+        return {"error": "finish your hand first - `{p}hit`, `{p}stand`, `{p}double`, `{p}split` or `{p}surrender`"}
     amount = casino_core.resolve_amount(conn, user_id, amount_spec)
     if amount < 1:
         conn.execute("ROLLBACK")
-        return {"error": "you have no chips to bet - `!daily` first"}
+        return {"error": "you have no chips to bet - `{p}daily` first"}
     if amount > casino_core.MAX_AMOUNT:
         conn.execute("ROLLBACK")
         return {"error": f"keep a single bet under {casino_core.MAX_AMOUNT} chips"}
@@ -109,7 +109,7 @@ def _txn_hit(conn, request_id, channel_id, user_id):
         return None
     hand = _active_hand_or_none(conn, channel_id, user_id)
     if hand is None:
-        return {"error": "you don't have a hand going - `!blackjack <amount>` to start one"}
+        return {"error": "you don't have a hand going - `{p}blackjack <amount>` to start one"}
     hand_index, _, player, _ = hand
     player.append(casino_core.draw_card())
     if casino_core.hand_total(player) > 21:
@@ -125,7 +125,7 @@ def _txn_stand(conn, request_id, channel_id, user_id):
         return None
     hand = _active_hand_or_none(conn, channel_id, user_id)
     if hand is None:
-        return {"error": "you don't have a hand going - `!blackjack <amount>` to start one"}
+        return {"error": "you don't have a hand going - `{p}blackjack <amount>` to start one"}
     hand_index, _, _, _ = hand
     blackjack.update_hand(conn, channel_id, user_id, hand_index, status=blackjack.STOOD)
     return {"finish": _finish_hand_result(conn, channel_id, user_id)}
@@ -136,7 +136,7 @@ def _txn_double(conn, request_id, channel_id, user_id):
         return None
     hand = _active_hand_or_none(conn, channel_id, user_id)
     if hand is None:
-        return {"error": "you don't have a hand going - `!blackjack <amount>` to start one"}
+        return {"error": "you don't have a hand going - `{p}blackjack <amount>` to start one"}
     hand_index, stake, player, _ = hand
     if not blackjack.can_double(player):
         conn.execute("ROLLBACK")
@@ -155,7 +155,7 @@ def _txn_split(conn, request_id, channel_id, user_id):
         return None
     hand = _active_hand_or_none(conn, channel_id, user_id)
     if hand is None:
-        return {"error": "you don't have a hand going - `!blackjack <amount>` to start one"}
+        return {"error": "you don't have a hand going - `{p}blackjack <amount>` to start one"}
     hand_index, stake, player, dealer = hand
     already_split = len(blackjack.round_hands(conn, channel_id, user_id)) > 1
     if not blackjack.can_split(hand_index, player, already_split, casino_core.card_value):
@@ -177,7 +177,7 @@ def _txn_surrender(conn, request_id, channel_id, user_id):
         return None
     hand = _active_hand_or_none(conn, channel_id, user_id)
     if hand is None:
-        return {"error": "you don't have a hand going - `!blackjack <amount>` to start one"}
+        return {"error": "you don't have a hand going - `{p}blackjack <amount>` to start one"}
     hand_index, stake, player, _ = hand
     already_split = len(blackjack.round_hands(conn, channel_id, user_id)) > 1
     if not blackjack.can_surrender(hand_index, player, already_split):
@@ -192,7 +192,7 @@ def _txn_surrender(conn, request_id, channel_id, user_id):
 
 async def _reply_finish_hand(ctx, result):
     if result["next"]:
-        await ctx.reply(f"hand {result['index'] + 1}: {casino_core.render_hand(result['player'])}\n`!hit`, `!stand`, `!double` or `!surrender` for this hand")
+        await ctx.reply(f"hand {result['index'] + 1}: {casino_core.render_hand(result['player'])}\n`{ctx.bot.prefix}hit`, `{ctx.bot.prefix}stand` or `{ctx.bot.prefix}double` for this hand")
         return
     embed = style.info("Blackjack", "\n".join(result["lines"]), footer_text=style.footer(f"balance: {result['balance']}"))
     await ctx.reply(embed=embed)
@@ -206,7 +206,7 @@ def setup(bot):
         if result is None:
             return
         if "error" in result:
-            await ctx.reply(result["error"])
+            await ctx.reply(result["error"].format(p=bot.prefix))
             return
         if result["resolved"]:
             embed = style.info(
@@ -216,7 +216,7 @@ def setup(bot):
             )
             await ctx.reply(embed=embed)
             return
-        await ctx.reply(f"you: {casino_core.render_hand(result['player'])}\ndealer: {result['dealer'][0]} ??\n`!hit`, `!stand`, `!double`, `!split` or `!surrender`")
+        await ctx.reply(f"you: {casino_core.render_hand(result['player'])}\ndealer: {result['dealer'][0]} ??\n`{ctx.bot.prefix}hit`, `{ctx.bot.prefix}stand`, `{ctx.bot.prefix}double`, `{ctx.bot.prefix}split` or `{ctx.bot.prefix}surrender`")
 
     @bot.command(help="Take another card")
     async def hit(ctx):
@@ -224,12 +224,12 @@ def setup(bot):
         if result is None:
             return
         if "error" in result:
-            await ctx.reply(result["error"])
+            await ctx.reply(result["error"].format(p=bot.prefix))
             return
         if "finish" in result:
             await _reply_finish_hand(ctx, result["finish"])
             return
-        await ctx.reply(f"you: {casino_core.render_hand(result['player'])}\n`!hit` or `!stand`")
+        await ctx.reply(f"you: {casino_core.render_hand(result['player'])}\n`{ctx.bot.prefix}hit` or `{ctx.bot.prefix}stand`")
 
     @bot.command(help="Stop drawing and settle the hand")
     async def stand(ctx):
@@ -237,7 +237,7 @@ def setup(bot):
         if result is None:
             return
         if "error" in result:
-            await ctx.reply(result["error"])
+            await ctx.reply(result["error"].format(p=bot.prefix))
             return
         await _reply_finish_hand(ctx, result["finish"])
 
@@ -247,7 +247,7 @@ def setup(bot):
         if result is None:
             return
         if "error" in result:
-            await ctx.reply(result["error"])
+            await ctx.reply(result["error"].format(p=bot.prefix))
             return
         await _reply_finish_hand(ctx, result["finish"])
 
@@ -257,11 +257,11 @@ def setup(bot):
         if result is None:
             return
         if "error" in result:
-            await ctx.reply(result["error"])
+            await ctx.reply(result["error"].format(p=bot.prefix))
             return
         await ctx.reply(
             f"split into two hands\nhand 1: {casino_core.render_hand(result['first'])}\nhand 2: {casino_core.render_hand(result['second'])}\n"
-            f"dealer: {result['dealer'][0]} ??\nplaying hand 1 - `!hit`, `!stand` or `!double`"
+            f"dealer: {result['dealer'][0]} ??\nplaying hand 1 - `{ctx.bot.prefix}hit`, `{ctx.bot.prefix}stand` or `{ctx.bot.prefix}double`"
         )
 
     @bot.command(aliases=["surr"], help="Forfeit half your stake and end the hand")
@@ -270,6 +270,6 @@ def setup(bot):
         if result is None:
             return
         if "error" in result:
-            await ctx.reply(result["error"])
+            await ctx.reply(result["error"].format(p=bot.prefix))
             return
         await _reply_finish_hand(ctx, result["finish"])

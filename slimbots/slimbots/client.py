@@ -1,8 +1,10 @@
 """The websocket URL rule every transport shares: never a token in plaintext outside loopback."""
 
+import logging
 import os
-import sys
 import urllib.parse
+
+log = logging.getLogger(__name__)
 
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 PROXY_VARIABLES = ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy")
@@ -36,5 +38,5 @@ def socket_url(base: str) -> str:
     if parts.scheme == "https":
         return urllib.parse.urlunsplit(("wss", parts.netloc, "/ws", "", ""))
     if not host_run_server(base):
-        print("warning: plaintext ws, loopback only", file=sys.stderr)
+        log.info("the connection to %s is not encrypted, which only a server on this machine may use", parts.netloc)
     return urllib.parse.urlunsplit(("ws", parts.netloc, "/ws", "", ""))

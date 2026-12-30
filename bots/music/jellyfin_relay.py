@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import re
 import secrets
-import sys
 
 import httpx
 
@@ -18,6 +18,8 @@ REQUEST_SECONDS = 10
 MAX_HEADER_LINES = 64
 BYTE_RANGE = re.compile(r"bytes=\d*-\d*")
 PASSED_BACK = ("content-type", "content-length", "content-range", "accept-ranges")
+
+log = logging.getLogger("music")
 
 
 class JellyfinRelay:
@@ -63,7 +65,7 @@ class JellyfinRelay:
         except ConnectionError:
             pass  # ffmpeg hung up, from a skip, a stop or a seek
         except Exception as err:
-            print(f"music jellyfin relay ended a request: {type(err).__name__}", file=sys.stderr)
+            log.warning("a request to Jellyfin for a track ended: %s", type(err).__name__)
         finally:
             self._handlers.discard(task)
             with contextlib.suppress(Exception):

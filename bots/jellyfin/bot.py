@@ -3,11 +3,12 @@
 Split per docs/framework.md: this is the entry point and the poll loop, jellyfin_core.py holds the rest."""
 
 import asyncio
-import sys
+import time
 
 from slimbots import ApiError, Bot, style
 from slimbots.http import is_token_revoked
 
+import accounts
 import jellyfin_core
 import playback_progress
 
@@ -20,6 +21,12 @@ playback_progress.configure(bot)
 
 bot.load_extension("search_cog")
 bot.load_extension("watch_cog")
+
+
+# Posters of posts their channel did not take yet, by message id with the time of the upload, so not every poll uploads them again.
+waiting_posters = {}
+# The server removes an upload that no message shows after a day.
+POSTER_KEEPS_SECONDS = 12 * 3600
 
 
 async def upload_poster(poster_item_id):
@@ -38,20 +45,30 @@ async def upload_poster(poster_item_id):
         return None
 
 
+async def poster_for(entry):
+    """The attachment id of the entry's poster, uploaded at most once while the post waits."""
+    attachment_id, uploaded = waiting_posters.get(entry["message_id"], (None, 0))
+    if attachment_id is None or time.time() - uploaded > POSTER_KEEPS_SECONDS:
+        attachment_id = await upload_poster(entry["poster_item_id"])
+        waiting_posters[entry["message_id"]] = (attachment_id, time.time())
+    return attachment_id
+
+
 async def send_post(entry):
-    """The title rides once: as the embed when a poster attachment carries the post, else as plain text."""
+    """The title rides once: as the embed when a poster attachment carries the post, else as plain text.
+    False when the channel takes no posts right now, so this one is for a later cycle."""
     assert bot.client is not None, "send_post runs only once connected"
-    attachment_id = await upload_poster(entry["poster_item_id"])
+    attachment_id = await poster_for(entry)
     channel_id = jellyfin_core.target_channel(bot, entry.get("library_id"))
     text = jellyfin_core.render_text(entry)
-    if not attachment_id:
-        await bot.client.send(channel_id, text, message_id=entry["message_id"])
-        return
-    embed = jellyfin_core.render_embed(entry)
-    await bot.client.send(
-        channel_id, "", message_id=entry["message_id"], attachment_ids=[attachment_id],
-        **style.send_kwargs(embed, text),
-    )
+    options = {}
+    if attachment_id:
+        options = {"attachment_ids": [attachment_id], **style.send_kwargs(jellyfin_core.render_embed(entry), text)}
+        text = ""
+    delivered = await bot.client.deliver(channel_id, text, message_id=entry["message_id"], **options)
+    if delivered:
+        waiting_posters.pop(entry["message_id"], None)
+    return delivered
 
 
 async def bootstrap():
@@ -60,11 +77,6 @@ async def bootstrap():
         return
     plan = await jellyfin_core.bootstrap_plan()
     await bot.store.run(jellyfin_core.apply_bootstrap, plan)
-
-
-def refused_for_good(err):
-    """slim-m's own JSON refusal of a post, such as a channel the bot cannot post in: sending it again fails the same way."""
-    return err.status is not None and 400 <= err.status < 500 and err.status not in (408, 429) and err.reason is not None
 
 
 @bot.every(lambda: jellyfin_core.JELLYFIN_POLL_SECONDS, name="jellyfin-poll", fatal=(jellyfin_core.JellyfinAuthError,), before=bootstrap)
@@ -82,21 +94,23 @@ async def poll_once():
         await bot.store.run(jellyfin_core.mark_posted, [item["Id"] for item in excluded], quiet=True)
         newest = max(item["DateCreated"] for item in excluded)
         await bot.store.run(jellyfin_core.advance_cursor, jellyfin_core.cursor_below_unsent(newest, postable))
+    waiting = []  # items of posts left for a later cycle, which the cursor must not pass
+    closed = set()  # channels that took no post in this cycle
     for index, entry in enumerate(posts):
-        try:
-            await send_post(entry)
-        except ApiError as err:
-            if is_token_revoked(err):
-                raise
-            if not refused_for_good(err):
-                print(f"send failed, will retry next cycle: {err}", file=sys.stderr)
-                break
-            print(f"slim-m refused the post {entry['title']!r}, skipping it: {err}", file=sys.stderr)
-            await bot.store.run(jellyfin_core.mark_posted, entry["item_ids"], quiet=True)
-        else:
-            await bot.store.run(jellyfin_core.mark_posted, entry["item_ids"], items=[by_id[i] for i in entry["item_ids"] if i in by_id])
-        still_unsent = [by_id[i] for later in posts[index + 1:] for i in later["item_ids"] if i in by_id]
-        await bot.store.run(jellyfin_core.advance_cursor, jellyfin_core.cursor_below_unsent(entry["max_created"], still_unsent))
+        channel_id = jellyfin_core.target_channel(bot, entry.get("library_id"))
+        entry_items = [by_id[i] for i in entry["item_ids"] if i in by_id]
+        if channel_id in closed or not await send_post(entry):
+            closed.add(channel_id)
+            waiting += entry_items
+            continue
+        await bot.store.run(jellyfin_core.mark_posted, entry["item_ids"], items=entry_items)
+        later = [by_id[i] for post in posts[index + 1:] for i in post["item_ids"] if i in by_id]
+        await bot.store.run(jellyfin_core.advance_cursor, jellyfin_core.cursor_below_unsent(entry["max_created"], waiting + later))
+
+
+@bot.event
+async def on_member_deleted(frame):
+    await bot.store.run(accounts.forget_member, frame["user_id"])
 
 
 def check_shared_account():
@@ -105,4 +119,4 @@ def check_shared_account():
 
 
 if __name__ == "__main__":
-    bot.run_cli(check=(jellyfin_core.check_jellyfin_config, check_shared_account))
+    bot.run_cli(check=(jellyfin_core.check_jellyfin_config, lambda: jellyfin_core.channel_problem(bot), check_shared_account))

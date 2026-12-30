@@ -3,6 +3,8 @@
 
 import asyncio
 import os
+import sqlite3
+import tempfile
 import time
 
 os.environ["STARBOARD_CHANNEL"] = "hl"
@@ -45,7 +47,14 @@ def frame(kind, **fields):
 
 
 def created(msg_id="m1", content="hello world", channel_id="c1", author_id="u1", **extra):
-    frame("message.created", channel_id=channel_id, message={"id": msg_id, "author_id": author_id, "channel_id": channel_id, "content": content, "seq": 1, **extra})
+    """A message posted: the server can be asked for it from now on, and the bot hears its frame."""
+    message = {"id": msg_id, "author_id": author_id, "channel_id": channel_id, "content": content, "seq": 1, **extra}
+    starboard.bot.client.respond("GET", f"/channels/{channel_id}/messages/{msg_id}", message)
+    frame("message.created", channel_id=channel_id, message=message)
+
+
+def gone(client, msg_id="m1", channel_id="c1"):
+    client.respond("GET", f"/channels/{channel_id}/messages/{msg_id}", ApiError(404, {"error": "message not found"}))
 
 
 def react(count, msg_id="m1", channel_id="c1", emoji=STAR):
@@ -82,7 +91,7 @@ def test_reaching_threshold_posts_a_highlight_with_a_link():
     assert sent["channel_id"] == "hl"
     assert "> a good one" in sent["content"]
     assert "Nick in #general" in sent["content"]
-    assert "https://slim.example/channels/c1/m/m1" in sent["content"]
+    assert APP_LINK in sent["content"]
     assert sent["content"].startswith(f"{STAR} 3")
 
 
@@ -135,6 +144,19 @@ def test_variation_selector_still_matches():
     assert len(client.sent) == 1
 
 
+def reads(client):
+    return [c[1] for c in client.calls if c[0] == "GET" and "/messages/" in c[1]]
+
+
+def test_a_message_is_read_only_once_it_reaches_the_threshold():
+    client = setup()
+    created()
+    react(2)
+    assert reads(client) == []
+    react(3)
+    assert reads(client) == ["/channels/c1/messages/m1"]
+
+
 def test_an_unseen_message_is_fetched_by_id_and_mirrored():
     client = setup()
     client.respond("GET", "/channels/c1/messages/late", {"id": "late", "author_id": "u1", "content": "from before", "attachments": []})
@@ -151,15 +173,6 @@ def test_an_unseen_message_that_cannot_be_fetched_is_skipped():
     react(4, msg_id="gone")
     assert client.sent == []
     assert db("SELECT * FROM starred") == []
-
-
-def test_a_fetched_message_is_fetched_once():
-    client = setup()
-    client.respond("GET", "/channels/c1/messages/late", {"id": "late", "author_id": "u1", "content": "x"})
-    client.respond("PATCH", f"/channels/hl/messages/{starboard.highlight_id('late')}", {})
-    react(4, msg_id="late")
-    react(5, msg_id="late")
-    assert len([c for c in client.calls if c[0] == "GET" and "/messages/" in c[1]]) == 1
 
 
 def test_a_restricted_origin_is_not_mirrored_into_a_public_starboard():
@@ -189,26 +202,16 @@ def test_an_origin_of_unknown_visibility_fails_closed():
 def test_a_bot_message_is_never_mirrored():
     client = setup()
     created(author_id="b1")
-    client.respond("GET", "/channels/c1/messages/m1", {"id": "m1", "author_id": "b1", "content": "x"})
     react(9)
     assert client.sent == []
-    assert db("SELECT * FROM seen") == []
+    assert db("SELECT * FROM starred") == []
 
 
 def test_a_webhook_message_is_never_mirrored():
     client = setup()
     created(author_id="w1")
-    client.respond("GET", "/channels/c1/messages/m1", {"id": "m1", "author_id": "w1", "content": "x"})
     react(9)
     assert client.sent == []
-
-
-def test_a_fetched_bot_message_is_never_mirrored():
-    client = setup()
-    client.respond("GET", "/channels/c1/messages/late", {"id": "late", "author_id": "b1", "content": "beep"})
-    react(9, msg_id="late")
-    assert client.sent == []
-    assert db("SELECT * FROM seen") == []
 
 
 def test_original_edit_updates_the_highlight():
@@ -220,33 +223,6 @@ def test_original_edit_updates_the_highlight():
     frame("message.edited", channel_id="c1", seq=2, message={"id": "m1", "content": "after"})
     patch = [c for c in client.calls if c[0] == "PATCH"][-1]
     assert "> after" in patch[2]["content"]
-    assert db("SELECT content FROM starred") == [("after",)]
-
-
-def an_edit_right_behind_a_slow_record():
-    setup()
-    plain_run = starboard.bot.store.run
-
-    async def run(fn, *args, **kwargs):
-        if fn is starboard.remember_message:
-            await asyncio.sleep(0.05)
-        return await plain_run(fn, *args, **kwargs)
-
-    starboard.bot.store.run = run
-
-    async def both():
-        created_frame = {"type": "message.created", "channel_id": "c1", "message": {"id": "m1", "author_id": "u1", "channel_id": "c1", "content": "before", "seq": 1}}
-        await starboard.bot._handle_frame(created_frame)
-        await starboard.bot._handle_frame({"type": "message.edited", "channel_id": "c1", "seq": 2, "message": {"id": "m1", "content": "after"}})
-        await asyncio.gather(*list(starboard.bot._background_tasks))
-
-    asyncio.run(both())
-    starboard.bot.store.run = plain_run
-    return db("SELECT content FROM seen")
-
-
-def test_an_edit_that_arrives_right_behind_the_message_is_not_lost_to_a_slow_record():
-    assert an_edit_right_behind_a_slow_record() == [("after",)]
 
 
 def test_original_delete_removes_the_highlight():
@@ -258,21 +234,19 @@ def test_original_delete_removes_the_highlight():
     frame("message.deleted", channel_id="c1", message_id="m1")
     assert [c for c in client.calls if c[0] == "DELETE"]
     assert db("SELECT * FROM starred") == []
-    assert db("SELECT * FROM seen") == []
 
 
-def test_an_account_deletion_takes_down_its_highlights_and_forgets_its_text():
+def test_an_account_deletion_takes_down_its_highlights():
     client = setup()
     created()
     react(3)
-    created(msg_id="m2", content="not starred yet")
     hl_id = client.sent[0]["id"]
     client.respond("DELETE", f"/channels/hl/messages/{hl_id}", None)
     frame("member.removed", user_id="u1")
     assert db("SELECT message_id FROM starred") == [("m1",)], "a removal can be undone, so it keeps the rows"
     frame("member.removed", user_id="u1", deleted=True)
     assert ("DELETE", f"/channels/hl/messages/{hl_id}", None, None) in client.calls
-    assert db("SELECT * FROM starred") == [] and db("SELECT * FROM seen") == []
+    assert db("SELECT * FROM starred") == []
 
 
 def test_the_highlight_channel_is_never_a_source():
@@ -281,7 +255,7 @@ def test_the_highlight_channel_is_never_a_source():
     created(channel_id="hl")
     react(9, channel_id="hl")
     assert client.sent == []
-    assert db("SELECT * FROM seen") == []
+    assert db("SELECT * FROM starred") == []
 
 
 def test_attachments_ride_along_by_id():
@@ -324,11 +298,25 @@ def test_an_old_row_without_ids_still_notes_its_attachments():
     assert "(+2 attachments not shown)" in body
 
 
-def test_the_link_is_the_per_message_route():
+APP_LINK = "slimm://message?server=https%3A%2F%2Fslim.example&channel=c1&id=m1"
+
+
+def test_the_link_is_the_apps_own_link_to_the_message():
     client = setup()
     created()
     react(3)
-    assert "https://slim.example/channels/c1/m/m1" in client.sent[0]["content"]
+    assert APP_LINK in client.sent[0]["content"]
+
+
+def test_a_link_template_replaces_the_app_link():
+    client = setup()
+    saved, starboard.LINK_TEMPLATE = starboard.LINK_TEMPLATE, "https://web.example/#/channels/{channel_id}/m/{message_id}"
+    try:
+        created()
+        react(3)
+    finally:
+        starboard.LINK_TEMPLATE = saved
+    assert "https://web.example/#/channels/c1/m/m1" in client.sent[0]["content"]
 
 
 def test_an_existing_database_gains_the_attachment_ids_column():
@@ -338,8 +326,8 @@ def test_an_existing_database_gains_the_attachment_ids_column():
     conn.execute("CREATE TABLE seen (message_id TEXT PRIMARY KEY, channel_id TEXT, author_id TEXT, content TEXT, attachments INTEGER, seen_at INTEGER)")
     conn.execute("CREATE TABLE starred (message_id TEXT PRIMARY KEY, channel_id TEXT, author_id TEXT, content TEXT, attachments INTEGER, highlight_id TEXT, count INTEGER, starred_at INTEGER)")
     starboard.init_db(conn)
-    for table in ("seen", "starred"):
-        assert "attachment_ids" in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(starred)")}
+    assert {"attachment_ids", "edited_at", "digest_id", "digest_line"} <= columns
 
 
 def test_highlight_id_is_stable_for_idempotent_retries():
@@ -387,15 +375,100 @@ def test_digest_with_nothing_starred_posts_nothing_and_resets_the_clock():
     assert db("SELECT value FROM meta WHERE key = 'last_digest'") == [(str(10 * 86400),)]
 
 
-def test_prune_forgets_old_seen_but_keeps_starred():
-    setup()
-    created()
+def quotes_due(client):
+    """Two highlights, the digest now due; returns what the digest posts."""
+    created("m1", "first words")
+    created("m2", "second words")
+    react(7, "m1")
+    react(3, "m2")
+    client.sent.clear()
+    asyncio.run(starboard.bot.store.run(starboard.meta_set, "last_digest", int(time.time()) - 8 * 86400))
+    asyncio.run(starboard.post_digest_if_due(int(time.time())))
+    return client.sent
+
+
+def serve_digest(client, sent):
+    """The server's copy of the digest, which an edit changes."""
+    path = f"/channels/hl/messages/{sent['id']}"
+    client.respond("GET", path, {"id": sent["id"], "content": sent["content"]})
+    real_call = client.call
+
+    async def call(method, target, body=None, **kw):
+        if (method, target) == ("PATCH", path):
+            client.respond("GET", path, {"id": sent["id"], "content": body["content"]})
+            client.respond("PATCH", path, {})
+        return await real_call(method, target, body, **kw)
+
+    client.call = call
+
+
+def digest_edits(client, sent):
+    return [c[2]["content"] for c in client.calls if c[:2] == ("PATCH", f"/channels/hl/messages/{sent['id']}")]
+
+
+def test_a_message_deleted_before_the_digest_is_not_quoted():
+    client = setup()
+    created("m1", "first words")
+    created("m2", "second words")
+    react(7, "m1")
+    react(3, "m2")
+    gone(client, "m1")
+    client.sent.clear()
+    asyncio.run(starboard.bot.store.run(starboard.meta_set, "last_digest", int(time.time()) - 8 * 86400))
+    asyncio.run(starboard.post_digest_if_due(int(time.time())))
+    [digest] = client.sent
+    assert "second words" in digest["content"] and "first words" not in digest["content"]
+
+
+def test_a_message_deleted_after_the_digest_is_struck_from_it():
+    client = setup()
+    [digest] = quotes_due(client)
+    serve_digest(client, digest)
+    client.respond("DELETE", f"/channels/hl/messages/{starboard.highlight_id('m1')}", None)
+    frame("message.deleted", channel_id="c1", message_id="m1")
+    [text] = digest_edits(client, digest)
+    assert "first words" not in text and "1. (removed)" in text and "second words" in text
+
+
+def test_a_deleted_account_is_struck_from_the_digest():
+    client = setup()
+    [digest] = quotes_due(client)
+    serve_digest(client, digest)
+    for message_id in ("m1", "m2"):
+        client.respond("DELETE", f"/channels/hl/messages/{starboard.highlight_id(message_id)}", None)
+    frame("member.removed", user_id="u1", deleted=True)
+    assert "Nick" not in digest_edits(client, digest)[-1]
+
+
+def old_database(path):
+    """The tables and rows an earlier version left behind."""
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE seen (message_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, author_id TEXT NOT NULL, content TEXT NOT NULL, attachments INTEGER NOT NULL DEFAULT 0, seen_at INTEGER NOT NULL)")
+    conn.execute("CREATE TABLE starred (message_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, author_id TEXT NOT NULL, content TEXT NOT NULL, attachments INTEGER NOT NULL DEFAULT 0, highlight_id TEXT NOT NULL, count INTEGER NOT NULL, starred_at INTEGER NOT NULL)")
+    conn.execute("INSERT INTO seen VALUES ('m9', 'c1', 'u1', 'kept-only-in-the-cache', 0, 1)")
+    conn.execute("INSERT INTO starred VALUES ('m8', 'c1', 'u1', 'kept-with-the-highlight', 0, 'h8', 3, 1)")
+    conn.commit()
+    conn.close()
+
+
+def bytes_on_disk(path):
+    return b"".join(open(name, "rb").read() for name in (path, path + "-wal") if os.path.exists(name))
+
+
+def test_text_an_earlier_version_stored_is_gone_from_the_file_and_highlights_still_work():
+    client = setup()
+    path = os.path.join(tempfile.mkdtemp(), "starboard.db")
+    old_database(path)
+    starboard.bot.store = Store(path, migrate=starboard.init_db)
+    asyncio.run(starboard.bot.store.open())
+    assert b"kept-only" not in bytes_on_disk(path) and b"kept-with" not in bytes_on_disk(path)
+    assert db("SELECT message_id, content FROM starred") == [("m8", "")]
+    created(content="fresh words")
     react(3)
-    created("m2", "old")
-    asyncio.run(starboard.bot.store.run(lambda conn: conn.execute("UPDATE seen SET seen_at = 0")))
-    asyncio.run(starboard.bot.store.run(starboard.prune_seen, 100))
-    assert db("SELECT * FROM seen") == []
-    assert len(db("SELECT * FROM starred")) == 1
+    assert len(client.sent) == 1
+    assert db("SELECT content FROM starred WHERE message_id = 'm1'") == [("",)]
+    assert b"fresh words" not in bytes_on_disk(path)
 
 
 def run_maintenance_briefly():
@@ -424,13 +497,11 @@ def arm_a_due_digest(client, failure):
     client.respond("POST", "/channels/hl/messages", failure)
 
 
-def test_maintenance_survives_a_digest_send_that_fails_and_still_prunes():
+def test_maintenance_survives_a_digest_send_that_fails():
     client = setup()
     arm_a_due_digest(client, ApiError(403, {"error": "forbidden"}))
-    asyncio.run(starboard.bot.store.run(lambda conn: conn.execute("UPDATE seen SET seen_at = 0")))
     died = run_maintenance_briefly()
     assert not died and starboard.bot._fatal_error is None, f"maintenance died: {starboard.bot._fatal_error!r}"
-    assert db("SELECT * FROM seen") == []
     assert db("SELECT value FROM meta WHERE key = 'last_digest'") != [], "a failed digest must stay due, not be marked sent"
     assert int(db("SELECT value FROM meta WHERE key = 'last_digest'")[0][0]) < time.time() - 7 * 86400
 

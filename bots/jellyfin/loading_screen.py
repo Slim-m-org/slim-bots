@@ -7,7 +7,7 @@ import contextlib
 import functools
 import glob
 import io
-import sys
+import logging
 import time
 
 import jellyfin_core
@@ -27,6 +27,8 @@ GROUND = (27, 33, 48)  # clearly lit, so it cannot be taken for a stalled black 
 INK = (242, 244, 248)
 MUTED = (176, 186, 204)
 TRACK = (70, 80, 104)
+
+log = logging.getLogger("jellyfin")
 # Heights as shares of the frame: a title line, the space under the title, the heading down to the bar, and the bar with its time.
 LINE, UNDER_TITLE, HEADING, UNDER_BAR = 0.11, 0.04, 0.13, 0.10
 FONT_DIRS = ("/usr/share/fonts", "/usr/local/share/fonts")
@@ -171,7 +173,7 @@ async def _fetch_artwork(item):
                 return found
         except (ServiceError, OSError) as err:
             why = type(err).__name__
-    print(f"no artwork for {item.get('Name')!r} ({why})", file=sys.stderr)
+    log.info("no artwork for the loading screen (%s)", why)
     return None
 
 
@@ -190,7 +192,7 @@ async def show(session, heading):
     try:
         await _show(session, heading)
     except Exception as err:
-        print(f"jellyfin loading screen failed: {type(err).__name__}: {err}", file=sys.stderr)
+        log.error("the loading screen could not be drawn", exc_info=err)
 
 
 async def _show(session, heading):

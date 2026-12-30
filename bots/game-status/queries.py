@@ -4,9 +4,9 @@ Parsers are pure functions; the query_* coroutines add the socket and always run
 import asyncio
 import errno
 import json
+import logging
 import socket
 import struct
-import sys
 from dataclasses import dataclass
 
 KINDS = ("a2s", "minecraft", "tcp")
@@ -16,6 +16,8 @@ A2S_INFO = 0x49
 MC_PROTOCOL_VERSION = 47
 MAX_MC_PACKET = 1 << 20
 MAX_MOTD = 80
+
+log = logging.getLogger("game-status")
 
 
 class ProtocolError(Exception):
@@ -55,7 +57,8 @@ def parse_a2s_info(packet):
     game, offset = read_cstring(packet, offset)
     if len(packet) < offset + 5:
         raise ProtocolError("truncated A2S_INFO")
-    players, max_players = packet[offset + 2], packet[offset + 3]
+    max_players = packet[offset + 3]
+    players = max(packet[offset + 2] - packet[offset + 4], 0)
     return Status(up=True, players=players, max_players=max_players, map=map_name or None, detail=game or name or None)
 
 
@@ -217,10 +220,10 @@ def reason(err):
 
 
 async def check(kind, host, port, timeout):
-    """Never raises (cancellation aside): any failure, including a hung peer, is a down Status."""
+    """Never raises (cancellation aside): any failure, including a hung peer, is a down Status that says why."""
     try:
         return await asyncio.wait_for(QUERIES[kind](host, port), timeout)
     except Exception as err:
-        if not isinstance(err, (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionRefusedError, ProtocolError)):
-            print(f"game-status: {kind} check of {host}:{port}: {type(err).__name__}: {err}", file=sys.stderr)
+        if not isinstance(err, (asyncio.TimeoutError, asyncio.IncompleteReadError, OSError, ProtocolError)):
+            log.error("unexpected error in a %s check", kind, exc_info=err)
         return down(reason(err))

@@ -13,7 +13,7 @@ import sources  # noqa: E402
 from slimbots.models import Channel  # noqa: E402
 from slimbots.http import ApiError  # noqa: E402
 from slimbots.permissions import Permissions  # noqa: E402
-from slimbots.testing import FakeAsyncClient, human, run_module_tests, wire_bot  # noqa: E402
+from slimbots.testing import FakeAsyncClient, feed_frame, human, run_module_tests, wire_bot  # noqa: E402
 
 ANN = human("u-ann", "ann", "Ann")
 BOB = human("u-bob", "bob", "Bob")
@@ -170,6 +170,7 @@ def test_the_area_holds_six_drawings_and_undo_frees_a_slot():
     rig = Rig()
     for _ in range(draw.SLOTS):
         rig.say("!draw cat")
+    rig.client.existing = list(rig.client.placed)
     rig.say("!draw cat")
     assert "holds 6 drawings" in rig.client.ephemerals[-1]["content"]
     rig.say("!draw undo")
@@ -186,7 +187,7 @@ def test_a_rate_limited_placement_is_retried_not_dropped():
 
 
 def test_nothing_found_and_a_flat_picture_each_get_a_sentence():
-    assert "no openly licensed picture" in Rig(results=[]).say("!draw zzzz")
+    assert "no picture matched" in Rig(results=[]).say("!draw zzzz")
     assert "could not turn" in Rig(grid=[[200] * 30 for _ in range(30)]).say("!draw blank")
 
 
@@ -215,6 +216,60 @@ def test_an_at_sign_in_the_query_cannot_ping():
     rig.say("!draw @everyone")
     assert "@everyone" not in rig.client.sent[-1]["content"]
 
+
+def test_a_board_cleared_in_the_app_takes_new_traced_drawings():
+    rig = Rig()
+    for _ in range(draw.SLOTS):
+        rig.say("!draw trace cat")
+    rig.client.existing = list(rig.client.placed)
+    rig.say("!draw trace cat")
+    assert "holds 6 drawings" in rig.client.ephemerals[-1]["content"]
+    before = len(rig.client.placed)
+    rig.client.existing = []
+    rig.say("!draw trace cat")
+    assert len(rig.client.placed) > before
+
+
+def test_a_full_board_that_is_still_there_stays_full():
+    rig = Rig()
+    for _ in range(draw.SLOTS):
+        rig.say("!draw trace cat")
+    rig.client.existing = list(rig.client.placed)
+    before = len(rig.client.placed)
+    rig.say("!draw trace cat")
+    assert len(rig.client.placed) == before and "holds 6 drawings" in rig.client.ephemerals[-1]["content"]
+
+
+def test_an_attempt_that_drew_nothing_waits_only_a_little():
+    rig = Rig(results=[])
+    draw.COOLDOWN_SECONDS = 60
+    assert "no picture matched" in rig.say("!draw zzzz")
+    reply = rig.say("!draw zzzz")
+    assert "again in" in reply and int(reply.split("again in ")[1].split("s")[0]) <= draw.RETRY_SECONDS + 1
+
+
+def test_a_deleted_accounts_words_go_and_its_drawing_can_still_be_cleared():
+    rig = Rig()
+    rig.say("!draw cat")
+    asyncio.run(feed_frame(draw.bot, {"type": "member.removed", "user_id": "u-ann", "deleted": True}))
+    kept = draw.bot.store.connection.execute("SELECT user_id, query FROM drawings").fetchall()
+    assert [tuple(row) for row in kept] == [("", "")]
+    assert "removed 1 drawing" in rig.say("!draw clear", user=BOB, permissions=Permissions.MANAGE_CANVAS)
+
+
+def test_a_404_that_is_not_the_servers_own_keeps_the_drawing_for_another_try():
+    rig = Rig()
+    rig.say("!draw cat")
+    original = rig.client.call
+
+    async def proxy(method, path, body=None, **kw):
+        if path.endswith("/canvas/ops"):
+            raise ApiError(404, "not found")
+        return await original(method, path, body, **kw)
+
+    rig.client.call = proxy
+    rig.say("!draw undo")
+    assert draw.bot.store.connection.execute("SELECT live FROM drawings").fetchall()[0][0] == 1
 
 if __name__ == "__main__":
     run_module_tests(globals())

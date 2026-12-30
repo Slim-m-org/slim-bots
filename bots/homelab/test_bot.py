@@ -17,7 +17,7 @@ import sources  # noqa: E402
 from slimbots import Canvas, urlpolicy  # noqa: E402
 from slimbots.http import ApiError  # noqa: E402
 from slimbots.permissions import Permissions  # noqa: E402
-from slimbots.testing import FakeAsyncClient, human, run_module_tests, wire_bot  # noqa: E402
+from slimbots.testing import FakeAsyncClient, feed_frame, human, run_module_tests, wire_bot  # noqa: E402
 
 ADMIN = human("u-admin", "admin", "Admin")
 PROXMOX_URL = "https://pve.lan:8006"
@@ -64,7 +64,7 @@ class Rig:
         asyncio.run(homelab.bot.space.refresh_channels())
         asyncio.run(homelab.bot.open_store(migrate=homelab.init_db))
         homelab.get_url = self.get
-        homelab.canvas = Canvas(self.client, "c1")
+        homelab.canvas, homelab.problem = Canvas(self.client, "c1"), None
         homelab.status.clear()
 
     def get(self, url, headers, cafile=None):
@@ -369,16 +369,93 @@ def test_status_names_a_public_canvas_channel_to_anyone():
 def test_status_does_not_name_a_restricted_canvas_channel_to_a_member_elsewhere():
     rig = Rig()
     homelab.bot.space.channels["c1"].restricted = True
+    rig.client.respond("GET", "/members/u-admin/permissions", {"permissions": 0, "channel_id": "c1"})
     reply = rig.say("!homelab", permissions=Permissions.MANAGE_SERVER, channel_id="c-text")
     assert "#voice" not in reply
     assert reply.startswith("drawing on a channel you cannot see")
 
 
-def test_status_names_a_restricted_canvas_channel_in_that_channel_or_to_an_administrator():
+def test_status_names_a_restricted_canvas_channel_in_that_channel_or_to_a_member_who_can_view_it():
     rig = Rig()
     homelab.bot.space.channels["c1"].restricted = True
     assert rig.say("!homelab", permissions=0, channel_id="c1").startswith("drawing on #voice")
-    assert rig.say("!homelab", permissions=Permissions.ADMINISTRATOR, channel_id="c-text").startswith("drawing on #voice")
+    rig.client.respond("GET", "/members/u-admin/permissions", {"permissions": Permissions.VIEW_CHANNEL, "channel_id": "c1"})
+    assert rig.say("!homelab", permissions=0, channel_id="c-text").startswith("drawing on #voice")
+
+
+def test_a_canvas_turned_off_is_said_and_drawing_resumes_when_it_is_back_on():
+    homelab.CANVAS_CHANNEL = "c1"
+    rig = Rig()
+    channel = {"id": "c1", "name": "voice", "kind": "voice", "category_id": None, "created_at": 0, "voice_enabled": True}
+    try:
+        asyncio.run(feed_frame(homelab.bot, {"type": "channel.updated", "channel": {**channel, "canvas_enabled": False}}))
+        rig.tick()
+        assert not rig.client.placed and "The canvas is off in voice" in rig.say("!homelab")
+        asyncio.run(feed_frame(homelab.bot, {"type": "channel.updated", "channel": {**channel, "canvas_enabled": True}}))
+        rig.tick()
+        assert len(rig.client.placed) == 1
+    finally:
+        homelab.CANVAS_CHANNEL = None
+
+
+def test_a_redraw_during_a_poll_leaves_one_tile():
+    rig = Rig()
+    original = homelab.read_tile
+
+    async def slow(name):
+        await asyncio.sleep(0.05)
+        return await original(name)
+
+    async def both():
+        await asyncio.gather(homelab.refresh(), homelab.refresh())
+
+    homelab.read_tile = slow
+    try:
+        asyncio.run(both())
+    finally:
+        homelab.read_tile = original
+    assert len(rig.client.placed) == 1
+
+
+def test_a_404_that_is_not_the_servers_own_does_not_place_a_second_tile():
+    rig = Rig()
+    rig.tick()
+    original = rig.client.call
+
+    async def proxy(method, path, body=None, **kw):
+        if path.endswith("/canvas/ops"):
+            raise ApiError(404, "not found")
+        return await original(method, path, body, **kw)
+
+    rig.client.call = proxy
+    rig.web["cluster/resources"] = (200, json.dumps({"data": RESOURCES[:2]}).encode())
+    rig.tick()
+    assert len(rig.client.placed) == 1
+
+
+def test_a_canvas_channel_outside_slimm_channels_is_pointed_out():
+    rig = Rig()
+    homelab.bot.channels = {"c-text"}
+    try:
+        assert "SLIMM_CHANNELS does not name that channel" in rig.say("!homelab", channel_id="c-text")
+    finally:
+        homelab.bot.channels = None
+
+
+def test_a_member_elsewhere_learns_nothing_of_a_hidden_channel_the_bot_cannot_draw_on():
+    for setting, broken in (("c1", {"canvas_enabled": False}), ("voice", {"kind": "text"})):
+        homelab.CANVAS_CHANNEL = setting
+        rig = Rig()
+        channel = {"id": "c1", "name": "voice", "kind": "voice", "category_id": None, "created_at": 0, "voice_enabled": True, "restricted": True, **broken}
+        try:
+            asyncio.run(feed_frame(homelab.bot, {"type": "channel.updated", "channel": channel}))
+            rig.client.respond("GET", "/members/u-admin/permissions", {"permissions": 0, "channel_id": "c1"})
+            reply = rig.say("!homelab", permissions=0, channel_id="c-text")
+            assert "voice" not in reply and "a channel you cannot see" in reply, reply
+            rig.client.respond("GET", "/members/u-admin/permissions", {"permissions": Permissions.VIEW_CHANNEL, "channel_id": "c1"})
+            assert rig.say("!homelab", permissions=0, channel_id="c-text") == homelab.problem
+        finally:
+            homelab.CANVAS_CHANNEL = None
 
 
 if __name__ == "__main__":

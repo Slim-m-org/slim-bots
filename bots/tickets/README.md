@@ -3,7 +3,7 @@
 A slim-m bot for support tickets: a button opens a private channel for one member and your staff, staff claim and close it, and a plain-text transcript is kept in the bot's own sqlite.
 
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
-It needs `slim-m>=0.15.0`.
+It needs `slim-m>=0.32.0`.
 
 ```bash
 pip install -r requirements.txt
@@ -23,7 +23,8 @@ A channel can be private, so each ticket is a channel, not a thread:
 1. `POST /channels` with `restricted: true`, which denies `@everyone` the right to view it from the first instant.
 2. `PUT /channels/{id}/overwrites` grants view, send, attach and react to the opener and to the staff role only.
 
-The bot needs Manage Channels and Manage Roles, and it can only grant bits it holds itself.
+The bot needs Manage Channels and Manage Roles, and it can only grant bits it holds itself, so `ATTACH_FILES` and `ADD_REACTIONS` too.
+Its own role (Bots, unless you gave it another) must stand above the staff role in Settings, Roles; until then the button says so and no ticket opens.
 Anyone with Administrator can still see every ticket, because Administrator bypasses overwrites.
 If either call fails the bot deletes the half-made channel, frees the member's slot, and says so.
 
@@ -31,7 +32,7 @@ If either call fails the bot deletes the half-made channel, frees the member's s
 
 - `TICKETS_STAFF_ROLE` (required): the staff role, by name or id. Members with this role, or Manage Server, can see tickets, claim, close and read transcripts. With it unset the Open button answers that tickets are not set up.
 - `TICKETS_CATEGORY`: a category name or id to file tickets under. Empty, or a name that matches nothing, files them uncategorised.
-- `TICKETS_MAX_TRANSCRIPT`: characters kept per transcript (default 100000). A longer ticket is cut and the transcript says so.
+- `TICKETS_MAX_TRANSCRIPT`: characters kept per transcript (default 100000). A longer ticket keeps its beginning and its end, and the transcript says what was cut.
 - `TICKETS_MAX_REASON`: longest reason text (default 200).
 
 ## Commands and buttons
@@ -55,7 +56,8 @@ That is on purpose: answering tickets is a staff duty.
 
 - **Use threads.** They cannot be made private here, see above.
 - **Keep closed channels.** Close deletes the channel (a soft delete on the server); the transcript in sqlite is the record. The ephemeral confirmation to the person who pressed Close may not be shown once its channel is gone.
-- **Save attachments.** A transcript has message text only; an attachment is not copied.
+- **Save attachments.** An attachment is not copied; its line says how many there were (`[2 attachments]`).
+- **Read an endless history.** Only the newest 10,000 messages of a ticket are read, and the transcript says so when there were more.
 - **Let the opener close their own ticket.** Close is staff only, as asked.
 - **Resume a half-made ticket after a crash.** A restart drops unfinished reservations, and puts a ticket that was mid-close back to open.
 - **Post a transcript to a log channel.** It stays in sqlite and is read with the command.

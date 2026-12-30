@@ -3,7 +3,7 @@
 A slim-m bot (directory `bots/memories`) with two small, friendly commands that look back at the public channels: a quote from this date months or years ago, and a monthly "wrapped".
 Neither ranks people: the recap has channel, day and emoji totals and one message, never a per-member count.
 
-Needs `slim-m>=0.15.0`.
+Needs `slim-m>=0.32.0`.
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 It keeps only its own "already posted" markers in a sqlite file (`SLIMM_DB_PATH`, default `memories.db`); it reads history from the server when asked and stores none.
 
@@ -26,7 +26,10 @@ A name there never unlocks a channel the server marks private, since names are n
 | `!onthisday` | anyone | quote one message from this date 1 year ago, else 6, 3 or 1 months ago (the ages are a setting) |
 | `!recap [YYYY-MM]` | anyone | last month, or the month you name: message count, busiest channel and day, most used reactions, the most reacted message |
 
-A message is quoted only if it is 20 to 280 characters, has no link, is not from a bot and is not a command.
+A message is quoted only if it is 20 to 280 characters, has no link, is not from a bot or webhook and is not a command.
+The recap counts what people wrote, not what bots and webhooks posted.
+A quote or recap already posted is an ordinary message: it stays when the original message or its author's account is deleted, so remove it by hand if it should go.
+Recaps are worked out one at a time.
 The pick is the same all day, so asking twice shows the same message.
 An at-sign in a quote is escaped so it cannot ping anyone.
 Both commands read history page by page, and `!onthisday` and `!recap` each have a cooldown for the whole deployment.

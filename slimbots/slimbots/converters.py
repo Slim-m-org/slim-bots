@@ -1,8 +1,8 @@
-"""`Duration` and `TimeOfDay`: argument types `Command._convert` recognizes beyond int/float/str/Member."""
+"""`Duration` and `TimeOfDay`, two argument types of a command."""
 
 from __future__ import annotations
 
-_DURATION_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+_DURATION_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 _ASCII_DIGITS = frozenset("0123456789")
 
 
@@ -12,7 +12,7 @@ def _is_ascii_number(text: str) -> bool:
 
 
 class Duration(int):
-    """A count of seconds parsed from `10m`, `2h30m`, `1d`; behaves as a plain int once converted."""
+    """A count of seconds parsed from `10m`, `2h30m`, `1d`, `1w`; behaves as a plain int once converted."""
 
     @classmethod
     def parse(cls, token: str) -> Duration | None:

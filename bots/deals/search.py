@@ -52,11 +52,11 @@ def choose(term, games):
     return SearchResult(choices=tuple(games[:MAX_CHOICES]))
 
 
-def search_game(transport, term, cc):
+async def search_game(transport, term, cc):
     """Never raises: a failed lookup is a SearchResult with `error` set."""
     term = term.strip()[:MAX_TERM]
     try:
-        games = games_from(sources.get_json(transport, SEARCH_URL.format(term=urllib.parse.quote(term), cc=cc)))
+        games = games_from(await sources.get_json(transport, SEARCH_URL.format(term=urllib.parse.quote(term), cc=cc)))
     except sources.SourceError as err:
         return SearchResult(error=str(err))
     return choose(term, games)

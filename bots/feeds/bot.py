@@ -2,7 +2,6 @@
 """bot-feeds: follows RSS, Atom, YouTube, Reddit, Mastodon and Forgejo release feeds into channels; see README.md."""
 
 import functools
-import sys
 import time
 import urllib.parse
 import uuid
@@ -13,6 +12,7 @@ import source
 import youtube
 from slimbots import ApiError, Bot, Duration, Permissions, style
 from slimbots.http import is_forbidden, is_token_revoked
+from slimbots.lifecycle import log_failure
 from slimbots.text import escape_mentions, format_duration
 
 POST_NAMESPACE = uuid.UUID("b2f4e1a6-7c35-4d0e-8a19-6f3c9d2e5b47")
@@ -22,12 +22,12 @@ LIST_BUDGET = 1800
 
 bot = Bot(prefix="!", default_data_path="feeds.db", store_migrate=db.init_db)
 
-MIN_INTERVAL = max(bot.setting("FEEDS_MIN_INTERVAL", 600, type=int), 60)
+MIN_INTERVAL = bot.setting("FEEDS_MIN_INTERVAL", 600, type=int, minimum=60)
 DEFAULT_INTERVAL = min(max(bot.setting("FEEDS_DEFAULT_INTERVAL", 1800, type=int), MIN_INTERVAL), MAX_INTERVAL)
 SLID_IN_MS = 2 * 24 * 3600 * 1000
 YOUTUBE_INTERVAL = max(MIN_INTERVAL, min(600, DEFAULT_INTERVAL))
 MAX_FEEDS = bot.setting("FEEDS_MAX", 50, type=int)
-MAX_POSTS_PER_POLL = bot.setting("FEEDS_MAX_POSTS_PER_POLL", 5, type=int)
+MAX_POSTS_PER_POLL = bot.setting("FEEDS_MAX_POSTS_PER_POLL", 5, type=int, minimum=0)
 TICK_SECONDS = bot.setting("FEEDS_TICK_SECONDS", 60, type=int)
 ALLOW_PRIVATE = bot.setting("FEEDS_ALLOW_PRIVATE", False, type=bool)
 
@@ -72,7 +72,7 @@ async def post_entry(feed, entry, source_name, ping=""):
     except ApiError as err:
         if is_token_revoked(err):
             raise
-        raise PostFailed(f"could not post (http {err.status})") from err
+        raise PostFailed(f"could not post ({err})") from err
 
 
 def oldest_first(entries):
@@ -94,10 +94,12 @@ async def deliver(feed, parsed, first):
     wanted = [e for e in fresh if not slid_in(e, posted) and db.keyword_match(feed["keywords"], e.title, e.summary)]
     limit = 1 if first else MAX_POSTS_PER_POLL
     name = parsed.title or host_of(feed["url"])
-    for index, entry in enumerate(wanted[-limit:]):
+    for index, entry in enumerate(wanted[max(len(wanted) - limit, 0):]):
         await post_entry(feed, entry, name, feed["ping"] if index == 0 else "")
         await bot.store.run(db.mark_seen, feed["id"], [entry.key])
     await bot.store.run(db.mark_seen, feed["id"], [e.key for e in fresh])
+    if first:
+        await bot.store.run(db.first_post_done, feed["id"])
 
 
 async def poll_feed(feed, first=False):
@@ -108,7 +110,7 @@ async def poll_feed(feed, first=False):
         return result.detail
     if result.status == "ok":
         try:
-            await deliver(feed, result.parsed, first)
+            await deliver(feed, result.parsed, first or bool(feed["first_due"]))
         except PostFailed as err:
             await bot.store.run(db.record_failure, feed["id"], str(err), feed["interval"])
             return str(err)
@@ -116,22 +118,26 @@ async def poll_feed(feed, first=False):
     return None
 
 
+@bot.event
+async def on_channel_deleted(event):
+    await bot.store.run(db.remove_channel_feeds, event.channel_id)
+
+
 @bot.every(lambda: TICK_SECONDS, name="feeds-poll")
 async def poll_due():
     for feed in await bot.store.run(db.due_feeds, int(time.time())):
         try:
-            await poll_feed(feed)
-        except ApiError as err:
-            if is_token_revoked(err):
-                print("slimm bot token rejected - exiting", file=sys.stderr)
-                raise
-            await note_unexpected(feed, err)
+            problem = await poll_feed(feed)
+            if problem:
+                bot.log.warning("feed %s: %s, trying later", feed["id"], problem)
         except Exception as err:
+            if is_token_revoked(err):
+                raise
             await note_unexpected(feed, err)
 
 
 async def note_unexpected(feed, err):
-    print(f"feed {feed['id']} failed: {type(err).__name__}, retrying later", file=sys.stderr)
+    log_failure(bot.log, err, "feed %s failed, trying later", feed["id"])
     await bot.store.run(db.record_failure, feed["id"], f"internal error ({type(err).__name__})", feed["interval"])
 
 
@@ -241,7 +247,7 @@ async def feed_interval(ctx, feed_id: int, duration: Duration):
     if not MIN_INTERVAL <= seconds <= MAX_INTERVAL:
         await ctx.reply(f"pick between {format_duration(MIN_INTERVAL, 'interval')} and {format_duration(MAX_INTERVAL, 'interval')}.")
         return
-    if not await bot.store.run(db.set_field, feed_id, "interval", seconds):
+    if not await bot.store.run(db.set_interval, feed_id, seconds):
         await ctx.reply(f"no feed `{feed_id}`.")
         return
     await ctx.reply(f"feed `{feed_id}` is checked every {format_duration(seconds, 'interval')}.")
@@ -272,25 +278,30 @@ async def feed_ping(ctx, feed_id: int, role: str):
     if not name or name.lower() in ("everyone", "here") or "]" in name or "\n" in name:
         await ctx.reply("name one role, or `off`; a feed never pings everyone.")
         return
-    mass = await ctx.author_can(Permissions.MENTION_EVERYONE, channel_id=feed["channel_id"])
-    roles = await readable_roles()
-    note = " It only notifies if the role is mentionable or I hold Mention Everyone."
-    if roles is None:
-        if not mass:
-            await ctx.reply("I cannot read the role list, so only someone with Mention Everyone can set a ping.")
-            return
-    else:
-        found = next((r for r in roles if r["name"].lower() == name.lower() and not r.get("is_everyone")), None)
-        if found is None:
-            await ctx.reply(f"no role called {escape_mentions(name)}.")
-            return
-        if not (found.get("mentionable") or mass):
-            await ctx.reply(f"you cannot mention {escape_mentions(found['name'])} yourself: it is not mentionable.")
-            return
-        name = found["name"]
-        note = "" if found.get("mentionable") else " That role is not mentionable, so I need Mention Everyone for it to notify."
+    name, note = await pingable_role(ctx, feed["channel_id"], name)
+    if name is None:
+        await ctx.reply(note)
+        return
     await bot.store.run(db.set_field, feed_id, "ping", name)
     await ctx.reply(f"feed `{feed_id}` pings {escape_mentions(name)} when something new appears.{note}")
+
+
+async def pingable_role(ctx, channel_id, name):
+    """(role name, note to add) when the author may make a feed mention `name`, else (None, why not)."""
+    mass = await ctx.author_can(Permissions.MENTION_EVERYONE, channel_id=channel_id)
+    roles = await readable_roles()
+    if roles is None:
+        if not mass:
+            return None, "I cannot read the role list, so only someone with Mention Everyone can set a ping."
+        return name, " It only notifies if the role is mentionable or I hold Mention Everyone."
+    found = next((r for r in roles if r["name"].lower() == name.lower() and not r.get("is_everyone")), None)
+    if found is None:
+        return None, f"no role called {escape_mentions(name)}."
+    if found.get("mentionable"):
+        return found["name"], ""
+    if not mass:
+        return None, f"you cannot mention {escape_mentions(found['name'])} yourself: it is not mentionable."
+    return found["name"], " That role is not mentionable, so I need Mention Everyone for it to notify."
 
 
 if __name__ == "__main__":

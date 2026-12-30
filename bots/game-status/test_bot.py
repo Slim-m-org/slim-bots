@@ -10,7 +10,7 @@ import gs_core as core
 import queries
 from slimbots import ApiError
 from slimbots.permissions import Permissions
-from slimbots.testing import FakeAsyncClient, human, wire_bot
+from slimbots.testing import FakeAsyncClient, feed_frame, human, wire_bot
 
 PERSON = human("u-1", "sam", "Sam")
 STAMP = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc)
@@ -169,7 +169,7 @@ def test_a_deleted_status_message_is_recreated_and_the_new_id_stored():
     core.GAMESTATUS_CHANNELS = ["c9"]
     asyncio.run(game_status.poll_once())
     old = client.sent[0]["id"]
-    client.respond("PATCH", f"/channels/c9/messages/{old}", ApiError(404, "not found"))
+    client.respond("PATCH", f"/channels/c9/messages/{old}", ApiError(404, {"error": "not found"}))
     asyncio.run(game_status.poll_once())
     assert len(client.sent) == 2 and client.sent[1]["id"] != old
     assert asyncio.run(game_status.bot.store.run(core.txn_list_boards)) == {"c9": client.sent[1]["id"]}
@@ -195,7 +195,8 @@ def test_add_list_and_remove_round_trip():
     client = setup(servers=())
     say(client, "!gameserver add tcp 10.0.0.7 34197 Factorio Space", permissions=Permissions.MANAGE_SERVER)
     say(client, "!gameserver list", permissions=Permissions.MANAGE_SERVER)
-    assert "`Factorio Space` - tcp 10.0.0.7:34197" in client.sent[-1]["content"]
+    assert "`Factorio Space` - tcp 10.0.0.7:34197" in client.ephemerals[-1]["content"]
+    assert all("10.0.0.7" not in message["content"] for message in client.sent)
     say(client, "!gameserver remove factorio space", permissions=Permissions.MANAGE_SERVER)
     assert "stopped watching" in client.sent[-1]["content"]
     assert asyncio.run(game_status.bot.store.run(core.txn_list_servers)) == []
@@ -232,6 +233,40 @@ def test_the_interval_never_drops_below_the_minimum():
     finally:
         del os.environ["GAMESTATUS_INTERVAL"], os.environ["GAMESTATUS_MIN_INTERVAL"]
         core.configure(game_status.bot)
+
+
+def test_unboard_holds_for_a_channel_named_in_the_settings_and_takes_the_message_away():
+    client = setup()
+    core.GAMESTATUS_CHANNELS = ["c1"]
+    asyncio.run(game_status.poll_once())
+    posted = client.sent[0]["id"]
+    client.respond("DELETE", f"/channels/c1/messages/{posted}", {})
+    say(client, "!gameserver unboard", permissions=Permissions.MANAGE_SERVER)
+    assert any(call[:2] == ("DELETE", f"/channels/c1/messages/{posted}") for call in client.calls)
+    sent = len(client.sent)
+    asyncio.run(game_status.poll_once())
+    assert len(client.sent) == sent
+    say(client, "!gameserver board", permissions=Permissions.MANAGE_SERVER)
+    assert client.sent[-1]["content"].startswith("**Game servers**")
+
+
+def test_a_status_message_whose_answer_was_lost_is_posted_again_under_the_same_id():
+    client = setup()
+    core.GAMESTATUS_CHANNELS = ["c9"]
+    client.respond("POST", "/channels/c9/messages", ApiError(None, "answer lost"))
+    asyncio.run(game_status.poll_once())
+    client._responses.pop(("POST", "/channels/c9/messages"))
+    asyncio.run(game_status.poll_once())
+    assert client.sent[0]["id"] == client.sent[1]["id"]
+
+
+def test_a_deleted_channel_gets_no_more_status_messages():
+    client = setup()
+    core.GAMESTATUS_CHANNELS = ["c9"]
+    asyncio.run(game_status.poll_once())
+    asyncio.run(feed_frame(game_status.bot, {"type": "channel.deleted", "channel_id": "c9"}))
+    asyncio.run(game_status.poll_once())
+    assert len(client.sent) == 1 and patches(client) == []
 
 
 if __name__ == "__main__":

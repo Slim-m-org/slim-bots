@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
 """bot-reminders: `!remind in/at/every ...`, `!reminders`, `!timezone`; see README.md."""
 
-import sys
 import time
 import uuid
 
 from slimbots import Bot, Duration, Member, Permissions, RateLimiter, TimeOfDay, style
 from slimbots.http import delivery_id, is_refusal
-from slimbots.lifecycle import guard_dispatch
+from slimbots.lifecycle import guard_dispatch, log_failure
 from slimbots.limits import ValidationError, require_len, require_range
 from slimbots.migrations import ensure_columns
-from slimbots.text import format_duration
+from slimbots.text import clip, format_duration, one_line
 
 import recurrence
 
@@ -21,6 +20,8 @@ COMMAND_WINDOW_SECONDS = 10
 MAX_PENDING_PER_USER = 25  # per person, per channel - the guard against a reminder storm
 MIN_RECUR_SECONDS = 300  # no recurring reminder may fire more often than this
 MAX_TEXT_LEN = 500
+# The list shows the start of each text, so that a full list still fits in one message.
+LISTED_TEXT_LEN = 80
 MAX_DURATION_SECONDS = 365 * 86400  # also keeps every due time inside what a calendar can show
 REMINDER_RETENTION_SECONDS = 30 * 24 * 3600  # a resolved reminder is pruned once this old; a pending one never is
 PRUNE_INTERVAL_SECONDS = 3600
@@ -120,7 +121,8 @@ def reschedule(conn, reminder_id, next_due_at):
 
 
 def reminder_author(conn, reminder_id):
-    return conn.execute("SELECT user_id FROM reminders WHERE id = ?", (reminder_id,)).fetchone()[0]
+    row = conn.execute("SELECT user_id FROM reminders WHERE id = ?", (reminder_id,)).fetchone()
+    return row[0] if row else None
 
 
 def cancel_all_for_user(conn, user_id):
@@ -128,6 +130,17 @@ def cancel_all_for_user(conn, user_id):
     count = conn.execute("UPDATE reminders SET cancelled = 1 WHERE user_id = ? AND sent = 0 AND cancelled = 0", (user_id,)).rowcount
     conn.commit()
     return count
+
+
+def cancel_all_for_channel(conn, channel_id):
+    conn.execute("UPDATE reminders SET cancelled = 1 WHERE channel_id = ? AND sent = 0 AND cancelled = 0", (channel_id,))
+    conn.commit()
+
+
+def forget_user(conn, user_id):
+    conn.execute("DELETE FROM reminders WHERE user_id = ?", (user_id,))
+    conn.execute("DELETE FROM user_prefs WHERE user_id = ?", (user_id,))
+    conn.commit()
 
 
 def prune_old_reminders(conn, cutoff):
@@ -343,7 +356,7 @@ async def reminders_group(ctx, rest: str = ""):
         lines = []
         for i, (_, due_at, text, recur_kind, interval_seconds, weekday, hour, minute, _tz) in enumerate(rows, 1):
             note = format_recurrence(recur_kind, interval_seconds, weekday, hour, minute)
-            lines.append(f"{i}. {recurrence.format_local(due_at, tz_name)}{note} - {text}")
+            lines.append(f"{i}. {recurrence.format_local(due_at, tz_name)}{note} - {clip(one_line(text), LISTED_TEXT_LEN)}")
         await ctx.reply_ephemeral("\n".join(lines), public_fallback=True)
         return
     p = bot.prefix
@@ -389,6 +402,19 @@ async def on_member_removed(frame):
     """A removed or deleted member's reminders stop; a restore does not bring them back."""
     if frame.get("user_id"):
         await bot.store.run(cancel_all_for_user, frame["user_id"])
+
+
+@bot.event
+async def on_member_deleted(frame):
+    """A deleted account cannot come back, so everything kept for it goes."""
+    if frame.get("user_id"):
+        await bot.store.run(forget_user, frame["user_id"])
+
+
+@bot.event
+async def on_channel_deleted(event):
+    """A deleted channel cannot be restored, so its reminders have nowhere to go."""
+    await bot.store.run(cancel_all_for_channel, event.channel_id)
 
 
 @bot.command(name="timezone", help="Show or set the timezone `at`/`every ... at` and the listing are shown in", usage="[IANA name]")
@@ -442,7 +468,7 @@ async def finish_firing(row):
 
 async def park_undeliverable(row, err):
     """A refusal never heals on a retry every few seconds, so a one-off row is closed and a recurring one skips just this firing; a 429, a 5xx, a network error or a proxy's bodiless 4xx retries."""
-    print(f"reminder {row[0]} not delivered: {type(err).__name__}: {err}", file=sys.stderr)
+    log_failure(bot.log, err, "reminder %s was not delivered", row[0])
     if is_refusal(err):
         await finish_firing(row)
 

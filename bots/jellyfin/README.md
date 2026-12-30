@@ -18,7 +18,8 @@ python3 bot.py
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 `Bot` owns `SLIMM_URL`, `SLIMM_BOT_TOKEN`, `SLIMM_CHANNELS` and `SLIMM_DB_PATH` (where this bot's own tables live); every `JELLYFIN_*` variable is read through `bot.setting()`.
 A missing `JELLYFIN_URL` or `JELLYFIN_API_KEY` is reported in the same start-up error as a missing `SLIMM_URL`.
-The Jellyfin side is the library's `JsonService` (`slimbots.jellyfin`), so a redirect never leaves the Jellyfin host and a plaintext `JELLYFIN_URL` is refused unless it is loopback.
+The Jellyfin side is the library's `JsonService` (`slimbots.jellyfin`), so a redirect never leaves the Jellyfin host.
+A plaintext `http` address is taken for this machine and for a Jellyfin container beside the bot (`http://jellyfin:8096`); `JELLYFIN_ALLOW_HTTP=1` allows one in your own network, and a public host always needs https.
 It is called at most once per `JELLYFIN_POLL_SECONDS` and cooldown-guarded from a command.
 
 The bot always holds a websocket connection.
@@ -291,7 +292,7 @@ what actually limits going past 720p; see below.
 | --- | --- | --- |
 | `JELLYFIN_ITEM_TYPES` | `Movie,Episode` | Comma-separated Jellyfin item types to watch. `Audio` is deliberately not in the default - see Batching. |
 | `JELLYFIN_LIBRARY_IDS` | unset (whole server) | Comma-separated library (`parentId`) UUIDs to scope announcements, `!jellyfin search` and `!watch <title>` to. |
-| `JELLYFIN_POLL_SECONDS` | `300` | How often to check Jellyfin for anything new. |
+| `JELLYFIN_POLL_SECONDS` | `300` | How often to check Jellyfin for anything new; at least 15. |
 | `JELLYFIN_BATCH_THRESHOLD` | `3` | More than this many ungrouped items of the same type in one poll collapse into one summary message. |
 | `JELLYFIN_LIBRARY_ROUTES` | unset | `libraryId:channelId,...` - send one library's posts to its own channel instead of `bot.channel`. A library not listed still falls back to `bot.channel`. A post slim-m refuses outright (a channel the bot cannot post in, or one that is gone) is logged and skipped, so later posts still go out; a server or network failure is retried next poll. |
 | `JELLYFIN_EXCLUDE_GENRES` | unset | Comma-separated, case-insensitive. An item carrying any of these genres is dropped before it is ever grouped into a post - still recorded in `posted_items` and still advances the cursor, so it is never re-considered on a later poll. |
@@ -524,9 +525,14 @@ Twelve seconds each of three 1080p Blu-ray rips (a bright scene, a grainy one an
 - **Retrying a failed poster separately from its message.** A poster that
   fails to fetch or upload just means that message posts without an
   attachment.
-- **Catching up a very long outage in one poll.** `MAX_ITEMS_PER_POLL`
-  caps how far back a single poll pages; a bigger backlog just takes more
-  cycles, never a silently dropped difference.
+- **Announcing a very large backlog.** `MAX_ITEMS_PER_POLL` caps how far
+  back a poll pages (500 items a library), so after a bigger import or a very
+  long outage the oldest of those items are never announced.
+- **Losing posts while it may not write.** A post the channel refuses (403
+  or 404) is tried again each cycle until the bot may post there. Only a post
+  slim-m will never take is skipped.
+- **Keeping a deleted account's data.** Its Jellyfin link and track choices
+  are removed.
 - **Two streams in the same call.** One participant publishing two screen
   shares reads as one share to the client, so `!watch` refuses a second
   stream in a call that already has one.

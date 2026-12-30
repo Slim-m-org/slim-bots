@@ -25,11 +25,6 @@ PAPER_PERCENT = (0.03, 0.9)
 LIGHT_INK_PERCENT = (0.25, 0.97)  # on a dark board the darkest quarter of the subject stays bare and the lightest 3 percent is full ink
 
 
-def _smoothstep(low, high, value):
-    t = min(max((value - low) / (high - low), 0.0), 1.0)
-    return t * t * (3 - 2 * t)
-
-
 def _load(data):
     try:
         from PIL import ImageFilter

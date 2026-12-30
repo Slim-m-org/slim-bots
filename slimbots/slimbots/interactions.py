@@ -6,7 +6,10 @@ import logging
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from . import components
-from .lifecycle import guard_dispatch, log_failure
+from .context import permissions_of
+from .http import ApiError, is_token_revoked
+from .lifecycle import guard_dispatch, log_failure, refusal_words
+from .permissions import Permissions
 from .ui import UiRoutes
 
 if TYPE_CHECKING:
@@ -14,6 +17,8 @@ if TYPE_CHECKING:
     from .embeds import Embed
 
 log = logging.getLogger(__name__)
+
+UNEXPECTED_PRESS_REPLY = "something went wrong with that; try again in a moment."
 
 ButtonHandler = Callable[["Interaction"], Awaitable[Any]]
 
@@ -59,11 +64,29 @@ class Interaction:
         self.answered = True
         return result
 
+    async def author_can(self, permission: int, channel_id: str | None = None) -> bool:
+        """Whether the member who pressed holds `permission` in this channel or `channel_id`; False when it cannot be checked."""
+        return Permissions.contains(await permissions_of(self.bot, self.user_id, channel_id or self.channel_id), permission)
+
     async def ack(self) -> None:
         """Says the press was seen and needs no visible answer."""
         assert self.bot.client is not None
         await self.bot.client.ack_interaction(self.channel_id, self.id)
         self.answered = True
+
+
+async def _settle(interaction: Interaction, failure: Exception | None) -> None:
+    """Acks a press its handler left unanswered; after a failure the member reads why, as after a failing command."""
+    if failure is None:
+        if not interaction.answered:
+            await guard_dispatch(interaction.ack)
+        return
+    try:
+        await interaction.reply_ephemeral(refusal_words(failure) or UNEXPECTED_PRESS_REPLY)
+    except ApiError as err:
+        if is_token_revoked(err):
+            raise
+        log_failure(log, err, "could not tell the member why `%s` failed", interaction.custom_id)
 
 
 class ButtonRoutes:
@@ -89,18 +112,17 @@ async def dispatch_press(bot: Bot, routes: ButtonRoutes, frame: dict[str, Any]) 
     interaction = Interaction(frame, bot)
     await bot._dispatch_event("on_interaction", interaction)
     handlers = routes.matching(interaction.custom_id)
-    failed = False
+    failure: Exception | None = None
 
     async def report(err: Exception) -> None:
-        nonlocal failed
-        failed = True
+        nonlocal failure
+        failure = err
         log_failure(log, err, "unhandled error in button `%s`", interaction.custom_id)
 
     for handler in handlers:
         await guard_dispatch(handler, interaction, on_error=report)
-    # A handler that raised is left unanswered on purpose, so the member sees the press failed.
-    if handlers and not failed and not interaction.answered:
-        await guard_dispatch(interaction.ack)
+    if handlers:
+        await _settle(interaction, failure)
 
 
 async def dispatch_ui(bot: Bot, routes: UiRoutes, frame: dict[str, Any]) -> None:
@@ -110,13 +132,12 @@ async def dispatch_ui(bot: Bot, routes: UiRoutes, frame: dict[str, Any]) -> None
     handler = routes.handler(interaction.kind, interaction.custom_id)
     if handler is None:
         return
-    failed = False
+    failure: Exception | None = None
 
     async def report(err: Exception) -> None:
-        nonlocal failed
-        failed = True
+        nonlocal failure
+        failure = err
         log_failure(log, err, "unhandled error in %s `%s`", interaction.kind, interaction.custom_id)
 
     await guard_dispatch(handler, interaction, on_error=report)
-    if not failed and not interaction.answered:
-        await guard_dispatch(interaction.ack)
+    await _settle(interaction, failure)

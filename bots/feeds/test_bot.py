@@ -3,6 +3,8 @@
 
 import asyncio
 import re
+import time
+import unittest
 
 import bot as feeds
 import db
@@ -10,7 +12,7 @@ import fixtures
 import parse as parsemod
 from slimbots.http import ApiError
 from slimbots.permissions import Permissions
-from slimbots.testing import FakeAsyncClient, human, run_module_tests, wire_bot
+from slimbots.testing import FakeAsyncClient, feed_frame, human, run_module_tests, wire_bot
 
 URL = "https://example.com/feed.xml"
 ADMIN = human("u-admin", "admin", "Admin")
@@ -186,11 +188,23 @@ def test_a_refused_post_keeps_the_entry_for_retry_and_marks_the_feed():
     rig.say(f"!feed add {URL}")
     rig.serve(fixtures.rss_with(("g-1", "One", "x"), ("g-0", "Zero", "x")))
     rig.client.respond("POST", "/channels/c1/messages", ApiError(403, {"error": "forbidden"}))
-    rig.poll()
+    with unittest.TestCase().assertLogs(feeds.bot.log, "WARNING") as logged:
+        rig.poll()
+    assert [r.getMessage() for r in logged.records] == ["feed 1: could not post (HTTP 403: forbidden), trying later"]
     assert "could not post" in rig.sql(db.get_feed, 1)["last_error"]
     rig.client._responses.clear()
     rig.poll()
     assert rig.titles()[-1] == "One"
+
+
+def test_a_server_that_does_not_answer_is_named_so_and_not_http_none():
+    rig = Rig()
+    rig.serve(fixtures.rss_with(("g-0", "Zero", "x")))
+    rig.say(f"!feed add {URL}")
+    rig.serve(fixtures.rss_with(("g-1", "One", "x"), ("g-0", "Zero", "x")))
+    rig.client.respond("POST", "/channels/c1/messages", ApiError(None, "connection refused"))
+    rig.poll()
+    assert rig.sql(db.get_feed, 1)["last_error"] == "could not post (network error: connection refused)"
 
 
 def test_a_revoked_token_still_stops_the_bot():
@@ -348,6 +362,65 @@ def test_list_all_needs_manage_server_and_answers_privately():
     assert rig.client.sent == [], "the cross-channel list is never posted publicly"
     private = rig.client.ephemerals[-1]["content"]
     assert "Public news" in private and "Internal releases" in private and "#staff" in private
+
+
+def test_a_cap_of_zero_posts_nothing_after_the_first_item():
+    rig = Rig()
+    rig.serve(fixtures.rss_with(("g-0", "Zero", "x")))
+    rig.say(f"!feed add {URL}")
+    cap, feeds.MAX_POSTS_PER_POLL = feeds.MAX_POSTS_PER_POLL, 0
+    try:
+        rig.serve(fixtures.rss_with(("g-2", "Two", "x"), ("g-1", "One", "x"), ("g-0", "Zero", "x")))
+        rig.poll()
+    finally:
+        feeds.MAX_POSTS_PER_POLL = cap
+    assert rig.titles() == ["Zero"]
+
+
+def test_a_shorter_interval_brings_the_next_check_forward():
+    rig = Rig()
+    rig.serve(fixtures.RSS)
+    rig.say(f"!feed add {URL}")
+    rig.say("!feed interval 1 7d")
+    rig.poll()
+    rig.say("!feed interval 1 10m")
+    assert rig.sql(db.get_feed, 1)["next_due"] <= time.time() + 600
+
+
+def test_a_refused_first_post_is_followed_by_the_latest_item_alone():
+    rig = Rig()
+    rig.serve(fixtures.rss_with(*[(f"n-{i}", f"New {i}", "x") for i in range(8, 0, -1)]))
+    rig.client.respond("POST", "/channels/c1/messages", ApiError(403, {"error": "forbidden"}))
+    rig.say(f"!feed add {URL}")
+    rig.client._responses.pop(("POST", "/channels/c1/messages"))
+    rig.client.sent.clear()
+    rig.poll()
+    assert rig.titles() == ["New 8"]
+    rig.serve(fixtures.rss_with(("n-10", "New 10", "x"), ("n-9", "New 9", "x"), ("n-8", "New 8", "x")))
+    rig.poll()
+    assert rig.titles() == ["New 8", "New 9", "New 10"]
+
+
+def test_a_feed_stored_before_this_version_goes_on_as_it_was():
+    rig = Rig()
+    path = feeds.bot.data_path
+    rig.sql(lambda conn: (conn.executescript(
+        "DROP TABLE feeds; CREATE TABLE feeds (id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id TEXT NOT NULL, url TEXT NOT NULL, name TEXT NOT NULL,"
+        " keywords TEXT NOT NULL DEFAULT '', interval INTEGER NOT NULL, etag TEXT, last_modified TEXT, next_due INTEGER NOT NULL DEFAULT 0,"
+        " failures INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at INTEGER NOT NULL,"
+        " ping TEXT NOT NULL DEFAULT '', UNIQUE (channel_id, url));"
+        f"INSERT INTO feeds (channel_id, url, name, interval, created_by, created_at) VALUES ('c1', '{URL}', 'Old', 600, 'u', 0);"
+    ), db.init_db(conn)))
+    assert feeds.bot.data_path == path and rig.sql(db.get_feed, 1)["first_due"] == 0
+
+
+def test_a_deleted_channel_takes_its_feeds_with_it():
+    rig = Rig()
+    rig.serve(fixtures.RSS)
+    rig.say(f"!feed add {URL}")
+    rig.say(f"!feed add {URL}", channel="c2")
+    asyncio.run(feed_frame(feeds.bot, {"type": "channel.deleted", "channel_id": "c1"}))
+    assert [f["channel_id"] for f in rig.sql(db.list_feeds)] == ["c2"]
 
 
 if __name__ == "__main__":

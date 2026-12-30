@@ -28,26 +28,21 @@ lookup = youtube_core.Lookup(user_agent="slimbots-youtube/1.0", api_key=API_KEY)
 
 LINK_HINT = "give a YouTube link, like `{p}yt https://youtu.be/dQw4w9WgXcQ`."
 NOT_PLAYING = "nothing is playing."
+NOT_PRIVATE = "i could not answer you privately - type that again."
 PLAYPAUSE_ID = "yt-playpause"
 _start_locks: dict[str, asyncio.Lock] = {}
 link_cooldown = Cooldown(5.0)
 
 
 async def tell(ctx, text):
-    """Answers only the invoker, falling back to a public reply once the server refuses a private one."""
-    try:
-        await ctx.reply_ephemeral(text, public_fallback=True)
-    except ApiError:
-        await ctx.reply(text)
+    """Answers only the invoker; the channel hears no more than that it did not work, such as past the server's 15 minutes."""
+    await ctx.reply_ephemeral(text, public_fallback=NOT_PRIVATE)
 
 
-def may_control(user_id, member, party):
-    if user_id == party.started_by_id:
-        return True
-    if member is not None and member.has_permission(Permissions.MANAGE_CHANNELS):
-        return True
+def is_theirs(user_id, party):
+    """Whether this member started the party or queued what plays now."""
     current = party.current
-    return current is not None and current.queued_by_id == user_id
+    return user_id == party.started_by_id or (current is not None and current.queued_by_id == user_id)
 
 
 def plain(text, limit):
@@ -87,7 +82,7 @@ async def refresh_dock():
 
 
 async def resolve(ctx):
-    """The party in the invoker's call; with no call, the only one running. Replies and returns None otherwise."""
+    """The party in the invoker's call; with no call, the only one they can view. Replies and returns None otherwise."""
     live = parties.live_parties()
     if not live:
         await tell(ctx, NOT_PLAYING)
@@ -95,12 +90,13 @@ async def resolve(ctx):
     channel_id = await bot.voice.find_member(ctx.author.id)
     if channel_id in live:
         return live[channel_id]
-    if channel_id is None and len(live) == 1:
-        return next(iter(live.values()))
-    if channel_id is None:
-        await tell(ctx, "join the voice channel whose party you mean, then try again.")
-    else:
+    if channel_id is not None:
         await tell(ctx, f"nothing is playing in {bot.space.channel_label(channel_id)}.")
+        return None
+    visible = [party for cid, party in live.items() if await ctx.author_can(Permissions.VIEW_CHANNEL, cid)]
+    if len(visible) == 1:
+        return visible[0]
+    await tell(ctx, "join the voice channel whose party you mean, then try again." if visible else NOT_PLAYING)
     return None
 
 
@@ -108,7 +104,7 @@ async def controlled(ctx, verb):
     party = await resolve(ctx)
     if party is None:
         return None
-    if not may_control(ctx.author.id, ctx.author, party):
+    if not is_theirs(ctx.author.id, party) and not ctx.author.has_permission(Permissions.MANAGE_CHANNELS):
         await tell(ctx, f"only the person who started this party, whoever queued this video, or a channel manager can {verb} it.")
         return None
     return party
@@ -304,8 +300,7 @@ async def _party_for_press(interaction):
     if party is None:
         await interaction.reply_ephemeral("nothing is playing in your call.")
         return None
-    member = await bot.space.find_member(interaction.user_id) if bot.space is not None else None
-    if not may_control(interaction.user_id, member, party):
+    if not is_theirs(interaction.user_id, party) and not await interaction.author_can(Permissions.MANAGE_CHANNELS):
         await interaction.reply_ephemeral("only the person who started this party, whoever queued this video, or a channel manager can steer it.")
         return None
     await interaction.ack()

@@ -98,7 +98,7 @@ async def test_the_startup_calls_of_an_approved_connector_are_all_allowed(monkey
     assert ("PUT", "/bots/commands") not in gate.seen
 
 
-async def test_a_connector_without_view_channel_cannot_start_and_is_told_why(monkeypatch, capsys):
+async def test_a_connector_without_view_channel_cannot_start_and_is_told_why(monkeypatch, caplog):
     gate = Gate(view=False)
     bot = connector_bot(monkeypatch, gate)
     bot.base_delay = bot.max_delay = 0.01
@@ -107,7 +107,7 @@ async def test_a_connector_without_view_channel_cannot_start_and_is_told_why(mon
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert "the host refused this connector" in capsys.readouterr().err
+    assert len([r for r in caplog.records if "the host refused this connector" in r.getMessage()]) == 1
     assert ("GET", "/channels") in gate.seen
 
 

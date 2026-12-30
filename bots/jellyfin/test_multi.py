@@ -9,6 +9,7 @@ import session_registry
 import stream_session
 from slimbots.testing import FakeAudioSource, FakeVideoSource, run_module_tests, FakeVoiceSession
 from slimbots.models import Channel
+from slimbots.permissions import Permissions
 from test_bot import MEMBERS, jellyfin, movie_for_watch, process, setup_with_voice, asynced
 from test_resume import Patched
 
@@ -30,6 +31,11 @@ def two_calls(restricted=()):
         ],
     )
     client.respond("GET", "/members", MEMBERS + EXTRA_MEMBERS)
+    for member in ("u1", "u2", "u3"):
+        for n in (1, 2, 3):
+            own_call = member == f"u{n}"
+            bits = Permissions.VIEW_CHANNEL | Permissions.SPEAK if own_call or f"v{n}" not in restricted else 0
+            client.respond("GET", f"/members/{member}/permissions?channel_id=v{n}", {"permissions": bits, "channel_id": f"v{n}"})
     asyncio.run(jellyfin.bot.space.refresh_members())
     return client
 
@@ -154,6 +160,26 @@ def test_a_person_in_no_call_never_reaches_or_hears_of_a_private_call():
     start_both(client)
     process(client, command("u3", "!np"))
     assert client.ephemerals[-1]["content"] == "nothing is playing."
+    session_registry.clear()
+
+
+def test_a_member_let_into_a_private_call_is_told_about_it_from_outside():
+    client = two_calls(restricted={"v1", "v2"})
+    client.respond("GET", "/members/u3/permissions?channel_id=v2", {"permissions": Permissions.VIEW_CHANNEL, "channel_id": "v2"})
+    start_both(client)
+    jellyfin.bot.voice.member_channels.pop("u3")
+    process(client, command("u3", "!np"))
+    assert client.ephemerals[-1].get("embeds")
+    session_registry.clear()
+
+
+def test_a_member_kept_out_of_an_open_call_is_not_told_about_it():
+    client = two_calls()
+    for n in (1, 2):
+        client.respond("GET", f"/members/u3/permissions?channel_id=v{n}", {"permissions": 0, "channel_id": f"v{n}"})
+    start_both(client)
+    process(client, command("u3", "!np"))
+    assert client.ephemerals[-1]["content"] == "nothing is playing in #call-3."
     session_registry.clear()
 
 

@@ -221,5 +221,25 @@ def test_an_account_deletion_drops_its_rsvps():
     assert asyncio.run(events.bot.store.run(events.going_users, event_id)) == ["u-stay"]
 
 
+def test_a_mistyped_timezone_stops_the_bot_with_a_sentence():
+    events.TZ_NAME = "Europe/Berln"
+    try:
+        assert "Europe/Berln" in events.check_config()
+    finally:
+        events.TZ_NAME = "UTC"
+    assert events.check_config() is None
+
+
+def test_events_long_past_are_forgotten_with_their_answers():
+    client = setup()
+    plan(client)
+    press("event:1:yes", "u-bob")
+    asyncio.run(events.tick())
+    assert events.bot.store is not None and asyncio.run(events.bot.store.run(events.get_event, 1))
+    asyncio.run(events.bot.store.run(lambda c: (c.execute("UPDATE events SET start_ts = 0"), c.commit())))
+    asyncio.run(events.tick())
+    assert asyncio.run(events.bot.store.run(events.get_event, 1)) is None
+    assert asyncio.run(events.bot.store.run(events.going_users, 1)) == []
+
 if __name__ == "__main__":
     run_module_tests(globals())

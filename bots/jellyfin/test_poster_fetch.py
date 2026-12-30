@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""A poster fetch that fails returns None and says why on stderr, instead of failing silently."""
+"""A poster fetch that fails returns None and says why in the log, instead of failing silently."""
 
 import asyncio
-import contextlib
-import io
 import os
+import unittest
 
 os.environ.setdefault("JELLYFIN_URL", "https://fake-jellyfin.invalid")
 os.environ.setdefault("JELLYFIN_API_KEY", "fake-key")
@@ -20,13 +19,12 @@ def fetch_with(error):
 
     original = jellyfin_core.TRANSPORT
     jellyfin_core.TRANSPORT = httpx.MockTransport(refuse)
-    stderr = io.StringIO()
     try:
-        with contextlib.redirect_stderr(stderr):
+        with unittest.TestCase().assertLogs("jellyfin") as logged:
             result = asyncio.run(jellyfin_core.jf_get_bytes("/Items/i1/Images/Primary?api_key=secret"))
     finally:
         jellyfin_core.TRANSPORT = original
-    return result, stderr.getvalue()
+    return result, logged.output[0]
 
 
 def test_a_network_failure_returns_none_and_is_logged_without_the_query():

@@ -60,9 +60,7 @@ def configure(bot):
     PELICAN_CONTROL_PERMISSION = bot.setting("PELICAN_CONTROL_PERMISSION", "MANAGE_SERVER")
     PELICAN_LOG_CHANNEL = bot.setting("PELICAN_LOG_CHANNEL", "")
     PELICAN_STATUS_CHANNEL = bot.setting("PELICAN_STATUS_CHANNEL", "")
-    PELICAN_STATUS_INTERVAL = max(
-        MIN_STATUS_INTERVAL_SECONDS, bot.setting("PELICAN_STATUS_INTERVAL", 60, type=int)
-    )
+    PELICAN_STATUS_INTERVAL = bot.setting("PELICAN_STATUS_INTERVAL", 60, type=int, minimum=MIN_STATUS_INTERVAL_SECONDS)
 
 
 def check_config():
@@ -81,7 +79,9 @@ async def _request(method, path, params=None, body=None):
     try:
         return await panel.request(method, f"/api/client{path}", params=params or None, body=body)
     except ServiceAuthError as err:
-        raise PelicanAuthError(f"the panel refused the API key (HTTP {err.status})") from None
+        if err.status != 401:  # a 403 is one server or a proxy saying no, which must not stop the bot
+            raise PelicanError(f"the panel answered HTTP {err.status}") from None
+        raise PelicanAuthError("the panel refused the API key (HTTP 401)") from None
     except ServiceHTTPError as err:
         raise PelicanError(f"the panel answered HTTP {err.status}") from None
     except ServiceUnreachable:

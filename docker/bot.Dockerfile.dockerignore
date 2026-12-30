@@ -1,0 +1,21 @@
+*
+!bot-templates-requirements.lock.txt
+!docker/*.lock.txt
+!slimbots/LICENSE
+!slimbots/README.md
+!slimbots/pyproject.toml
+!slimbots/requirements-build.lock.txt
+!slimbots/slimbots
+!bots
+**/__pycache__
+bots/**/test_*.py
+bots/**/fixtures
+bots/**/fixtures.py
+bots/arrkit/testkit.py
+bots/jellyfin/pump_rig.py
+bots/minecraft/rcon_fake.py
+# What a bot run on this machine leaves behind: its token and its data.
+**/.env*
+**/*.db*
+**/*.pem
+**/*.key

@@ -12,7 +12,7 @@ from slimbots import Bot  # noqa: E402
 
 import sonarr_core  # noqa: E402
 
-bot = Bot(prefix="!", require_channels=True, default_data_path="sonarr.db", store_migrate=sonarr_core.init_db)
+bot = Bot(prefix="!", one_channel=True, default_data_path="sonarr.db", store_migrate=sonarr_core.init_db)
 sonarr_core.configure(bot)
 bot.load_extension("sonarr_cog")
 

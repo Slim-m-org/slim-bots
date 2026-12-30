@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import importlib
 import logging
+import uuid
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from .http import ApiError, is_forbidden, is_token_revoked, is_unexplained_refusal
@@ -70,6 +71,11 @@ class VoiceSession:
         self._disconnect_callbacks: list[Callable[[], Awaitable[Any]]] = []
         self._screen_share_sids: list[str] = []
 
+    @property
+    def ended(self) -> bool:
+        """Whether this session was left or lost, or is being left right now."""
+        return self.lost or self._leave_task is not None
+
     def start_heartbeat(self) -> None:
         """Runs the REST heartbeat as a `bot.background()` task; see `crates/slimm-server/src/voice/heartbeat.rs`."""
         if self._heartbeat_task is None:
@@ -92,7 +98,7 @@ class VoiceSession:
         self._lose(f"the LiveKit room disconnected (reason {reason})")
 
     def _lose(self, reason: str) -> None:
-        if self.lost or self._leave_task is not None:
+        if self.ended:
             return
         self.lost = True
         log.warning("voice session in %s ended: %s", self.channel_id, reason)
@@ -218,6 +224,7 @@ class Voice:
         # user_id -> the voice channel their last join frame (or roster hit) put them in; see find_member().
         self._member_channel: dict[str, str] = {}
         self._sessions: set[VoiceSession] = set()
+        self._joining: dict[str, asyncio.Lock] = {}
 
     def _note_joined(self, channel_id: str, user_id: str) -> None:
         self._member_channel[user_id] = channel_id
@@ -255,7 +262,15 @@ class Voice:
             self._note_joined(found_in, user_id)
         return found_in
 
+    def _session_in(self, channel_id: str) -> VoiceSession | None:
+        return next((s for s in self._sessions if s.channel_id == channel_id and not s.ended), None)
+
     async def join(self, channel_id: str) -> VoiceSession:
+        """Joins a channel's call; one the bot is already in gives back its session, as a second join would throw out the first."""
+        async with self._joining.setdefault(channel_id, asyncio.Lock()):
+            return self._session_in(channel_id) or await self._connect(channel_id)
+
+    async def _connect(self, channel_id: str) -> VoiceSession:
         """Mints a join token via `POST .../voice/token`, connects over LiveKit, and starts the session's heartbeat."""
         assert self._bot.client is not None, "voice.join needs an open Bot connection"
         try:
@@ -372,6 +387,31 @@ async def _roster_or_none(bot: "Bot", channel_id: str) -> tuple[list[dict[str, A
     return roster.get("participants", []), False
 
 
+def _seen_in_room(bot: "Bot", channel_id: str) -> set[str]:
+    """The accounts the bot's own connection to the call sees. The roster leaves out people who appear offline, so this is for counting only."""
+    session = bot.voice._session_in(channel_id) if isinstance(bot.voice, Voice) else None
+    identities = getattr(session.room, "remote_participants", {}) if session is not None else {}
+    return {identity for identity in identities if _is_account(identity)}
+
+
+def _is_account(identity: str) -> bool:
+    """False for the server's own helpers in a room, whose identities carry a prefix."""
+    try:
+        uuid.UUID(identity)
+    except ValueError:
+        return False
+    return True
+
+
+async def _has_people(bot: "Bot", channel_id: str, participants: list[dict[str, Any]]) -> bool:
+    user_ids = {p["user_id"] for p in participants if p.get("user_id")} | _seen_in_room(bot, channel_id)
+    user_ids.discard(bot.me_id or "")
+    for user_id in user_ids:
+        if bot.authors is None or not await bot.authors.is_automated(user_id):
+            return True
+    return False
+
+
 async def _run_tick(on_tick: Callable[[], Awaitable[Any]] | None, channel_id: str) -> None:
     if on_tick is None:
         return
@@ -387,7 +427,7 @@ async def watch_empty(
     bot: "Bot", channel_id: str, wake: asyncio.Event, on_empty: Callable[[], Awaitable[Any]], *, poll: float = 20.0,
     is_done: Callable[[], bool] = lambda: False, on_tick: Callable[[], Awaitable[Any]] | None = None,
 ) -> None:
-    """Polls the roster every `poll` seconds, or at once on `wake`, and awaits `on_empty` when only the bot is left; `on_tick` runs first each cycle.
+    """Polls the roster every `poll` seconds, or at once on `wake`, and awaits `on_empty` when only bots are left; `on_tick` runs first each cycle.
     A failed read or tick is logged and polled again; three 403/404s in a row carrying the server's error end the session via `on_empty`."""
     assert bot.client is not None, "watch_empty needs an open Bot connection"
     refusals = 0
@@ -405,6 +445,6 @@ async def watch_empty(
                 await on_empty()
                 return
             continue
-        if not [p for p in participants if p.get("user_id") != bot.me_id]:
+        if not await _has_people(bot, channel_id, participants):
             await on_empty()
             return

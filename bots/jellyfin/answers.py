@@ -4,14 +4,12 @@ from __future__ import annotations
 
 from slimbots import ApiError
 
+NOT_PRIVATE = "i could not answer you privately - type that again."
+
 
 async def tell(ctx, content="", *, embed=None):
-    """Answers only the invoker; the room sees a playback change on the panel and in the call itself.
-    Falls back to a public reply once the server refuses a private one (past its 15-minute window), so an error is never lost."""
-    try:
-        await ctx.reply_ephemeral(content, embed=embed, public_fallback=True)
-    except ApiError:
-        await ctx.reply(content, embed=embed)
+    """Answers only the invoker; the channel hears no more than that it did not work, such as past the server's 15 minutes."""
+    await ctx.reply_ephemeral(content, embed=embed, public_fallback=NOT_PRIVATE)
 
 
 async def tidy(ctx):

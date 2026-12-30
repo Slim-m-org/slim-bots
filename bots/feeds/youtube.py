@@ -60,12 +60,12 @@ async def channel_id(page, *, allow_private=False, transport=None, resolver=None
     service = JsonService("YouTube", timeout=TIMEOUT, public_only=True, allow_private=allow_private, transport=transport, resolver=resolver)
     found = None
     try:
-        async with asyncio.timeout(TIMEOUT * 2):
-            async with service.stream(page, headers={"user-agent": USER_AGENT, "accept-language": "en"}) as answer:
-                if answer.status == 404:
-                    raise LookupError("YouTube has no channel by that name.")
-                if answer.status == 200:
-                    found = await _find_id(answer.chunks())
+        headers = {"user-agent": USER_AGENT, "accept-language": "en"}
+        async with asyncio.timeout(TIMEOUT * 2), service.stream(page, headers=headers) as answer:
+            if answer.status == 404:
+                raise LookupError("YouTube has no channel by that name.")
+            if answer.status == 200:
+                found = await _find_id(answer.chunks())
     except (ServiceError, TimeoutError):
         pass
     if found is None:

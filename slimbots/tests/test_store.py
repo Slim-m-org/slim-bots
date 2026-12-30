@@ -1,10 +1,12 @@
 import asyncio
 import os
+import sqlite3
 import uuid
 
 import pytest
 
-from slimbots import Bot, Store
+from slimbots import Bot, LedgerTable, Store
+from slimbots.migrations import ensure_columns
 
 
 @pytest.fixture
@@ -127,4 +129,91 @@ async def test_a_run_that_raises_inside_a_transaction_does_not_leave_it_open(db_
     assert not store.connection.in_transaction
     assert store.connection.execute("SELECT COUNT(*) FROM widgets").fetchone()[0] == 0
     await store.run(insert_widget, "next")
+    await store.close()
+
+
+def half_then_fail(conn):
+    conn.execute("INSERT INTO widgets (id, count) VALUES ('first', 1)")
+    raise ValueError("raised after the first of two writes")
+
+
+async def test_a_run_that_raises_saves_none_of_its_writes(db_path):
+    store = await Store(db_path, migrate=migrate).open()
+    with pytest.raises(ValueError):
+        await store.run(half_then_fail)
+    assert store.connection.execute("SELECT COUNT(*) FROM widgets").fetchone()[0] == 0
+    await store.close()
+
+
+async def test_a_run_is_saved_when_it_returns_without_a_commit_of_its_own(db_path):
+    store = await Store(db_path, migrate=migrate).open()
+    await store.run(insert_widget, "w1")
+    other = sqlite3.connect(db_path)
+    assert other.execute("SELECT id FROM widgets").fetchall() == [("w1",)]
+    other.close()
+    await store.close()
+
+
+async def test_two_thousand_rows_are_one_transaction(db_path):
+    marks = LedgerTable("announced")
+    store = await Store(db_path, migrate=marks.create).open()
+    statements = []
+    store.connection.set_trace_callback(statements.append)
+    assert await store.run(marks.add_many, [f"film-{n}" for n in range(2000)]) == 2000
+    assert [s for s in statements if s.split()[0] in ("BEGIN", "COMMIT")] == ["BEGIN DEFERRED", "COMMIT"]
+    await store.close()
+
+
+def moves_money(conn, *, fail):
+    conn.execute("BEGIN IMMEDIATE")
+    conn.execute("INSERT INTO widgets (id, count) VALUES ('paid', 1)")
+    if fail:
+        conn.execute("ROLLBACK")
+        return False
+    conn.commit()
+    return True
+
+
+async def test_a_function_may_still_run_its_own_transaction(db_path):
+    store = await Store(db_path, migrate=migrate).open()
+    assert await store.run(moves_money, fail=True) is False
+    assert await store.run(moves_money, fail=False) is True
+    assert store.connection.execute("SELECT id FROM widgets").fetchall() == [("paid",)]
+    await store.close()
+
+
+async def test_a_function_that_commits_on_the_way_keeps_what_it_committed(db_path):
+    def step_by_step(conn):
+        insert_widget(conn, "kept")
+        conn.commit()
+        insert_widget(conn, "lost")
+        raise ValueError("after the second step")
+
+    store = await Store(db_path, migrate=migrate).open()
+    with pytest.raises(ValueError):
+        await store.run(step_by_step)
+    assert store.connection.execute("SELECT id FROM widgets").fetchall() == [("kept",)]
+    await store.close()
+
+
+async def test_the_raw_connection_still_saves_each_statement_by_itself(db_path):
+    store = await Store(db_path, migrate=migrate).open()
+    await store.run(insert_widget, "w1")
+    store.connection.execute("INSERT INTO widgets (id, count) VALUES ('direct', 0)")
+    assert not store.connection.in_transaction
+    await store.close()
+
+
+async def test_a_table_changed_inside_a_run_is_saved_too(db_path):
+    def add_column(conn):
+        insert_widget(conn, "w1")
+        ensure_columns(conn, "widgets", {"colour": "TEXT NOT NULL DEFAULT 'red'"})
+        conn.executescript("CREATE TABLE extra (id TEXT); INSERT INTO extra VALUES ('x');")
+
+    store = await Store(db_path, migrate=migrate).open()
+    await store.run(add_column)
+    other = sqlite3.connect(db_path)
+    assert other.execute("SELECT id, colour FROM widgets").fetchall() == [("w1", "red")]
+    assert other.execute("SELECT id FROM extra").fetchall() == [("x",)]
+    other.close()
     await store.close()

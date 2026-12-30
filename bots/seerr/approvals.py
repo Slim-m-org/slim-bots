@@ -23,16 +23,9 @@ def buttons_for(request_id):
     ])
 
 
-async def approver_refusal(bot, user_id, what):
-    """None when the member may do `what` (approve, decline, manage links), else the sentence explaining why not."""
-    needed = getattr(Permissions, core.SEERR_APPROVER_PERMISSION)
-    if not bot.space.roles:
-        return "the bot cannot read roles, so it cannot tell who may do that - an admin needs to give it MANAGE_ROLES."
-    try:
-        member = await bot.space.resolve_member(user_id)
-    except ApiError:
-        return "could not look you up - try again."
-    if member.has_permission(needed):
+async def approver_refusal(asked, what):
+    """None when the member behind `asked` (a command or a press) may do `what`, else the sentence explaining why not."""
+    if await asked.author_can(getattr(Permissions, core.SEERR_APPROVER_PERMISSION)):
         return None
     return f"only members with {core.SEERR_APPROVER_PERMISSION} can {what}."
 
@@ -41,7 +34,7 @@ async def on_decision_press(interaction):
     action, _, raw_id = interaction.custom_id[len(ID_PREFIX):].partition(":")
     if action not in ("approve", "decline") or not raw_id.isdigit():
         return
-    refusal = await approver_refusal(interaction.bot, interaction.user_id, "approve or decline requests")
+    refusal = await approver_refusal(interaction, "approve or decline requests")
     if refusal:
         with contextlib.suppress(ApiError):
             await interaction.reply_ephemeral(refusal)

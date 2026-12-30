@@ -71,7 +71,7 @@ def test_add_places_a_note_and_acks():
 
 def test_name_of_uses_the_roster_and_reads_a_missing_user_as_none():
     client = setup()
-    client.respond("GET", "/users/gone", ApiError(404, "not found"))
+    client.respond("GET", "/users/gone", ApiError(404, {"error": "not found"}))
     calls_before = len(client.calls)
     assert asyncio.run(board.name_of("u1")) == "Nick"
     assert len(client.calls) == calls_before
@@ -214,6 +214,28 @@ def test_canvas_cleared_event_deactivates_older_items():
     asyncio.run(board.on_canvas_cleared({"before_seq": 10}))
     remaining = [row[0] for row in board.active_items(board.bot.store.connection)]
     assert remaining == ["o2"]
+
+
+def seed_items(*rows):
+    board.bot.store.connection.executemany("INSERT INTO items (id, slot, text, seq, active, added_by) VALUES (?, ?, ?, ?, ?, ?)", rows)
+    board.bot.store.connection.commit()
+
+
+def test_clearing_another_canvas_leaves_this_board_alone():
+    setup()
+    seed_items(("o1", 0, "a", 5, 1, "u1"))
+    asyncio.run(board.on_canvas_cleared({"channel_id": "c-other", "before_seq": 10}))
+    asyncio.run(board.on_canvas_objects_removed({"channel_id": "c-other", "object_ids": ["o1"]}))
+    assert [row[0] for row in board.active_items(board.bot.store.connection)] == ["o1"]
+
+
+def test_a_deleted_accounts_name_and_removed_notes_are_not_kept():
+    setup()
+    seed_items(("o1", 0, "still on the canvas", 1, 1, "u1"), ("o2", 1, "removed", 2, 0, "u1"), ("o3", 2, "other", 3, 0, "u2"))
+    board._names["u1"] = "Nick"
+    asyncio.run(board.bot._listeners["on_member_deleted"][0]({"user_id": "u1"}))
+    rows = board.bot.store.connection.execute("SELECT id, added_by FROM items ORDER BY id").fetchall()
+    assert [tuple(row) for row in rows] == [("o1", None), ("o3", "u2")] and "u1" not in board._names
 
 
 def test_another_bot_is_ignored_by_default():

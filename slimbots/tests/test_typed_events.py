@@ -139,7 +139,7 @@ async def test_member_joined_for_an_unresolvable_id_dispatches_nothing(bot, clie
     async def on_member_join(member):
         seen.append(member)
 
-    client.respond("GET", "/users/ghost", ApiError(404, "not found"))
+    client.respond("GET", "/users/ghost", ApiError(404, {"error": "not found"}))
     await feed_frame(bot, {"type": "member.joined", "user_id": "ghost"})
     assert seen == []
 

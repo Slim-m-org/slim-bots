@@ -42,8 +42,7 @@ def test_a_failed_highlight_delete_is_retried_until_the_highlight_is_gone():
     client.respond("DELETE", f"/channels/hl/messages/{HL}", ApiError(503, {"error": "unavailable"}))
     frame("message.deleted", channel_id="c1", message_id="m1")
     assert len(deletes(client)) == 1
-    assert db("SELECT content FROM starred") == [("",)], "the deleted text must not wait in the store for the retry"
-    assert db("SELECT * FROM seen") == []
+    assert db("SELECT content, author_id FROM starred") == [("", "")], "nothing of the deleted message waits for the retry"
     client.respond("DELETE", f"/channels/hl/messages/{HL}", None)
     asyncio.run(starboard.maintenance())
     assert len(deletes(client)) == 2
@@ -74,7 +73,6 @@ def test_a_highlight_waiting_to_be_deleted_is_left_out_of_the_digest_and_edits()
     frame("message.deleted", channel_id="c1", message_id="m1")
     react(5)
     assert patches(client) == []
-    assert [c for c in client.calls if c[0] == "GET" and "/messages/" in c[1]] == []
     assert due_digest(client) == []
 
 
@@ -97,7 +95,7 @@ def test_the_digest_still_fills_its_slots_around_a_private_channel():
     created("m1", "public one")
     created("m2", "now private", channel_id="priv")
     react(3, "m1")
-    asyncio.run(starboard.bot.store.run(starboard.add_starred, ("m2", "priv", "u1", "now private", 0, ""), "h2", 9))
+    asyncio.run(starboard.bot.store.run(starboard.add_starred, "m2", "priv", "u1", 0, "", "h2", 9, None))
     sent = due_digest(client)
     assert len(sent) == 1
     assert "public one" in sent[0]["content"] and "now private" not in sent[0]["content"]
@@ -114,11 +112,12 @@ def test_a_delete_missed_while_disconnected_is_applied_on_reconnect():
 
 def test_an_edit_missed_while_disconnected_is_applied_on_reconnect():
     client = starred_once("before")
-    client.respond("GET", "/channels/c1/messages/m1", {"id": "m1", "author_id": "u1", "content": "after", "attachments": []})
+    client.respond("GET", "/channels/c1/messages/m1", {"id": "m1", "author_id": "u1", "content": "after", "edited_at": 5})
     asyncio.run(starboard.recheck_starred())
     assert len(patches(client)) == 1
     assert "> after" in patches(client)[0][2]["content"]
-    assert db("SELECT content FROM starred") == [("after",)]
+    asyncio.run(starboard.recheck_starred())
+    assert len(patches(client)) == 1, "an edit already applied is not applied again"
 
 
 def test_an_unchanged_original_is_not_rewritten_on_reconnect():

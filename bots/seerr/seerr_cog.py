@@ -1,9 +1,9 @@
 """bot-seerr's `!request` and `!requests` commands; an extension, see docs/framework.md."""
 
 from arrkit.guard import UNREACHABLE, Guard
-from slimbots import ApiError
 from slimbots.chooser import Chooser, Pick
 from slimbots.limits import require_len
+from slimbots.web import ServiceUnreachable
 
 import approvals
 import seerr_core as core
@@ -11,16 +11,6 @@ import seerr_core as core
 GUARD = Guard(core.SERVICE)
 CHOOSER = Chooser("seerrpick:", "request", lambda item: core.result_title(item)[:80], "request")
 NAME_MAX = 100
-
-
-async def _tell(ctx, text, fallback):
-    """Answers privately; a server without private replies gets the name-free `fallback` in the channel."""
-    try:
-        await ctx.reply_ephemeral(text)
-    except ApiError as err:
-        if err.status not in (404, 405):
-            raise
-        await ctx.reply(fallback)
 
 
 async def seerr_user_for(bot, slimm_user_id):
@@ -64,8 +54,12 @@ async def _file_request(bot, slimm_user_id, item):
         return "you are not linked to a seerr user any more - ask a member who can approve requests to link you."
     try:
         await core.create_request(item, user_id)
-    except core.AuthError:
+    except core.AuthError as err:
+        if err.status == 403:
+            return f"seerr refused **{core.result_title(item)}**: your seerr account may not request this, or has no requests left."
         return "seerr rejected the bot's api key - an admin needs to fix it."
+    except ServiceUnreachable:
+        return f"could not request **{core.result_title(item)}**: seerr is unavailable right now."
     except UNREACHABLE:
         return f"could not request **{core.result_title(item)}**: seerr did not accept it (it may already be requested)."
     return f"requested **{core.result_title(item)}**."
@@ -101,9 +95,9 @@ async def run_pending(ctx):
 
 async def _approver_and_target(ctx, rest):
     """The member a link command names and the text after them, or None after saying what was wrong."""
-    refusal = await approvals.approver_refusal(ctx.bot, ctx.author.id, "link or unlink members")
+    refusal = await approvals.approver_refusal(ctx, "link or unlink members")
     if refusal:
-        await _tell(ctx, refusal, "only approvers can do that.")
+        await ctx.reply_ephemeral(refusal, public_fallback="only approvers can do that.")
         return None
     token, remainder = ((rest or "").split(None, 1) + ["", ""])[:2]
     member = await ctx.bot.space.get_member(token.lstrip("@")) if token else None
@@ -153,7 +147,7 @@ async def run_account(ctx):
         text = "you are not linked, so your requests are filed as the shared default seerr user."
     else:
         text = "you are not linked. Ask a member who can approve requests to link you."
-    await _tell(ctx, text, f"see `{ctx.bot.prefix}request help`.")
+    await ctx.reply_ephemeral(text, public_fallback=f"see `{ctx.bot.prefix}request help`.")
 
 
 def setup(bot):

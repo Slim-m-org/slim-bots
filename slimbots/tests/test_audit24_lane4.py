@@ -5,6 +5,7 @@ import logging
 import sqlite3
 
 from slimbots import Bot, cursor
+from slimbots.position import Position
 from slimbots.authors import AuthorFilter
 from slimbots.catchup import MAX_SYNC_SCOPES
 from slimbots.http import ApiError
@@ -51,6 +52,16 @@ async def test_a_dropped_command_is_logged_and_not_dispatched_by_prefix(caplog):
     await bot.process_message(message("!keep"))
     await bot.process_message(message("@testbot watch"))
     assert ran == ["keep", "watch"]
+
+
+async def test_a_help_that_another_bot_holds_is_no_warning(caplog):
+    for dropped, level in (("help", logging.INFO), ("help, watch", logging.WARNING)):
+        bot, client = make_bot()
+        client.respond_headers("PUT", "/bots/commands", {"x-slimm-dropped-commands": dropped})
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            await bot._register_commands()
+        assert [r.levelno for r in caplog.records if "another bot" in r.message] == [level], dropped
 
 
 async def test_a_reregistration_without_the_header_clears_the_dropped_set():
@@ -134,6 +145,7 @@ def catch_up_bot(tmp_path, client, channels):
     bot.authors = AuthorFilter(client, space=bot.space)
     bot._cursor_conn = sqlite3.connect(str(tmp_path / "c.db"), isolation_level=None)
     cursor.init_table(bot._cursor_conn)
+    bot._position = Position(bot._cursor_conn)
     return bot
 
 
@@ -164,16 +176,16 @@ async def test_a_bot_with_250_visible_channels_finishes_catch_up(tmp_path):
     client.respond("GET", "/channels", [{"id": f"c{i:03}", "name": f"n{i}", "kind": "text"} for i in range(250)])
     await bot.space.refresh_channels()
     await bot._catch_up()
-    assert client.sync_sizes == [200, 50]
+    assert client.sync_sizes == [200, 50, 200, 50]
 
 
 async def test_one_unviewable_configured_channel_is_dropped_not_fatal(tmp_path, caplog):
     client = SyncClient(refuse={"bad": ApiError(403, {"error": "forbidden"})})
     bot = catch_up_bot(tmp_path, client, ["good", "bad"])
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.WARNING):
         await bot._catch_up()
-    assert client.sync_sizes == [1]
-    assert any("bad" in r.message for r in caplog.records if r.levelno == logging.ERROR)
+    assert client.sync_sizes == [2, 1]
+    assert any("bad" in r.message for r in caplog.records if r.levelno == logging.WARNING)
 
 
 async def test_a_transient_bootstrap_failure_still_raises(tmp_path):

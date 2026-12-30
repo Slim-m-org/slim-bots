@@ -1,7 +1,7 @@
 """bot-jellyfin's settings, Jellyfin API client, and post grouping/rendering; see docs/framework.md.
 Never imports `bot` (the entry point) - see "Splitting a bot across files" there for why."""
 
-import sys
+import logging
 import time
 import urllib.parse
 import uuid
@@ -17,7 +17,10 @@ import languages
 import track_prefs
 import tracks
 
+log = logging.getLogger("jellyfin")
+
 MAX_ITEMS_PER_POLL = 500
+MIN_POLL_SECONDS = 15
 PAGE_SIZE = 200
 OVERVIEW_MAX_CHARS = 220
 # Named so a CDN in front of either server can tell this apart from a browser.
@@ -50,6 +53,7 @@ TRANSPORT = None
 STREAM_DEVICE_ID = "slim-bots-jellyfin"
 # Populated once by configure(); a bot script calls it right after building Bot().
 JELLYFIN_URL = ""
+JELLYFIN_ALLOW_HTTP = False
 JELLYFIN_API_KEY = ""
 JELLYFIN_ITEM_TYPES = []
 JELLYFIN_LIBRARY_IDS = []
@@ -117,7 +121,7 @@ def parse_language(value, name):
 
 def configure(bot):
     """Resolves every JELLYFIN_* setting through `bot.setting()`; called once, right after `Bot()` is built."""
-    global JELLYFIN_URL, JELLYFIN_API_KEY, JELLYFIN_ITEM_TYPES, JELLYFIN_LIBRARY_IDS
+    global JELLYFIN_URL, JELLYFIN_API_KEY, JELLYFIN_ALLOW_HTTP, JELLYFIN_ITEM_TYPES, JELLYFIN_LIBRARY_IDS
     global JELLYFIN_POLL_SECONDS, JELLYFIN_BATCH_THRESHOLD, JELLYFIN_LIBRARY_ROUTES, JELLYFIN_EXCLUDE_GENRES
     global JELLYFIN_STREAM_WIDTH, JELLYFIN_STREAM_HEIGHT, JELLYFIN_STREAM_FPS, JELLYFIN_STREAM_MAX_BITRATE
     global JELLYFIN_STREAM_WEBRTC_MAX_BITRATE, JELLYFIN_STREAM_AUDIO_MAX_BITRATE
@@ -126,9 +130,10 @@ def configure(bot):
     global JELLYFIN_DEDUPE_DAYS, JELLYFIN_REANNOUNCE_REPLACED, SUBTITLE_LANGUAGE
     JELLYFIN_URL = (bot.setting("JELLYFIN_URL", required=True) or "").rstrip("/")
     JELLYFIN_API_KEY = bot.setting("JELLYFIN_API_KEY", required=True) or ""
+    JELLYFIN_ALLOW_HTTP = bot.setting("JELLYFIN_ALLOW_HTTP", False, type=bool)
     JELLYFIN_ITEM_TYPES = bot.setting("JELLYFIN_ITEM_TYPES", ["Movie", "Episode"], type=list)
     JELLYFIN_LIBRARY_IDS = bot.setting("JELLYFIN_LIBRARY_IDS", [], type=list)
-    JELLYFIN_POLL_SECONDS = bot.setting("JELLYFIN_POLL_SECONDS", 300, type=int)
+    JELLYFIN_POLL_SECONDS = bot.setting("JELLYFIN_POLL_SECONDS", 300, type=int, minimum=MIN_POLL_SECONDS)
     JELLYFIN_BATCH_THRESHOLD = bot.setting("JELLYFIN_BATCH_THRESHOLD", 3, type=int)
     JELLYFIN_LIBRARY_ROUTES = parse_library_routes(bot.setting("JELLYFIN_LIBRARY_ROUTES", "") or "")
     JELLYFIN_EXCLUDE_GENRES = {g.lower() for g in bot.setting("JELLYFIN_EXCLUDE_GENRES", [], type=list)}
@@ -142,17 +147,25 @@ def configure(bot):
     JELLYFIN_STREAM_VIDEO_ENCODER = parse_choice(
         bot.setting("JELLYFIN_STREAM_VIDEO_ENCODER", ""), VIDEO_ENCODERS, "JELLYFIN_STREAM_VIDEO_ENCODER",
     )
-    JELLYFIN_AUTOPLAY_NEXT = str(bot.setting("JELLYFIN_AUTOPLAY_NEXT", "") or "").lower() in ("1", "true", "yes", "on")
+    JELLYFIN_AUTOPLAY_NEXT = bot.setting("JELLYFIN_AUTOPLAY_NEXT", False, type=bool)
     JELLYFIN_NEXT_WAIT_SECONDS = bot.setting("JELLYFIN_NEXT_WAIT_SECONDS", 180, type=int)
     JELLYFIN_DIRECT_URL = (bot.setting("JELLYFIN_DIRECT_URL", "") or "").rstrip("/")
     SUBTITLE_LANGUAGE = parse_language(bot.setting("JELLYFIN_SUBTITLE_LANGUAGE", "en"), "JELLYFIN_SUBTITLE_LANGUAGE")
     JELLYFIN_DEDUPE_DAYS = bot.setting("JELLYFIN_DEDUPE_DAYS", 7, type=int)
-    JELLYFIN_REANNOUNCE_REPLACED = str(bot.setting("JELLYFIN_REANNOUNCE_REPLACED", "") or "").lower() in ("1", "true", "yes", "on")
+    JELLYFIN_REANNOUNCE_REPLACED = bot.setting("JELLYFIN_REANNOUNCE_REPLACED", False, type=bool)
 
 
 def check_jellyfin_config():
-    """A plaintext, non-loopback JELLYFIN_URL leaks the API key; presence is `bot.setting`'s job, not this one's."""
-    return jellyfin_api.url_problem(JELLYFIN_URL)
+    """A plaintext JELLYFIN_URL leaks the API key outside your own network; presence is `bot.setting`'s job, not this one's."""
+    return jellyfin_api.url_problem(JELLYFIN_URL, allow_http=JELLYFIN_ALLOW_HTTP)
+
+
+def channel_problem(bot):
+    """More than one channel names no default, which only works when every library read has a channel of its own."""
+    every_library_routed = JELLYFIN_LIBRARY_IDS and all(JELLYFIN_LIBRARY_ROUTES.get(i) for i in JELLYFIN_LIBRARY_IDS)
+    if not bot.channels or bot.channel or every_library_routed:
+        return None
+    return f"SLIMM_CHANNELS must be the one channel new items go to, and it names {len(bot.channels)} (or list every library in JELLYFIN_LIBRARY_IDS and in JELLYFIN_LIBRARY_ROUTES)"
 
 
 def target_channel(bot, library_id):
@@ -185,7 +198,7 @@ async def jf_get_bytes(path):
     try:
         return await service().get_bytes(path)
     except ServiceError as err:
-        print(f"jellyfin GET {path.split('?')[0]} failed: {type(err).__name__}: {err}", file=sys.stderr)
+        log.warning("jellyfin GET %s failed: %s: %s", path.split("?")[0], type(err).__name__, err)
         return None
 
 

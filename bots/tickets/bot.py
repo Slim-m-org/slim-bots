@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Tickets: a button opens a private channel for one member and staff, who claim and close it; see README.md."""
 
+import contextlib
 import logging
 import uuid
 
 from slimbots import ApiError, Bot, Button, Permissions, rows, style
 from slimbots.hidden_chars import has_hidden_char
-from slimbots.http import is_token_revoked
+from slimbots.http import is_not_found, is_token_revoked
 from slimbots.mentions import written_mentions
 
 import ticketdb
@@ -42,6 +43,9 @@ async def is_staff(user_id):
     member = await find_member(user_id)
     if member is None:
         return False
+    if bot.space.roles_readable is False:
+        with contextlib.suppress(ApiError):
+            await bot.space.refresh_permissions(member)
     role_id = staff_role_id()
     return member.has_permission(Permissions.MANAGE_SERVER) or (role_id is not None and role_id in member.role_ids)
 
@@ -90,7 +94,7 @@ async def ticket_transcript(ctx, number: int, page: int = 1):
     pages = max(1, -(-len(body) // PAGE_SIZE))
     page = min(max(page, 1), pages)
     start = (page - 1) * PAGE_SIZE
-    note = " (cut at the size limit when saved)" if truncated else ""
+    note = " (parts were cut when it was saved)" if truncated else ""
     head = f"ticket {number} from {opener}, page {page} of {pages}{note}"
     await ctx.reply_ephemeral(f"{head}\n{body[start:start + PAGE_SIZE] or '(empty)'}")
 
@@ -154,7 +158,7 @@ async def open_ticket(interaction):
     except ApiError as err:
         await bot.store.run(ticketdb.release, number)
         log.warning("could not open ticket %s: %s", number, err)
-        await interaction.reply_ephemeral("could not open a ticket: the bot needs Manage Channels and Manage Roles. tell an admin.")
+        await interaction.reply_ephemeral(no_channel_text(err))
         return
     try:
         text = await opening_message(number, interaction.user_id, role_id)
@@ -167,6 +171,13 @@ async def open_ticket(interaction):
         return
     await bot.store.run(ticketdb.activate, number, channel["id"])
     await interaction.reply_ephemeral(f"Your ticket is open: <#{channel['id']}>")
+
+
+def no_channel_text(err):
+    """What the presser reads when the server let the bot make no private channel."""
+    if isinstance(err.body, dict) and err.body.get("code") == "role_hierarchy":
+        return "could not open a ticket: the staff role is not below the bot's own role. tell an admin to move it below in Settings, Roles."
+    return "could not open a ticket: the bot needs Manage Channels and Manage Roles. tell an admin."
 
 
 async def forget_deleted_channel(user_id):
@@ -200,7 +211,7 @@ async def delete_channel(channel_id, number):
         if is_token_revoked(err):
             raise
         log.warning("the channel of ticket %s was not deleted: %s", number, err)
-        return err.status == 404 and err.reason is not None
+        return is_not_found(err)
     return True
 
 
@@ -260,8 +271,8 @@ async def close_ticket(interaction):
         return
     number = found[0]
     try:
-        messages = await fetch_history(interaction.channel_id)
-        body, truncated = ticketdb.build_transcript(messages, MAX_TRANSCRIPT)
+        messages, older_missing = await fetch_history(interaction.channel_id)
+        body, truncated = ticketdb.build_transcript(messages, MAX_TRANSCRIPT, older_missing=older_missing)
         await bot.store.run(ticketdb.finish_close, number, interaction.user_id, body, truncated)
     except ApiError as err:
         await bot.store.run(ticketdb.abort_close, number)
@@ -285,6 +296,7 @@ async def delete_closed_channel(interaction):
 
 
 async def fetch_history(channel_id):
+    """The newest messages, and True when older ones were left unread."""
     collected = []
     before = None
     for _ in range(MAX_HISTORY_PAGES):
@@ -292,9 +304,9 @@ async def fetch_history(channel_id):
         page = await bot.client.call("GET", f"/channels/{channel_id}/messages", params=params)
         collected.extend(page)
         if len(page) < HISTORY_PAGE:
-            break
+            return collected, False
         before = min(m["seq"] for m in page)
-    return collected
+    return collected, True
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-import sys
+import logging
 
 import httpx
 
@@ -16,6 +16,8 @@ AGAIN_SECONDS = 120  # for a track that was ready moments ago, so it is mostly t
 RETRY_SECONDS = 5
 # A proxy that stops waiting, or a Jellyfin restarting, says nothing about the track, so it is asked for again.
 TRY_AGAIN = (502, 503, 504, 524)
+
+log = logging.getLogger("jellyfin")
 
 
 def needs_preparation(stream):
@@ -44,7 +46,7 @@ async def prepare(item_id, stream, seconds=None):
                 except httpx.TransportError as err:
                     problem = f"{type(err).__name__}: {err}"
                 if last is None:
-                    print(f"jellyfin subtitle request failed, asking again: {problem}", file=sys.stderr)
+                    log.warning("jellyfin subtitle request failed, asking again: %s", problem)
                 last = problem
                 await asyncio.sleep(RETRY_SECONDS)
     except TimeoutError:
@@ -132,7 +134,7 @@ class CaptionPrep:
         if problem is None:
             self._ready.add(key)
         else:
-            print(f"jellyfin could not prepare {tracks.label(stream)!r} subtitles for {session.title!r}: {problem}", file=sys.stderr)
+            log.warning("jellyfin could not prepare the subtitles: %s", problem)
             if key == self._key():
                 self._give_up(stream)
         if key not in self._awaited:

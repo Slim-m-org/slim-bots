@@ -2,12 +2,13 @@
 """The per-command log line, the public ack, the logged exception and the time cap; run directly: python3 test_runs.py."""
 
 import asyncio
-import contextlib
 import io
 import json
 import os
 import sys
 import time
+import unittest
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -21,10 +22,9 @@ from slimbots.testing import run_module_tests  # noqa: E402
 
 
 def lines_for(rig, text, **kw):
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
+    with unittest.TestCase().assertLogs("draw", "INFO") as seen:
         rig.say(text, **kw)
-    return [line for line in out.getvalue().splitlines() if line.startswith("draw ")]
+    return seen.output
 
 
 def rig_with(planner):
@@ -34,15 +34,14 @@ def rig_with(planner):
     return rig
 
 
-def test_a_drawing_logs_one_line_with_command_channel_outcome_source_stages_and_a_short_prompt():
+def test_a_drawing_logs_one_line_with_command_channel_outcome_and_stages_and_not_the_words_typed():
     rig = rig_with(FakePlanner())
     long_prompt = "a cat " + "x" * 100
     (line,) = lines_for(rig, f"!draw {long_prompt}")
-    assert line.startswith("draw command=draw channel=c-voice outcome=\"drew 3\"")
+    assert line.startswith("INFO:draw:command=draw channel=c-voice outcome=\"drew 3\"")
     for stage in ("canvas=", "model=", "place=", "total="):
         assert stage in line
-    prompt = json.loads(line.split("prompt=", 1)[1])
-    assert len(prompt) == runlog.PROMPT_CHARS and prompt.startswith("a cat x")
+    assert "a cat" not in line and "xxx" not in line
 
 
 def test_each_refusal_logs_its_outcome():
@@ -163,7 +162,7 @@ def test_an_unexpected_exception_is_logged_with_a_traceback_and_the_invoker_is_t
         lines = lines_for(rig, "!draw a cat")
     finally:
         draw.place_all = original
-    assert any("traceback" in line and "RuntimeError: kaboom" in line for line in lines) or any("RuntimeError" in line for line in lines)
+    assert "Traceback" in lines[0] and "RuntimeError: kaboom" in lines[0]
     assert 'outcome="error RuntimeError"' in lines[-1]
     assert "something went wrong drawing that (RuntimeError)" in rig.client.ephemerals[-1]["content"]
     assert "c-voice" not in draw.busy
@@ -191,14 +190,15 @@ def test_the_ack_defuses_mentions():
     assert "@everyone" not in rig.client.sent[0]["content"]
 
 
-def test_the_log_line_is_emitted_once_and_never_holds_more_than_the_prompt_limit():
-    out = []
-    log = runlog.RunLog("draw", "c1", "p" * 200, emit=lambda text, flush=False: out.append(text))
-    with log.stage("model"):
-        pass
-    log.done("drew 5")
-    log.done("later")
-    assert len(out) == 1 and "model=" in out[0] and len(json.loads(out[0].split("prompt=", 1)[1])) == 60
+def test_the_log_line_is_emitted_once():
+    log = runlog.RunLog("draw", "c1")
+    with unittest.TestCase().assertLogs("draw", "INFO") as seen:
+        with log.stage("model"):
+            pass
+        log.done("drew 5")
+        log.done("later")
+    (line,) = seen.output
+    assert "model=" in line
 
 
 def test_the_time_cap_places_what_the_model_has_and_stops_asking():
@@ -239,6 +239,32 @@ def test_the_request_timeout_reaches_the_sdk_client_and_defaults_to_90_seconds()
     assert ai.AnthropicPlanner("k", "m", 100).request_timeout == 90
     chosen = ai.make_planner(api_key="k", model="m", max_tokens=100, local_url=None, local_model=None, local_key="", request_timeout=45)
     assert chosen.request_timeout == 45
+
+
+def test_two_pictures_at_once_are_opened_one_after_the_other():
+    base.Rig()
+    held = []
+
+    async def answer(*_args, **_options):
+        return None
+
+    ctx = SimpleNamespace(message={}, reply_ephemeral=answer)
+
+    def build(data, free, face):
+        held.append("in")
+        time.sleep(0.05)
+        held.append("out")
+        return []
+
+    async def both():
+        jobs = [
+            draw._picture_job(ctx, "a cat", "c-voice", "Voice", runlog.RunLog("photo", "c-voice"), build, "{count}", focus="none")
+            for _ in range(2)
+        ]
+        await asyncio.gather(*jobs)
+
+    asyncio.run(both())
+    assert held == ["in", "out", "in", "out"]
 
 
 if __name__ == "__main__":

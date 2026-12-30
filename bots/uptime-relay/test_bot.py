@@ -374,7 +374,7 @@ def test_a_member_without_the_operator_role_cannot_acknowledge_or_silence():
 
 def test_a_member_with_manage_server_may_acknowledge_without_the_role():
     client = setup()
-    relay_bot.bot.space.members["u-2"]._base_permissions = Permissions.MANAGE_SERVER
+    client.respond("GET", "/members/u-2/permissions", {"permissions": Permissions.MANAGE_SERVER})
     handle(DOWN, now=1_000_000)
     allow_edits(client)
     [ack_id, _] = button_ids(client.sent[-1]["components"])
@@ -390,6 +390,128 @@ def test_with_no_operator_role_configured_only_manage_server_may_press():
     [ack_id, _] = button_ids(client.sent[-1]["components"])
     press(ack_id)
     assert "operator" in client.ephemerals[-1]["content"]
+
+
+def silenced_outage(client):
+    """One alert, silenced, recovered, and down again while the silence still holds."""
+    now = int(relay_bot.time.time())
+    handle(DOWN, now=now)
+    allow_edits(client)
+    [_, silence_id] = button_ids(client.sent[-1]["components"])
+    press(silence_id)
+    handle(UP, now=now + 1)
+    handle(DOWN, now=now + 60)
+    assert len(client.sent) == 1
+    return now
+
+
+def after_the_silence(now):
+    real = relay_bot.time.time
+    relay_bot.time.time = lambda: now + relay_bot.SILENCE_SECONDS + 1
+    try:
+        retry()
+    finally:
+        relay_bot.time.time = real
+
+
+def test_an_outage_that_starts_in_a_silence_is_announced_when_it_ends():
+    client = setup()
+    now = silenced_outage(client)
+    handle(DOWN, now=now + 120)
+    retry()
+    assert len(client.sent) == 1, "still silenced"
+    after_the_silence(now)
+    assert len(client.sent) == 2
+    assert client.sent[-1]["content"].startswith("DOWN - Jellyfin") and "2 alerts" in client.sent[-1]["content"]
+    after_the_silence(now)
+    assert len(client.sent) == 2, "announced once"
+
+
+def test_an_outage_that_starts_and_ends_in_a_silence_stays_quiet():
+    client = setup()
+    now = silenced_outage(client)
+    handle(UP, now=now + 120)
+    after_the_silence(now)
+    assert len(client.sent) == 1
+    assert stored(DOWN.key) is None
+
+
+def without_role_read(client, user_id, bits):
+    relay_bot.bot.space.roles = {}
+    relay_bot.bot.space.roles_readable = False
+    client.respond("GET", f"/members/{user_id}/permissions", {"user_id": user_id, "permissions": int(bits)})
+
+
+def test_a_silence_that_is_over_is_not_kept():
+    client = setup()
+    now = silenced_outage(client)
+    after_the_silence(now)
+    assert asyncio.run(relay_bot.bot.store.run(lambda conn: conn.execute("SELECT * FROM silences").fetchall())) == []
+
+
+def test_without_manage_roles_a_manager_may_still_acknowledge():
+    client = setup()
+    handle(DOWN, now=1_000_000)
+    allow_edits(client)
+    [ack_id, _] = button_ids(client.sent[-1]["components"])
+    without_role_read(client, "u-2", Permissions.MANAGE_SERVER)
+    press(ack_id, user_id="u-2")
+    assert "acknowledged by Ana" in edits(client)[-1]
+
+
+def test_without_manage_roles_the_operator_role_is_known_by_name_or_id():
+    for configured, profile in (("ops", {"role_ids": ["r-ops"], "roles": ["Ops"]}), ("r-ops", {"role_ids": ["r-ops"]})):
+        client = setup()
+        relay_bot.OPERATOR_ROLE = configured
+        handle(DOWN, now=1_000_000)
+        allow_edits(client)
+        [ack_id, _] = button_ids(client.sent[-1]["components"])
+        without_role_read(client, "u-1", 0)
+        relay_bot.bot.space.members["u-1"] = relay_bot.bot.space._make_member({**PEOPLE["u-1"], **profile})
+        press(ack_id)
+        assert "acknowledged by Sam" in edits(client)[-1], configured
+        without_role_read(client, "u-2", 0)
+        press(ack_id, user_id="u-2")
+        assert "operator" in client.ephemerals[-1]["content"]
+
+
+def test_an_alert_shows_only_scheme_host_and_path_of_an_address():
+    client = setup()
+    body = {
+        "monitor": {"name": "NAS", "url": "https://admin:hunter2@nas.lan:8443/status?apikey=abc#top"},
+        "heartbeat": {"status": 0, "msg": "timeout on https://admin:hunter2@nas.lan/x?apikey=abc"},
+    }
+    deliver(relay.parse("kuma", body))
+    content = client.sent[-1]["content"]
+    assert "https://nas.lan:8443/status" in content and "https://nas.lan/x" in content
+    assert "hunter2" not in content and "apikey" not in content and "admin" not in content
+
+
+def test_a_bare_scheme_is_not_shown_as_an_address():
+    client = setup()
+    deliver(relay.parse("kuma", {"monitor": {"name": "Router", "url": "https://"}, "heartbeat": {"status": 0, "msg": "no ping"}}))
+    assert "https" not in client.sent[-1]["content"]
+
+
+def test_an_address_stored_by_an_earlier_version_is_shortened_too():
+    row = {"service": "NAS", "source": "kuma", "message": "", "since": 0, "repeats": 0, "acked_by": None, "url": "http://u:p@nas/x?k=1"}
+    assert relay_bot.render(row).endswith("http://nas/x")
+
+
+def test_a_kuma_test_or_certificate_notice_is_posted():
+    client = setup()
+    body = {"monitor": None, "heartbeat": None, "msg": "[NAS][https://nas.lan?k=1] Certificate will expire in 7 days @everyone"}
+    assert deliver(relay.parse("kuma", body)) is True
+    assert client.sent[-1]["content"] == "NOTICE (kuma) - [NAS][https://nas.lan] Certificate will expire in 7 days \\@everyone"
+    assert stored("kuma:notice") is None
+
+
+def test_a_proxy_404_keeps_the_alert_open_and_retries():
+    client = setup()
+    deliver([DOWN])
+    client.respond("PATCH", f"{MESSAGES}/{client.sent[-1]['id']}", ApiError(404, "404 page not found"))
+    assert deliver([UP]) is False
+    assert len(client.sent) == 1 and stored(DOWN.key) is not None
 
 
 if __name__ == "__main__":

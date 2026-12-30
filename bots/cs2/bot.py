@@ -28,9 +28,9 @@ bot = Bot(prefix="!", default_data_path="cs2.db", store_migrate=init_db)
 STEAM_API_KEY = bot.setting("STEAM_API_KEY")
 ANNOUNCE_CHANNEL = bot.setting("CS2_CHANNEL")
 LFG_ROLE = bot.setting("CS2_ROLE")
-LFG_MIN = max(bot.setting("CS2_LFG_MIN", 3, type=int), 1)
+LFG_MIN = bot.setting("CS2_LFG_MIN", 3, type=int, minimum=1)
 SERVER = bot.setting("CS2_SERVER")
-POLL_SECONDS = max(bot.setting("CS2_POLL", 90, type=int), 60)
+POLL_SECONDS = bot.setting("CS2_POLL", 90, type=int, minimum=60)
 
 get = steam.http_get
 query_server = steam.query_server
@@ -94,15 +94,18 @@ def steam_id_from(text):
 
 
 async def summaries(players):
-    return await asyncio.to_thread(steam.player_summaries, get, STEAM_API_KEY, [p[1] for p in players])
+    return await steam.player_summaries(get, STEAM_API_KEY, [p[1] for p in players])
 
 
-async def name_of(user_id):
+async def name_of(user_id, *, ping=True):
+    """The member as a mention, or with `ping` off as their name alone."""
     try:
         member = await bot.space.find_member(user_id)
     except ApiError:
         return "someone"
-    return member.mention() if member else "someone"
+    if member is None:
+        return "someone"
+    return member.mention() if ping else escape_mentions(member.display_name)
 
 
 async def mention_or_forget(user_id):
@@ -147,8 +150,8 @@ async def cs2_link(ctx, who: str = ""):
         await reply(ctx, f"{MAX_LINKED} members are linked already.")
         return
     try:
-        steam_id = wanted if steam.is_steam_id(wanted) else await asyncio.to_thread(steam.resolve_vanity, get, STEAM_API_KEY, wanted[:64])
-        found = await asyncio.to_thread(steam.player_summaries, get, STEAM_API_KEY, [steam_id]) if steam_id else {}
+        steam_id = wanted if steam.is_steam_id(wanted) else await steam.resolve_vanity(get, STEAM_API_KEY, wanted[:64])
+        found = await steam.player_summaries(get, STEAM_API_KEY, [steam_id]) if steam_id else {}
     except steam.SteamError as err:
         await reply(ctx, f"I could not check that with Steam: {err}.")
         return
@@ -231,11 +234,13 @@ async def ping_free_players(ctx, note):
     if len(free) < LFG_MIN:
         await reply(ctx, f"only {len(free)} linked member{'s are' if len(free) != 1 else ' is'} online and free right now; I ping at {LFG_MIN}.")
         return False
-    asked = [await name_of(u) for u in free]
-    mentions = " ".join(asked)
-    lead = f"@[{LFG_ROLE}]" if LFG_ROLE else mentions
+    ping = not LFG_ROLE
+    asked = [await name_of(u, ping=ping) for u in free]
+    author = ctx.author.mention() if ping else escape_mentions(ctx.author.display_name)
+    mentions = [author, *asked] if ping else [f"@[{LFG_ROLE}]"]
+    lead = " ".join(asked) if ping else mentions[0]
     extra = f" - {escape_mentions(note.strip()[:MAX_NOTE])}" if note.strip() else ""
-    await ctx.reply(f"{lead} {ctx.author.mention()} wants a CS2 game{extra}. Free now: {mentions}", mentions=[lead, ctx.author.mention(), *asked])
+    await ctx.reply(f"{lead} {author} wants a CS2 game{extra}. Free now: {' '.join(asked)}", mentions=mentions)
     return True
 
 
@@ -250,7 +255,7 @@ async def cs2_server(ctx):
     except (steam.SteamError, ValueError) as err:
         await reply(ctx, f"the server did not answer: {err}.")
         return
-    await ctx.reply(f"{info['name']}: {info['players']}/{info['max_players']} players on {info['map']}.")
+    await ctx.reply(f"{info['name']}: {max(info['players'] - info['bots'], 0)}/{info['max_players']} players on {info['map']}.")
 
 
 async def announce(players, found):
@@ -275,9 +280,7 @@ async def poll():
     try:
         await announce(players, await summaries(players))
     except steam.SteamError as err:
-        print(f"cs2: Steam poll failed: {err}")
-    except ApiError as err:
-        print(f"cs2: the announcement channel refused a post (http {err.status})")
+        bot.log.warning("could not ask Steam who plays: %s", err)
 
 
 if __name__ == "__main__":

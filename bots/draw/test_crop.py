@@ -5,6 +5,7 @@ import contextlib
 import io
 import os
 import sys
+import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -128,10 +129,9 @@ def rig_for_crop():
 
 
 def run_photo(rig, text="!draw photo a cat"):
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
+    with unittest.TestCase().assertLogs("draw", "INFO") as seen:
         rig.say(text)
-    return [line for line in out.getvalue().splitlines() if line.startswith("draw ")][-1]
+    return seen.output[-1]
 
 
 

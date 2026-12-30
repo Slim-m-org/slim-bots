@@ -4,21 +4,26 @@ import asyncio
 import hashlib
 import hmac
 import json
-import sys
+import logging
+import re
 import urllib.parse
 from dataclasses import dataclass
 
 from slimbots.text import clip, one_line
 
+log = logging.getLogger("uptime-relay")
+
 MAX_BODY = 64 * 1024
 MAX_HEADER_LINES = 64
 SOURCES = ("kuma", "grafana", "healthchecks", "generic")
 INSTANCE_LABELS = ("instance", "host", "hostname", "pod", "job", "service")
+_ADDRESS = re.compile(r"[a-z][a-z0-9+.-]*://\S+", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
 class Alert:
-    """`ident` tells apart alerts that share a shown name; `former` is the name an alert was keyed by before `ident` existed."""
+    """`ident` tells apart alerts that share a shown name; `former` is the name an alert was keyed by before `ident` existed.
+    One with no `service` is a plain notice to post, not an outage."""
 
     source: str
     service: str
@@ -41,8 +46,31 @@ class BadPayload(ValueError):
     """The body could not be read as the source it was posted to."""
 
 
+def short_address(url):
+    """`url` as scheme, host, port and path; None when it names no host."""
+    if not isinstance(url, str):
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url.strip())
+        if not parts.hostname:
+            return None
+    except ValueError:
+        return None
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1], parts.path, "", ""))
+
+
+def _shorten(match):
+    address = match[0].rstrip("])>}.,;:\"'")
+    return (short_address(address) or "") + match[0][len(address) :]
+
+
+def short_addresses(text):
+    """`text` with every address in it cut to what `short_address` keeps."""
+    return _ADDRESS.sub(_shorten, text)
+
+
 def _text(value, limit=300):
-    return clip(one_line(value), limit)
+    return clip(short_addresses(one_line(value)), limit)
 
 
 def parse(source, payload):
@@ -53,9 +81,12 @@ def parse(source, payload):
         monitor = payload.get("monitor") or {}
         beat = payload.get("heartbeat") or {}
         name = monitor.get("name") or payload.get("name")
+        # Kuma's Test button and its certificate warnings send a message and nothing else.
+        if payload.get("monitor") is None and payload.get("heartbeat") is None and payload.get("msg"):
+            return [Alert("kuma", "", False, _text(payload["msg"]), ident="notice")]
         if not name or "status" not in beat:
             raise BadPayload("an Uptime Kuma body needs monitor.name and heartbeat.status")
-        return [Alert("kuma", _text(name, 80), beat["status"] == 0, _text(beat.get("msg") or payload.get("msg")), monitor.get("url"))]
+        return [Alert("kuma", _text(name, 80), beat["status"] == 0, _text(beat.get("msg") or payload.get("msg")), short_address(monitor.get("url")))]
     if source == "grafana":
         alerts = payload.get("alerts")
         found = [_grafana_alert(item, payload) for item in alerts if isinstance(item, dict)] if isinstance(alerts, list) else []
@@ -67,7 +98,7 @@ def parse(source, payload):
         status = str(payload.get("status", "")).lower()
         if not name or status not in ("down", "up"):
             raise BadPayload('this body needs a name and a status of "down" or "up"')
-        return [Alert(source, _text(name, 80), status == "down", _text(payload.get("message") or payload.get("msg")), payload.get("url"))]
+        return [Alert(source, _text(name, 80), status == "down", _text(payload.get("message") or payload.get("msg")), short_address(payload.get("url")))]
     raise BadPayload(f"unknown source {source!r}")
 
 
@@ -82,7 +113,7 @@ def _grafana_alert(item, payload):
         fingerprint = hashlib.sha256(json.dumps(labels, sort_keys=True, default=str).encode()).hexdigest()[:16]
     return Alert(
         "grafana", _text(f"{name} on {where}", 120) if where else name, item.get("status", payload.get("status")) == "firing",
-        _text(notes.get("summary") or notes.get("description") or payload.get("message")), item.get("generatorURL"),
+        _text(notes.get("summary") or notes.get("description") or payload.get("message")), short_address(item.get("generatorURL")),
         ident=f"fp:{fingerprint}", former=name,
     )
 
@@ -131,7 +162,7 @@ async def _deliver(on_alerts, alerts):
     try:
         delivered = await on_alerts(alerts)
     except Exception as err:
-        print(f"{type(err).__name__} handing over {len(alerts)} alert(s): {err}", file=sys.stderr)
+        log.error("could not hand over %d alert(s)", len(alerts), exc_info=err)
         return 503
     return 503 if delivered is False else 204
 

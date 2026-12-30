@@ -15,6 +15,7 @@ python3 bot.py
 
 `ffmpeg` must be on `PATH`: it decodes whatever the source serves to raw PCM, and the bot pushes that into LiveKit at the room's own pace.
 `JELLYFIN_URL` and `JELLYFIN_API_KEY` are optional, and must be set together.
+`JELLYFIN_ALLOW_HTTP=1` allows a plaintext `http` address in your own network; a public host always needs https.
 Without them the bot only plays direct stream URLs.
 
 Built on the `slimbots` `Bot` framework, see `../../docs/framework.md`.
@@ -28,6 +29,7 @@ Set `SLIMM_PREFIX=!` if it runs alone, or address it as `@<its username> play ..
 
 - `~play <song or url>` - a name searches the Jellyfin music library and plays the first match, an `http(s)` URL is played directly.
   If a call already has music playing, the track is queued.
+  `~play` with nothing after it resumes a paused track.
 - `~queue` (`~q`) - the current track and the next ten.
 - `~skip` - ends the current track and drops its queued audio, so the next one starts at once; the rest of the queue carries on.
 - `~pause` / `~resume` - the track keeps about a tenth of a second queued in the call, so a pause is heard almost at once.

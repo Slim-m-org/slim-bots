@@ -19,7 +19,6 @@ OFFSET = (SIDE - 24 * SCALE) // 2
 ICONS = {
     "_template": ("bot", "#64748b"),
     "cs2": ("crosshair", "#9b6a2f"),
-    "cs2-1v1": ("swords", "#963c22"),
     "draw": ("brush", "#a8479c"),
     "events": ("calendar-days", "#4f56c4"),
     "homelab": ("house", "#1f6f54"),

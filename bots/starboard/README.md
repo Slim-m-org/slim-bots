@@ -3,9 +3,9 @@
 A slim-m bot: when a message collects enough of one reaction, it is reposted to a highlights channel with a link back.
 Once a week it posts a digest of the top highlights.
 
-Needs `slim-m>=0.13.0` (`slimbots.text`, `Space.channel_label`; `AsyncClient.get_message` and `Channel.restricted` arrived in 0.9.0), so do not deploy it before 0.13.0 is on PyPI.
+Needs `slim-m>=0.32.0`.
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
-It uses `on_raw_message`, `on_reactions_changed`, `on_message_edited`, `on_message_deleted` and `on_ready`, and keeps its state in its own sqlite file (`SLIMM_DB_PATH`, default `starboard.db`).
+It uses `on_reactions_changed`, `on_message_edited`, `on_message_deleted` and `on_ready`, and keeps its state in its own sqlite file (`SLIMM_DB_PATH`, default `starboard.db`): ids, counts and times, never a message's text.
 
 ```bash
 pip install -r requirements.txt
@@ -45,14 +45,15 @@ The weekly digest quotes several members in one post and is not covered by block
 - `STARBOARD_THRESHOLD` (default `3`) - how many of that reaction a message needs.
 - `STARBOARD_DIGEST_DAYS` (default `7`) - days between digests; `0` turns the digest off.
 - `STARBOARD_DIGEST_TOP` (default `5`) - how many highlights a digest lists.
-- `STARBOARD_LINK_TEMPLATE` (default `$SLIMM_URL/channels/{channel_id}/m/{message_id}`) - the link in a highlight; `{channel_id}` and `{message_id}` are filled in.
-  Set it when the web client is served under another path (for example behind `/app`).
-- `STARBOARD_SEEN_RETENTION_DAYS` (default `14`) - how long a message the bot has seen stays eligible to be starred.
+- `STARBOARD_LINK_TEMPLATE` (default empty) - replaces the link in a highlight; `{channel_id}` and `{message_id}` are filled in.
+  Empty, the link is the app's own `slimm://message?...` link, which opens the message inside the app on every platform.
+  That link names `SLIMM_URL`, so a bot that reaches the server under another address than its members do needs this setting instead.
+- `STARBOARD_SEEN_RETENTION_DAYS` (default `14`) - how far back highlights are compared with their originals after a reconnect.
 
 ## How it behaves
 
-- A message the bot did not see live (posted while it was down, or older than `STARBOARD_SEEN_RETENTION_DAYS`) is fetched by id when it reaches the threshold.
-  If the fetch fails, it is skipped and the log says why.
+- A message is read from the server when it reaches the threshold, however old it is; if that fails it is skipped and the log says why.
+  Text cached by an earlier version is erased from the database file at the first start.
 - The bot's own messages, other bots' messages and webhook messages are never mirrored.
 - A highlight is posted once per original.
   Its id is derived from the original message id, so a crash between posting and saving reposts under the same id and the server drops the duplicate.
@@ -60,10 +61,11 @@ The weekly digest quotes several members in one post and is not covered by block
   A highlight is not removed when the count later drops below the threshold.
 - Editing the original updates the quote.
   Deleting the original deletes the highlight and forgets it.
-  The deleted text is dropped from the bot's store right away; if deleting the highlight fails, the hourly pass tries again until it is gone.
+  Its line in a digest that already went out is replaced with `(removed)`; a digest posted by an earlier version cannot be changed this way.
+  If deleting the highlight or changing the digest fails, the hourly pass tries again.
 - Edits and deletes made while the bot was disconnected are not replayed, so on every (re)connect it reads back the originals of up to 40 highlights (one burst of the server's read budget) starred in the last `STARBOARD_SEEN_RETENTION_DAYS` and applies what changed.
   An original the server no longer returns (deleted, or no longer visible to the bot) has its highlight deleted.
-- The digest lists the top highlights starred since the last digest, by count.
+- The digest lists the top highlights starred since the last digest, by count, reading each original as it composes, so a deleted one is left out.
 - A digest that cannot be sent (a deleted channel, a lost permission) is logged and tried again on the next hourly pass; highlighting and pruning carry on, and only a revoked token stops the bot.
   The first run only starts the clock, and a week with no highlights posts nothing.
 

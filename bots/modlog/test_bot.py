@@ -25,6 +25,7 @@ def setup():
     modlog._role_names.clear()
     modlog._open_gap_notice = None
     modlog._last_notice_at = None
+    modlog._seq_before_connect = None
     modlog._role_bits.clear()
     modlog.bot.moderation_head = None
     modlog.MODERATION_SETTLE_SECONDS = 0
@@ -62,7 +63,7 @@ def test_member_timeout_is_logged():
     dispatch_frame({"type": "member.timeout", "user_id": "u1", "until": 9999999999000})
     assert last_embed(client)["title"] == "Member timed out"
     assert field_values(client)["Member"] == "Nick (@nick)"
-    assert field_values(client)["Until"].startswith("until 2286-")
+    assert field_values(client)["Until"].startswith("2286-")
 
 
 def test_member_timeout_lifted_is_logged():
@@ -92,7 +93,7 @@ def test_member_restored_is_logged():
 def test_an_unknown_member_is_never_shown_as_an_id():
     client = setup()
     gone = "0190aaaa-0000-7000-8000-000000000001"
-    client.respond("GET", f"/users/{gone}", ApiError(404, "not found"))
+    client.respond("GET", f"/users/{gone}", ApiError(404, {"error": "not found"}))
     dispatch_frame({"type": "member.removed", "user_id": gone})
     assert field_values(client) == {"Member": "Unknown member"}
 
@@ -235,7 +236,7 @@ def test_permission_diff_names_what_was_added_and_removed():
 
 
 def test_every_server_permission_bit_has_a_label():
-    assert sorted(render.PERMISSION_LABELS) == list(range(20))
+    assert sorted(render.PERMISSION_LABELS) == list(range(24))
 
 
 def test_colour_names_follow_the_client_palette():
@@ -522,7 +523,7 @@ def test_a_head_ahead_on_an_unchanged_build_logs_a_plain_gap_marker():
     assert restart_gap_count() == 0
     assert stored_moderation_seq() == (200,)
     kinds = modlog.bot.store.connection.execute("SELECT kind, text FROM events WHERE kind = 'gap'").fetchall()
-    assert len(kinds) == 1 and "unchanged server build" in kinds[0][1]
+    assert len(kinds) == 1 and "may have been missed" in kinds[0][1]
 
 
 def test_a_head_ahead_after_the_build_changed_is_a_restart_gap():
@@ -533,7 +534,7 @@ def test_a_head_ahead_after_the_build_changed_is_a_restart_gap():
     assert moderation_gap_count() == 1
     assert restart_gap_count() == 1
     text = modlog.bot.store.connection.execute("SELECT text FROM events WHERE kind = 'gap'").fetchone()[0]
-    assert text == "server restarted, events may have been missed"
+    assert text == "the server version changed, events may have been missed"
     assert stored_build() == "0.77.0+push"
 
 
@@ -644,8 +645,8 @@ def test_modlog_gaps_mentions_a_cursor_gap_with_no_reconnect_gap():
     ready_in_one_loop((200, "0.76.0"), (300, "0.77.0"))
     process(client, message("u1", "!modlog gaps"))
     reply = client.sent[-1]["content"]
-    assert "ahead of this log 1 time(s) on an unchanged server build" in reply
-    assert "1 more time(s) it was ahead after the server restarted" in reply
+    assert "ahead of this log 1 time(s) with no new server version" in reply
+    assert "1 more time(s) it was ahead after the server version changed" in reply
 
 
 def test_another_bot_is_ignored_by_default():
@@ -658,6 +659,138 @@ def test_another_bot_is_ignored_by_default():
     asyncio.run(modlog.bot.space.refresh_members())
     process(client, message("bot-2", "!modlog stats"))
     assert client.sent == []
+
+
+def beat(connected):
+    modlog.bot._gateway = object() if connected else None
+    try:
+        asyncio.run(modlog.heartbeat())
+    finally:
+        modlog.bot._gateway = None
+
+
+class clocks:
+    """Both clocks under test control: `wall` can jump, `steady` only moves forward."""
+
+    def __enter__(self):
+        self.wall, self.steady = 1_000_000.0, 500.0
+        self.real = modlog.time.time, modlog.time.monotonic
+        modlog.time.time = lambda: self.wall
+        modlog.time.monotonic = lambda: self.steady
+        return self
+
+    def __exit__(self, *_exc):
+        modlog.time.time, modlog.time.monotonic = self.real
+
+    def pass_time(self, seconds):
+        self.wall += seconds
+        self.steady += seconds
+
+
+def test_quiet_time_before_a_break_is_not_counted_as_outage():
+    client = setup()
+    with clocks() as clock:
+        modlog.note_alive()
+        for _ in range(80):
+            clock.pass_time(10)
+            beat(connected=True)
+        clock.pass_time(21)
+        beat(connected=False)
+        asyncio.run(modlog.report_reconnect_gap())
+    assert client.sent == []
+    assert modlog.bot.store.connection.execute("SELECT downtime_seconds FROM gaps").fetchall() == [(21,)]
+
+
+def test_a_clock_that_was_hours_ahead_does_not_hide_the_next_outage():
+    client = setup()
+    with clocks() as clock:
+        clock.wall += 8 * 3600
+        reconnect_after(600)
+        clock.wall -= 8 * 3600
+        asyncio.run(modlog.post("member.role_changed", "Role granted"))
+        clock.pass_time(modlog.GAP_NOTICE_COOLDOWN_SECONDS + 1)
+        reconnect_after(600)
+    assert len(client.sent) == 3
+
+
+def test_a_clock_that_was_hours_ahead_does_not_hold_back_a_retry():
+    client = setup()
+    client.respond("GET", "/users/u1", {**MEMBERS[0]})
+    refuse_posts(client)
+    with clocks() as clock:
+        clock.wall += 8 * 3600
+        dispatch_frame(REMOVED)
+        clock.wall -= 8 * 3600
+        allow_posts(client)
+        asyncio.run(modlog.retry_unposted())
+    assert unposted() == 0
+
+
+def connect_at(head):
+    serve_version("0.76.0")
+    modlog.bot.moderation_head = head
+
+    async def run():
+        await modlog.remember_moderation_seq()
+        await modlog.check_moderation_cursor()
+        while modlog.bot._background_tasks:
+            await list(modlog.bot._background_tasks)[0]
+
+    asyncio.run(run())
+
+
+def test_a_moderation_count_that_went_back_is_taken_over_so_later_holes_are_seen():
+    setup()
+    connect_at(9_000_000)
+    connect_at(1_000)
+    assert stored_moderation_seq() == (1_000,)
+    connect_at(2_000)
+    assert moderation_gap_count() == 1
+
+
+def test_an_event_that_beats_the_check_does_not_lower_the_stored_count():
+    setup()
+    connect_at(100)
+
+    async def run():
+        await modlog.remember_moderation_seq()
+        await modlog.note_moderation_seq({"type": "role.changed", "seq": 300})
+        modlog.bot.moderation_head = 200
+        await modlog.check_moderation_cursor()
+
+    asyncio.run(run())
+    assert stored_moderation_seq() == (300,)
+
+
+def test_a_plain_server_restart_is_never_called_a_loss():
+    client = setup()
+    ready_with_head(50)
+    ready_with_head(200)
+    process(client, message("u1", "!modlog gaps"))
+    reply = client.sent[-1]["content"]
+    assert "permanently" not in reply and "were missed" not in reply
+    assert "may or may not have been missed" in reply
+
+
+def stored_texts():
+    return [row[0] for row in modlog.bot.store.connection.execute("SELECT text FROM events ORDER BY id")]
+
+
+def test_the_local_transcript_holds_no_member_names():
+    client = setup()
+    client.respond("GET", "/users/u1", {**MEMBERS[0]})
+    dispatch_frame({"type": "member.removed", "user_id": "u1"})
+    assert stored_texts() == ["Member removed"]
+
+
+def test_names_an_earlier_version_stored_are_dropped_at_start():
+    conn = sqlite3.connect(":memory:")
+    modlog.init_db(conn)
+    conn.execute("INSERT INTO events (ts, kind, text) VALUES (1, 'member.removed', 'Member removed: member Nick (@nick)')")
+    conn.execute("INSERT INTO events (ts, kind, text) VALUES (1, 'role.changed', 'Role created: role Helpers')")
+    modlog.init_db(conn)
+    assert [r[0] for r in conn.execute("SELECT text FROM events ORDER BY id")] == ["member.removed", "Role created: role Helpers"]
+    assert conn.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 2
 
 
 if __name__ == "__main__":

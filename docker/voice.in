@@ -1,0 +1,4 @@
+# What the bots that join calls have on top, at the versions the voice-real-livekit job installs; compile into docker/voice.lock.txt.
+-c ../slimbots/requirements-livekit.lock.txt
+livekit
+pillow>=13,<14

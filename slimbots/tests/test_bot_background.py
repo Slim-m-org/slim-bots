@@ -110,3 +110,48 @@ def test_run_converts_a_fatal_background_cancellation_to_exit_1(monkeypatch):
 
     monkeypatch.setattr(bot, "start", fake_start)
     assert bot.run() == 1
+
+
+async def test_once_keeps_the_task_of_that_name_that_still_runs():
+    bot = Bot()
+    starts = []
+
+    async def loop():
+        starts.append(1)
+        await asyncio.sleep(30)
+
+    first = bot.background(loop(), name="poll", once=True)
+    await asyncio.sleep(0)
+    assert bot.background(loop(), name="poll", once=True) is first
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+    again = bot.background(loop(), name="poll", once=True)
+    await asyncio.sleep(0)
+    again.cancel()
+    assert again is not first and starts == [1, 1]
+
+
+async def test_once_without_a_name_is_refused_since_nothing_could_be_kept():
+    bot = Bot()
+    with pytest.raises(ValueError, match="name="):
+        bot.background(asyncio.sleep(30), once=True)
+    assert not bot._background_tasks
+
+
+async def test_two_tasks_may_share_a_name_without_once():
+    bot = Bot()
+    tasks = [bot.background(asyncio.sleep(30), name="timer") for _ in range(2)]
+    assert tasks[0] is not tasks[1]
+    for task in tasks:
+        task.cancel()
+
+
+def test_a_refused_token_has_its_own_exit_code(monkeypatch):
+    bot = Bot()
+
+    async def stopped(**_):
+        bot._fatal_error = ApiError(401, {"error": "revoked"})
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(bot, "start", stopped)
+    assert bot.run() == 77

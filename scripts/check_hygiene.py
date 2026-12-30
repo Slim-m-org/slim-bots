@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Repo rules CI enforces on contributed text: no em dash, no emoji, no invisible characters, plain comments one line."""
+"""Repo rules CI enforces on contributed text: no em dash, no emoji, no invisible characters, plain comments one line, no print in a bot."""
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import io
 import re
@@ -76,6 +77,15 @@ def comment_run_problems(path: Path, text: str) -> list[str]:
     return [f"{path}:{b}: plain comment runs past one line" for a, b in zip(lines, lines[1:]) if b == a + 1]
 
 
+def print_problems(path: Path, text: str) -> list[str]:
+    """Flags `print(...)` in a bot: `bot.log` adds the time and the level and leaves keys out. `bots/ping` runs without the library."""
+    if path.parts[0] != "bots" or path.parts[1] == "ping" or path.name.startswith("test_"):
+        return []
+    calls = [node for node in ast.walk(ast.parse(text)) if isinstance(node, ast.Call)]
+    printed = [call.lineno for call in calls if isinstance(call.func, ast.Name) and call.func.id == "print"]
+    return [f"{path}:{number}: print in a bot, use bot.log" for number in sorted(printed)]
+
+
 def check(root: Path = ROOT) -> list[str]:
     problems = []
     for path in tracked_text_files(root):
@@ -83,6 +93,7 @@ def check(root: Path = ROOT) -> list[str]:
         problems += character_problems(path.relative_to(root), text)
         if path.suffix == ".py":
             problems += comment_run_problems(path.relative_to(root), text)
+            problems += print_problems(path.relative_to(root), text)
     return problems
 
 

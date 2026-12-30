@@ -2,7 +2,7 @@
 
 import pytest
 
-from slimbots import urlpolicy
+from slimbots import jellyfin, urlpolicy
 from slimbots.urlpolicy import (
     PRIVATE, UNRESOLVABLE, destination_problem, is_loopback_host, is_public_address, service_url_problem, vet_destination,
 )
@@ -105,6 +105,14 @@ def test_a_service_url_that_may_carry_a_key(url):
 @pytest.mark.parametrize("url", ["http://jf.example", "http://10.0.0.5:8096", "http://jellyfin:8096", "http://192.168.1.2", "http://localhost.evil.example"])
 def test_plaintext_to_anywhere_but_loopback_is_refused(url):
     assert "plaintext" in (service_url_problem("JELLYFIN_URL", url) or "")
+
+
+def test_a_bot_with_the_setting_for_it_may_reach_a_jellyfin_in_its_own_network_over_http():
+    home, away = "http://192.168.1.2:8096", "http://93.184.216.34:8096"
+    assert "JELLYFIN_ALLOW_HTTP" not in (jellyfin.url_problem(home) or "")
+    assert "JELLYFIN_ALLOW_HTTP=1" in (jellyfin.url_problem(home, allow_http=False) or "")
+    assert jellyfin.url_problem(home, allow_http=True) is None
+    assert "use https" in (jellyfin.url_problem(away, allow_http=True) or "")
 
 
 DNS = {"sonarr": ["172.18.0.4"], "nas": ["192.168.1.20"], "dual": ["172.18.0.4", "1.1.1.1"], "panel.example.com": ["1.1.1.1"],

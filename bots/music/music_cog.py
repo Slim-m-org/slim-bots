@@ -4,12 +4,13 @@ import asyncio
 
 from slimbots.limits import require_len
 from slimbots.voice import VoiceError, join_to_speak, speak_refusal, start_or_leave
+from slimbots.web import ServiceError
 
 import music_core
 from player import MusicSession, PlayerError
 
 _sessions = {}
-_start_lock = asyncio.Lock()
+_start_locks: dict[str, asyncio.Lock] = {}  # one a call, so a slow join holds up only its own
 
 
 def active_sessions():
@@ -34,7 +35,7 @@ async def _resolve_track(ctx, query):
         return None
     try:
         items = await music_core.search_tracks(query)
-    except music_core.JellyfinAuthError:
+    except ServiceError:
         await ctx.reply("jellyfin is unavailable right now.")
         return None
     if not items:
@@ -58,8 +59,20 @@ async def _start_session(ctx, voice_channel_id, track):
     await ctx.reply(f"playing **{track.title}** in {voice_channel_name}.")
 
 
+async def _resume_or_explain(ctx):
+    voice_channel_id = await ctx.bot.voice.find_member(ctx.author.id)
+    session = _sessions.get(voice_channel_id) if voice_channel_id else None
+    if session is not None and not session.ended and session.resume():
+        await ctx.reply("resumed.")
+    else:
+        await ctx.reply(f"give a song or a stream url, like `{ctx.bot.prefix}play <song>`.")
+
+
 async def run_play(ctx, query):
     if not ctx.channel_id:
+        return
+    if not query.strip():
+        await _resume_or_explain(ctx)
         return
     query = require_len(query.strip(), max_len=music_core.MAX_QUERY_LENGTH, field="a song or url")
     voice_channel_id = await ctx.bot.voice.find_member(ctx.author.id)
@@ -73,7 +86,7 @@ async def run_play(ctx, query):
     track = await _resolve_track(ctx, query)
     if track is None:
         return
-    async with _start_lock:
+    async with _start_locks.setdefault(voice_channel_id, asyncio.Lock()):
         session = _sessions.get(voice_channel_id)
         if session is None or session.ended:
             await _start_session(ctx, voice_channel_id, track)

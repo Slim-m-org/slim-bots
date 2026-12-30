@@ -210,7 +210,7 @@ def test_nothing_found_a_failed_attachment_and_a_blank_picture_each_get_a_senten
     rig = rig_for_shaded()
     from slimbots.http import ApiError
 
-    rig.client.respond("GET", "/attachments/a1", ApiError(404, "gone"))
+    rig.client.respond("GET", "/attachments/a1", ApiError(404, {"error": "gone"}))
     assert "could not read the image" in say_with(rig, "!draw shaded", attachments=[{"id": "a1", "content_type": "image/png"}])
     rig = rig_for_shaded(picture(lambda im: None))
     assert "could not find anything to draw" in say_with(rig, "!draw shaded a cat")

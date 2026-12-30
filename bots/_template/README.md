@@ -19,8 +19,9 @@ SLIMM_URL=https://your.space SLIMM_BOT_TOKEN=slimbot_... python3 bot.py
 - `!vote <question>` posts the question with Yes and No buttons. A typed, rest-of-message `str` argument, a per-member cooldown, and a private refusal.
 - `@bot.button(prefix="vote:")` counts a press, answers only the presser, and lets them change their vote.
 - `!tally <message id>` needs Manage Messages. A member without it gets a private reply, not a channel post.
-- `bot.setting("TEMPLATE_MAX_QUESTION", 200, type=int)` reads the bot's own config.
-- A sqlite store that survives a restart, through `store_migrate` and `bot.open_store()`.
+- `bot.setting("TEMPLATE_MAX_QUESTION", 200, type=int, minimum=1)` reads the bot's own config. A wrong value is named when the bot starts.
+- A sqlite store that survives a restart, through `store_migrate` and `bot.store.run()`. All that one call writes is saved together or not at all.
+- `on_member_deleted` forgets what the bot kept about an account that is gone, and says so with `bot.log`.
 
 Each of those is explained in [`docs/framework.md`](../../docs/framework.md).
 

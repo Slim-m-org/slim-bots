@@ -5,3 +5,7 @@ __pycache__/
 build/
 *.db
 smoke-transcripts/
+*.db-*
+.env*
+*.pem
+*.key

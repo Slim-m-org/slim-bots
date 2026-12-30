@@ -4,7 +4,7 @@ With no link a member uses the shared account `JELLYFIN_USER_ID`, and with that 
 from __future__ import annotations
 
 import asyncio
-import sys
+import logging
 import time
 from dataclasses import dataclass
 
@@ -14,11 +14,14 @@ from slimbots.web import ServiceError, ServiceHTTPError
 import jellyfin_core
 import playback_progress
 import quick_connect
+import track_prefs
 
 POLL_SECONDS = 5.0
 CODE_LIFETIME_SECONDS = 300.0
 CONFIRM_SECONDS = 600.0
 JELLYFIN_DOWN = (ServiceError,)
+
+log = logging.getLogger("jellyfin")
 
 
 @dataclass
@@ -95,6 +98,13 @@ def remove_link(conn, slimm_user_id):
     return removed > 0
 
 
+def forget_member(conn, slimm_user_id):
+    """Drops everything kept for a deleted account, and any link still waiting for its code."""
+    _flows.pop(slimm_user_id, None)
+    track_prefs.forget(conn, slimm_user_id)
+    remove_link(conn, slimm_user_id)
+
+
 async def user_for(bot, slimm_user_id):
     """The Jellyfin user id to read and write for this member: their link, else the shared account."""
     link = await bot.store.run(get_link, slimm_user_id) if slimm_user_id else None
@@ -103,14 +113,9 @@ async def user_for(bot, slimm_user_id):
     return await playback_progress.resolve_user_id()
 
 
-async def _tell(ctx, text, fallback):
-    """Answers privately; a server without private replies gets the name-free `fallback` in the channel."""
-    try:
-        await ctx.reply_ephemeral(text)
-    except ApiError as err:
-        if err.status not in (404, 405):
-            raise
-        await ctx.reply(fallback)
+def _command_deleted(err):
+    """The member deleted what they typed, so there is nobody to answer privately."""
+    return err.status == 404 and err.reason == "message not found"
 
 
 async def run_link(ctx, rest):
@@ -119,7 +124,7 @@ async def run_link(ctx, rest):
         await run_confirm(ctx)
     elif word == "cancel":
         removed = _flows.pop(ctx.author.id, None)
-        await _tell(ctx, "cancelled." if removed else "you had no link in progress.", "done.")
+        await ctx.reply_ephemeral("cancelled." if removed else "you had no link in progress.", public_fallback="done.")
     else:
         await run_start(ctx)
 
@@ -127,7 +132,7 @@ async def run_link(ctx, rest):
 async def run_start(ctx):
     flow = _flows.get(ctx.author.id)
     if flow is not None and flow.approved is None:
-        await _tell(ctx, f"you already have a code waiting: {flow.code}.", "you already have a code waiting.")
+        await ctx.reply_ephemeral(f"you already have a code waiting: {flow.code}.", public_fallback="you already have a code waiting.")
         return
     wait_message = jellyfin_core._command_cooldown.check(ctx.author.id)
     if wait_message:
@@ -148,13 +153,15 @@ async def run_start(ctx):
             "Only enter a code you asked for yourself."
         )
     except ApiError as err:
+        if _command_deleted(err):
+            return
         if err.status not in (404, 405):
             raise
         await ctx.reply("this server cannot send private replies, and the code has to stay private, so linking is not available here.")
         return
     flow = _Flow(code=pending.code)
     _flows[ctx.author.id] = flow
-    ctx.bot.background(_await_approval(ctx, flow, pending), name=f"jellyfin link {ctx.author.id}")
+    ctx.bot.background(_await_approval(ctx, flow, pending), name="jellyfin-link")
 
 
 async def _await_approval(ctx, flow, pending):
@@ -175,7 +182,7 @@ async def _await_approval(ctx, flow, pending):
     except (ApiError, *JELLYFIN_DOWN, KeyError, TypeError, ValueError) as err:
         if _flows.get(ctx.author.id) is flow:
             del _flows[ctx.author.id]
-        print(f"jellyfin link for {ctx.author.id} stopped: {type(err).__name__}: {err}", file=sys.stderr)
+        log.warning("a member's jellyfin link stopped: %s: %s", type(err).__name__, err)
 
 
 async def _poll(pending):
@@ -204,15 +211,15 @@ def _take_approval(member_id):
 async def run_confirm(ctx):
     approved = _take_approval(ctx.author.id)
     if approved is None:
-        await _tell(ctx, f"there is no approved code to confirm. `{ctx.bot.prefix}jellyfin link` starts one.", "nothing to confirm.")
+        await ctx.reply_ephemeral(f"there is no approved code to confirm. `{ctx.bot.prefix}jellyfin link` starts one.", public_fallback="nothing to confirm.")
         return
     if not await ctx.bot.store.run(claim_link, ctx.author.id, approved.user_id, approved.user_name, True):
-        await _tell(ctx, f'"{approved.user_name}" is already linked to someone else.', "that jellyfin user is already linked.")
+        await ctx.reply_ephemeral(f'"{approved.user_name}" is already linked to someone else.', public_fallback="that jellyfin user is already linked.")
         return
     p = ctx.bot.prefix
-    await _tell(
-        ctx, f'linked as "{approved.user_name}". `{p}watch` now uses their resume position and continue watching, and `{p}jellyfin unlink` undoes it.',
-        "linked.",
+    await ctx.reply_ephemeral(
+        f'linked as "{approved.user_name}". `{p}watch` now uses their resume position and continue watching, and `{p}jellyfin unlink` undoes it.',
+        public_fallback="linked.",
     )
 
 
@@ -220,7 +227,7 @@ async def run_unlink(ctx):
     removed = await ctx.bot.store.run(remove_link, ctx.author.id)
     after = "uses the shared jellyfin account again" if playback_progress.JELLYFIN_USER_ID else "needs a link again"
     text = f"unlinked - `{ctx.bot.prefix}watch` {after}." if removed else "you were not linked to a jellyfin user."
-    await _tell(ctx, text, "done.")
+    await ctx.reply_ephemeral(text, public_fallback="done.")
 
 
 async def _current_name(jellyfin_user_id):
@@ -245,7 +252,7 @@ async def run_account(ctx):
         text = f'you are linked to "{link[1]}" by name only, which was never confirmed. `{p}jellyfin link` confirms it with a Quick Connect code.'
     else:
         text = await _verified_account_text(ctx, link)
-    await _tell(ctx, text, f"see `{p}jellyfin help`.")
+    await ctx.reply_ephemeral(text, public_fallback=f"see `{p}jellyfin help`.")
 
 
 async def _verified_account_text(ctx, link):

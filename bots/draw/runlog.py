@@ -1,17 +1,16 @@
-"""One stdout line per command outcome, with stage timings; never a secret, never more than 60 characters of the prompt."""
+"""One log line per command outcome, with stage timings; never a secret and never the words a member typed."""
 
 import json
+import logging
 import time
-import traceback
 from contextlib import contextmanager
 
-PROMPT_CHARS = 60
+logger = logging.getLogger("draw")
 
 
 class RunLog:
-    def __init__(self, command, channel_id, prompt="", emit=print, clock=time.monotonic):
-        self.command, self.channel_id, self.emit, self.clock = command, channel_id, emit, clock
-        self.prompt = " ".join(str(prompt).split())[:PROMPT_CHARS]
+    def __init__(self, command, channel_id, clock=time.monotonic):
+        self.command, self.channel_id, self.clock = command, channel_id, clock
         self.source, self.stages, self.started, self.finished, self.notes, self.extra = None, {}, clock(), False, [], {}
 
     @contextmanager
@@ -32,7 +31,7 @@ class RunLog:
         self.notes.append(" ".join(str(text).split())[:100])
 
     def done(self, outcome):
-        """Emits the one line for this command; later calls do nothing."""
+        """Writes the one line for this command; later calls do nothing."""
         if self.finished:
             return
         self.finished = True
@@ -44,10 +43,9 @@ class RunLog:
         fields.append(f"total={self.clock() - self.started:.1f}s")
         if self.notes:
             fields.append(f"notes={json.dumps('; '.join(self.notes[:6]))}")
-        fields.append(f"prompt={json.dumps(self.prompt)}")
-        self.emit("draw " + " ".join(fields), flush=True)
+        logger.info("%s", " ".join(fields))
 
     def failed(self, err):
-        """Records an unexpected exception: its class as the outcome and the traceback on its own lines."""
-        self.emit("draw traceback " + "".join(traceback.format_exception(err)).rstrip(), flush=True)
+        """Records an unexpected exception: its class as the outcome after a line with its traceback."""
+        logger.error("unexpected error in `%s`", self.command, exc_info=err)
         self.done(f"error {type(err).__name__}")

@@ -14,6 +14,15 @@ REQUIRED_FILES = ("test_bot.py", "README.md", "requirements.txt")
 
 # Feature pattern in bot source -> first slim-m release that provides it (see slimbots/CHANGELOG.md).
 FEATURES: tuple[tuple[str, str, tuple[int, ...]], ...] = (
+    (r"\.try_send\(|\bbot\.log\b|\bbot\.connected\b|\bone_channel\s*=|\bonce\s*=", "client.try_send, bot.log, bot.connected, one_channel= and once=", (0, 32, 0)),
+    (r"\bsetting\([^)]*\b(?:minimum|maximum)\s*=", "limits on a setting (minimum=, maximum=)", (0, 32, 0)),
+    (
+        r"\.(?:send|end)_poll\(|\.(?:reaction_users|clear_reactions)\(|\bclient\.history\(|\bcanvas\.edit\(|\binteraction\.author_can\(",
+        "polls, reactions, client.history, Canvas.edit and interaction.author_can",
+        (0, 32, 0),
+    ),
+    (r"\bon_(?:voice_join|voice_leave|screen_share|canvas_object_edited)\b", "the call and canvas events", (0, 32, 0)),
+    (r"\bctx\.(?:send|reply)\([^\n]*\bcomponents\s*=|\bpublic_fallback\s*=\s*(?!True\b|False\b)", "buttons on ctx.send and an own public_fallback sentence", (0, 32, 0)),
     (r"\bmentions\s*=|\.deliver\(|\b(?:delivery_id|is_refusal|limit_mentions|written_mentions)\b|\.reset_cooldown\(", "mentions=, client.deliver and reset_cooldown", (0, 30, 0)),
     (r"(?s)\bset_watch_session\(.{0,400}?\bplayer\s*=|\.seek_control\b", "set_watch_session player and bot.seek_control", (0, 28, 0)),
     (r"\.has_canvas\b|\.hosts_call\b|\.is_thread\b|\b(?:canvas|voice)_enabled\b", "Channel.has_canvas, hosts_call and the canvas and call flags", (0, 27, 0)),
@@ -114,8 +123,8 @@ IMPORT = re.compile(r"^[ \t]*(?:from|import)[ \t]+(\w+)", re.MULTILINE)
 
 
 def sibling_packages(bot_dir: Path, code: str) -> list[Path]:
-    """Directories under bots/ that this bot's code imports by name, such as the shared arrkit."""
-    names = {m for m in IMPORT.findall(code) if m != bot_dir.name}
+    """Directories under bots/ that this bot's code imports by name, such as the shared arrkit; a file of its own by that name wins."""
+    names = {m for m in IMPORT.findall(code) if m != bot_dir.name and not (bot_dir / f"{m}.py").exists()}
     return sorted(d for d in (bot_dir.parent / n for n in names) if d.is_dir())
 
 

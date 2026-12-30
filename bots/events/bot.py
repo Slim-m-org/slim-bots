@@ -3,7 +3,7 @@
 
 import time
 from datetime import datetime
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
 import planning
 from slimbots import ApiError, Bot, Button, Cooldown, Permissions, delivery_id, rows
@@ -17,6 +17,7 @@ TICK_SECONDS = 20
 # A start nobody could be told of for this long is no longer "starting now".
 STALE_SECONDS = 3600
 LATE_SECONDS = 300
+KEEP_PAST_SECONDS = 90 * 86400
 
 
 def init_db(conn):
@@ -35,7 +36,7 @@ def init_db(conn):
 bot = Bot(prefix="!", default_data_path="events.db", store_migrate=init_db)
 
 TZ_NAME = bot.setting("EVENTS_TZ", "UTC")
-REMIND_MINUTES = max(bot.setting("EVENTS_REMIND_MINUTES", 15, type=int), 0)
+REMIND_MINUTES = bot.setting("EVENTS_REMIND_MINUTES", 15, type=int, minimum=0)
 
 # Event states: 0 open, 1 reminded, 2 started, 3 cancelled.
 OPEN, REMINDED, STARTED, CANCELLED = 0, 1, 2, 3
@@ -49,10 +50,16 @@ plan_cooldown = Cooldown(PLAN_COOLDOWN_SECONDS, format_remaining=cooldown_text)
 
 
 def zone():
+    return ZoneInfo(TZ_NAME)
+
+
+def check_config():
+    """Why the settings cannot run, or None: a mistyped timezone would otherwise plan every event at the wrong hour."""
     try:
-        return ZoneInfo(TZ_NAME)
-    except ZoneInfoNotFoundError:
-        return ZoneInfo("UTC")
+        zone()
+    except (LookupError, ValueError, OSError):
+        return f"EVENTS_TZ {TZ_NAME!r} is not a timezone I know; use an IANA name such as Europe/Berlin."
+    return None
 
 
 def when_text(start_ts):
@@ -107,6 +114,13 @@ def record_rsvp(conn, event_id, user_id, going):
 
 def going_users(conn, event_id):
     return [r[0] for r in conn.execute("SELECT user_id FROM rsvps WHERE event_id = ? AND going = 1 ORDER BY rowid", (event_id,))]
+
+
+def prune_events(conn, before):
+    """Drops events that started before `before`, with their answers."""
+    conn.execute("DELETE FROM rsvps WHERE event_id IN (SELECT id FROM events WHERE start_ts < ?)", (before,))
+    conn.execute("DELETE FROM events WHERE start_ts < ?", (before,))
+    conn.commit()
 
 
 def forget_rsvps(conn, user_id):
@@ -258,6 +272,7 @@ async def announce(row):
 
 @bot.every(TICK_SECONDS, name="events", on="ready")
 async def tick():
+    await bot.store.run(prune_events, int(time.time()) - KEEP_PAST_SECONDS)
     for row in await bot.store.run(due_events, int(time.time())):
         if row[4] == REMINDED and time.time() < row[3]:
             continue
@@ -265,4 +280,4 @@ async def tick():
 
 
 if __name__ == "__main__":
-    bot.run_cli()
+    bot.run_cli(check=check_config)

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import os
-import sys
 import uuid
 from types import SimpleNamespace
 
@@ -24,6 +24,8 @@ DECODE_THREADS = 2  # ffmpeg's one-thread-per-core default held 291 MB at 1080p 
 FIRST_FRAME_SECONDS = 20  # a first frame takes 1 to 3 s, so one this late is most often a transcode that will never deliver
 SECOND_FRAME_SECONDS = 75  # the try after a miss, for a start that is healthy and only slow
 LIMIT_TICK_SECONDS = 0.1
+
+log = logging.getLogger("jellyfin")
 
 
 class StreamError(media.MediaError):
@@ -116,7 +118,7 @@ class Pipeline:
         return True
 
     def _abandon(self):
-        print(f"jellyfin gave no picture within {self._limit} s", file=sys.stderr)
+        log.warning("jellyfin gave no picture within %s s", self._limit)
         self.hung = True
         self._feed_task.cancel()
         with contextlib.suppress(ProcessLookupError):

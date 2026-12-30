@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
-import sys
+import logging
 import urllib.parse
 
 import httpx
@@ -18,6 +18,8 @@ STALL_SECONDS = 15  # how long ffmpeg may go without data once a transcode has b
 AHEAD_BYTES = 48 * 1024 * 1024  # about 12 s of a 30 Mbps copy, so a hiccup between Jellyfin and here is not seen and a pause loads ahead
 STOP_SECONDS = 10
 SUPERSEDED_SECONDS = 30  # how long an unanswered request nobody wants is waited for, to stop its transcode once it exists
+
+log = logging.getLogger("jellyfin")
 
 _superseded = set()  # holds the tasks, which asyncio would otherwise be free to collect
 
@@ -139,7 +141,7 @@ async def _download(url, ahead, turn, on_broken, on_data):
         client, response = await _ask(url, turn)
         async with contextlib.aclosing(client), contextlib.aclosing(response):
             if response.status_code != 200:
-                print(f"jellyfin answered the transcode request with {response.status_code}", file=sys.stderr)
+                log.warning("jellyfin answered the transcode request with %s", response.status_code)
                 return
             async for chunk in response.aiter_raw():
                 if quiet is not None:
@@ -148,7 +150,7 @@ async def _download(url, ahead, turn, on_broken, on_data):
                 await ahead.put(chunk)  # a full buffer waits here, which is not Jellyfin being silent
                 quiet = None if turn.awaiting_picture else loop.call_later(STALL_SECONDS, on_broken)
     except Exception as err:
-        print(f"jellyfin transcode download ended: {type(err).__name__}: {err}", file=sys.stderr)
+        log.warning("the transcode download ended: %s: %s", type(err).__name__, err)
         on_broken()
     finally:
         if quiet is not None:
@@ -174,9 +176,9 @@ async def feed(url, stdin, *, turn=None, on_broken=lambda: None, on_data=lambda:
     try:
         await asyncio.gather(*tasks)
     except TimeoutError:
-        print("jellyfin went silent in the middle of a transcode", file=sys.stderr)
+        log.warning("jellyfin went silent in the middle of a transcode")
     except Exception as err:
-        print(f"jellyfin transcode feed ended: {type(err).__name__}: {err}", file=sys.stderr)
+        log.warning("the transcode feed ended: %s: %s", type(err).__name__, err)
     finally:
         for task in tasks:
             task.cancel()

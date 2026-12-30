@@ -5,17 +5,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
-import sys
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from websockets.exceptions import WebSocketException
 
-from .http import ApiError, is_token_revoked
+from .http import ApiError, is_forbidden, is_token_revoked
+from .web import ServiceError
 
 log = logging.getLogger(__name__)
 
-OUTSIDE_FAILURES = (ApiError, OSError, WebSocketException)
+OUTSIDE_FAILURES = (ApiError, OSError, WebSocketException, ServiceError)
 
 
 def log_failure(logger: logging.Logger, err: BaseException, message: str, *args: Any) -> None:
@@ -31,7 +31,7 @@ async def run_with_shutdown(task: asyncio.Task[Any]) -> Any:
     loop = asyncio.get_running_loop()
 
     def cancel() -> None:
-        print("shutting down", file=sys.stderr)
+        log.info("stopping: asked to by the system")
         task.cancel()
 
     installed = []
@@ -66,6 +66,16 @@ async def guard_dispatch(
         return None
 
 
+def refusal_words(err: BaseException) -> str | None:
+    """What a member reads when the server refused something the bot did for them, naming the permission the bot lacks; else None."""
+    if not isinstance(err, ApiError) or not is_forbidden(err):
+        return None
+    if err.missing:
+        names = ", ".join(name.replace("_", " ").capitalize() for name in err.missing)
+        return f"I can't do that: my account is missing a permission ({names})."
+    return f"I can't do that: {err.reason or 'missing permission'}"
+
+
 @dataclass
 class Periodic:
     """One `bot.every` task: what it runs, how often, and which errors must stop the bot."""
@@ -74,18 +84,27 @@ class Periodic:
     seconds: float | Callable[[], float]
     fatal: tuple[type[BaseException], ...] = ()
     delay_first: bool = False
+    before: Callable[[], Awaitable[Any]] | None = None
 
     def interval(self) -> float:
         return self.seconds() if callable(self.seconds) else self.seconds
+
+
+# What a loop waits whose interval is set to nothing, so it cannot call a service without end.
+SHORTEST_PAUSE_SECONDS = 1.0
 
 
 async def run_periodic(name: str, spec: Periodic) -> None:
     """Runs `spec.func` forever; a failure is logged and retried next cycle unless it is a revoked token or `fatal`."""
     if spec.delay_first:
         await asyncio.sleep(spec.interval())
+    before = spec.before
     while True:
         wait = 0.0
         try:
+            if before is not None:
+                await before()
+                before = None
             result = await spec.func()
             if isinstance(result, (int, float)) and not isinstance(result, bool):
                 wait = result
@@ -93,4 +112,5 @@ async def run_periodic(name: str, spec: Periodic) -> None:
             if is_token_revoked(err) or isinstance(err, spec.fatal):
                 raise
             log_failure(log, err, "%s failed, retrying next cycle", name)
-        await asyncio.sleep(max(spec.interval(), wait))
+        pause = max(spec.interval(), wait)
+        await asyncio.sleep(pause if pause > 0 else SHORTEST_PAUSE_SECONDS)

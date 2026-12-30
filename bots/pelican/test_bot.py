@@ -17,6 +17,7 @@ import bot as pelican
 import pelican_core as core
 from slimbots import ApiError, urlpolicy
 from slimbots.context import Context
+from slimbots.web import ServiceAuthError
 from slimbots.testing import FakeAsyncClient, human, run_module_tests, wire_bot
 
 KEY = "ptlc_secret_key_123"
@@ -324,9 +325,52 @@ def test_allow_http_never_covers_a_public_panel():
             assert problem and "covers only a host on your own network" in problem, url
 
 
+def test_who_a_connectors_typed_commands_answer():
+    client = setup()
+    pelican.bot.connector = True
+    try:
+        for command in ("!servers", "!server Valheim"):
+            reset_cooldowns()
+            process(client, "u-plain", command)
+            assert "/servers" in last(client) and "Valheim" not in last(client), last(client)
+        assert not FakePanel.requests
+        reset_cooldowns()
+        process(client, "u-ops", "!servers")
+        assert "Valheim" in last(client)
+    finally:
+        pelican.bot.connector = False
+
+
+def test_a_403_from_the_panel_does_not_stop_the_bot():
+    setup()
+    for status, fatal in ((401, True), (403, False)):
+        try:
+            with mock.patch.object(core.JsonService, "request", side_effect=ServiceAuthError("no", status)):
+                asyncio.run(core.list_servers())
+        except core.PelicanError as err:
+            assert isinstance(err, core.PelicanAuthError) is fatal, (status, err)
+
+
+def test_an_unreachable_panel_is_said_in_the_status_message_once():
+    client = setup()
+    client.respond("PATCH", f"/channels/status1/messages/{pelican.status_message_id()}", None)
+    asyncio.run(pelican.status_once())
+
+    async def down():
+        raise core.PelicanError("the panel could not be reached")
+
+    with mock.patch.object(core, "list_servers", down):
+        asyncio.run(pelican.status_once())
+        asyncio.run(pelican.status_once())
+    edits = [body["content"] for method, path, body, _ in client.calls if method == "PATCH"]
+    assert len(edits) == 2 and "has not answered since" in edits[-1] and "Valheim" not in edits[-1], edits
+    asyncio.run(pelican.status_once())
+    assert "Valheim" in [body["content"] for method, _, body, _ in client.calls if method == "PATCH"][-1]
+
+
 def test_status_message_is_created_then_edited_in_place_without_spam():
     client = setup()
-    client.respond("PATCH", f"/channels/status1/messages/{pelican.status_message_id()}", ApiError(404, "not found"))
+    client.respond("PATCH", f"/channels/status1/messages/{pelican.status_message_id()}", ApiError(404, {"error": "not found"}))
     asyncio.run(pelican.status_once())
     created = [m for m in client.sent if m["channel_id"] == "status1"]
     assert len(created) == 1 and "**Game servers**" in created[0]["content"]
@@ -350,10 +394,10 @@ def test_status_message_is_created_then_edited_in_place_without_spam():
 
 def test_a_deleted_status_message_is_posted_again_under_a_fresh_id_that_a_restart_finds():
     client = setup()
-    client.respond("PATCH", f"/channels/status1/messages/{pelican.status_message_id()}", ApiError(404, "not found"))
+    client.respond("PATCH", f"/channels/status1/messages/{pelican.status_message_id()}", ApiError(404, {"error": "not found"}))
     asyncio.run(pelican.status_once())
     first_id = client.sent[-1]["id"]
-    client.respond("PATCH", f"/channels/status1/messages/{first_id}", ApiError(404, "not found"))
+    client.respond("PATCH", f"/channels/status1/messages/{first_id}", ApiError(404, {"error": "not found"}))
     STATS["cccc3333"] = {**STATS["cccc3333"], "current_state": "offline"}
     try:
         asyncio.run(pelican.status_once())

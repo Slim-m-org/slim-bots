@@ -91,3 +91,37 @@ async def test_a_press_answer_carries_an_embed_too():
     await client.send_ephemeral_to_press("c1", "i1", "", embeds=[{"title": "Done"}])
     assert client.ephemerals[-1]["interaction_id"] == "i1"
     assert client.ephemerals[-1]["embeds"] == [{"title": "Done"}]
+
+
+async def ask(err, public_fallback):
+    """What the channel got to read after the private answer failed with `err`."""
+    client = FakeAsyncClient()
+    client.respond("POST", "/channels/c1/ephemeral-messages", err)
+    try:
+        await make_ctx(client).reply_ephemeral("your ticket: 4711", public_fallback=public_fallback)
+    except ApiError:
+        return None
+    return client.sent[-1]["content"]
+
+
+GONE_WRONG = [
+    ApiError(404, "404 page not found"), ApiError(404, "<html>nginx</html>"), ApiError(404, {"error": "message not found"}),
+    ApiError(502, "bad gateway"), ApiError(None, "connection refused"), ApiError(429, {"error": "slow down"}), ApiError(400, {"error": "empty"}),
+]
+
+
+@pytest.mark.parametrize("err", GONE_WRONG, ids=str)
+@pytest.mark.parametrize("public_fallback", [True, "I could not answer you privately."])
+async def test_an_outage_or_a_deleted_command_says_nothing_in_the_channel(err, public_fallback):
+    assert await ask(err, public_fallback) is None
+
+
+async def test_a_text_for_the_channel_stands_in_for_the_private_one():
+    said = "I could not answer you privately."
+    for err in [ApiError(404, ""), ApiError(405, ""), ApiError(403, {"error": "forbidden"})]:
+        assert await ask(err, said) == said
+    assert await ask(ApiError(403, "proxy says no"), said) is None
+
+
+async def test_the_missing_route_of_an_older_server_has_no_words():
+    assert await ask(ApiError(404, ""), True) == "your ticket: 4711"

@@ -3,7 +3,6 @@
 
 import asyncio
 import datetime
-import sys
 import time
 import uuid
 
@@ -12,7 +11,7 @@ import digest
 import prices
 import search
 import sources
-from slimbots import ApiError, Bot, Chooser, Permissions, Pick, style
+from slimbots import ApiError, Bot, Chooser, Permissions, Pick, delivery_id, style
 from slimbots.http import is_forbidden, is_token_revoked
 
 POST_NAMESPACE = uuid.UUID("5d0c8f1e-3a47-4b62-9e15-c7a2f4d6b983")
@@ -22,14 +21,14 @@ RETRY_SECONDS = 600
 
 bot = Bot(prefix="!", default_data_path="deals.db", store_migrate=db.init_db)
 
-FREEBIES_INTERVAL = max(bot.setting("DEALS_FREEBIES_INTERVAL", 10800, type=int), 900)
-WATCH_INTERVAL = max(bot.setting("DEALS_WATCH_INTERVAL", 86400, type=int), 3600)
+FREEBIES_INTERVAL = bot.setting("DEALS_FREEBIES_INTERVAL", 10800, type=int, minimum=900)
+WATCH_INTERVAL = bot.setting("DEALS_WATCH_INTERVAL", 86400, type=int, minimum=3600)
 STEAM_CC = bot.setting("DEALS_CC", "us").lower()
 STEAM_DELAY = bot.setting("DEALS_STEAM_DELAY", 1.5, type=float)
 TICK_SECONDS = bot.setting("DEALS_TICK_SECONDS", 60, type=int)
 DEFAULT_DIGEST_HOUR = 18
 
-transport = sources.urllib_transport
+transport = None
 CHOOSER = Chooser("dealspick:", "pricewatch", lambda game: f"{game.name} ({game.app_id})", "watch")
 CHOOSER.register(bot)
 last_refusal = []
@@ -57,7 +56,7 @@ def offer_fallback(offer):
 
 
 def refusal_text(err):
-    cause = (err.reason or "missing permission") if is_forbidden(err) else f"http {err.status}"
+    cause = (err.reason or "missing permission") if is_forbidden(err) else str(err)
     return f"a post to the deals channel was refused ({cause}); check that I can send messages there."
 
 
@@ -71,7 +70,7 @@ async def post(channel_id, content, *, message_id, embed=None, fallback=None, me
     except ApiError as err:
         if is_token_revoked(err):
             raise
-        print(f"deals: could not post (http {err.status})", file=sys.stderr)
+        bot.log.warning("could not post in the deals channel: %s", err)
         last_refusal[:] = [refusal_text(err)]
         return False
     return True
@@ -92,7 +91,7 @@ async def check_freebies():
     channel_id = await configured_channel()
     if not channel_id:
         return 0, ""
-    offers, error = await asyncio.to_thread(sources.fetch_offers, transport)
+    offers, error = await sources.fetch_offers(transport)
     posted = 0
     for offer in offers:
         if posted >= MAX_POSTS_PER_RUN or await bot.store.run(db.is_seen, offer.store, offer.offer_id):
@@ -124,7 +123,8 @@ async def notify_price(channel_id, watch, quote, price):
     name, target = clean(quote.name or watch["name"]), prices.format_cents(watch["target_price_cents"], watch["currency"])
     now = "free" if price == 0 else f"{prices.format_cents(price, watch['currency'])}" + (f" ({quote.discount_percent}% off)" if quote.discount_percent else "")
     text = f"{who} **{name}** is {now}, at or under your target of {target}.\n{store_link(watch['app_id'])}"
-    return await post(channel_id, text, message_id=str(uuid.uuid4()), mentions=[who])
+    ping_id = delivery_id(f"slimm-deals:{watch['id']}:{price}:{watch['last_notified_at']}")
+    return await post(channel_id, text, message_id=ping_id, mentions=[who])
 
 
 async def notify_missing(channel_id, watch):
@@ -186,7 +186,7 @@ async def check_watches():
         if watch["app_id"] not in quotes:
             if quotes:
                 await asyncio.sleep(STEAM_DELAY)
-            quotes[watch["app_id"]] = await asyncio.to_thread(prices.fetch_quote, transport, watch["app_id"], STEAM_CC)
+            quotes[watch["app_id"]] = await prices.fetch_quote(transport, watch["app_id"], STEAM_CC)
         await apply_quote(channel_id, watch, quotes[watch["app_id"]])
     await stamp("last_watches_at", WATCH_INTERVAL, any(quote.status != "error" for quote in quotes.values()))
     return len(watches)
@@ -211,7 +211,7 @@ async def check_digest(now=None):
     channel_id, today = await configured_channel(), utc_today(now)
     if not channel_id:
         return 0, ""
-    deals, error = await asyncio.to_thread(digest.fetch_specials, transport, STEAM_CC)
+    deals, error = await digest.fetch_specials(transport, STEAM_CC)
     if error:
         return 0, error
     since = int(now.timestamp()) - digest.REPEAT_AFTER_DAYS * 86400
@@ -233,32 +233,27 @@ async def due(key, interval):
     return time.time() - last >= interval
 
 
-async def run_forever():
-    while True:
-        try:
-            if await due("last_freebies_at", FREEBIES_INTERVAL):
-                await check_freebies()
-            if await due("last_watches_at", WATCH_INTERVAL):
-                await check_watches()
-            if await digest_due():
-                await check_digest()
-        except Exception as err:
-            if isinstance(err, ApiError) and is_token_revoked(err):
-                print("slimm bot token rejected - exiting", file=sys.stderr)
-                raise
-            print(f"deals: {type(err).__name__}, retrying next tick", file=sys.stderr)
-        await asyncio.sleep(TICK_SECONDS)
+@bot.every(lambda: TICK_SECONDS, name="deals-freebies")
+async def freebies_tick():
+    if await due("last_freebies_at", FREEBIES_INTERVAL):
+        await check_freebies()
 
 
-started = []
+@bot.every(lambda: TICK_SECONDS, name="deals-watches")
+async def watches_tick():
+    if await due("last_watches_at", WATCH_INTERVAL):
+        await check_watches()
+
+
+@bot.every(lambda: TICK_SECONDS, name="deals-digest")
+async def digest_tick():
+    if await digest_due():
+        await check_digest()
 
 
 @bot.event
-async def on_connect():
-    if started:
-        return
-    started.append(True)
-    bot.background(run_forever(), name="deals-loop")
+async def on_channel_deleted(event):
+    await bot.store.run(db.forget_channel, event.channel_id)
 
 
 MANAGE_SERVER_ONLY = "only someone with Manage Server can change the deals settings."
@@ -320,11 +315,11 @@ async def deals_now(ctx):
     except ApiError as err:
         if is_token_revoked(err):
             raise
-        print(f"deals: check failed (http {err.status})", file=sys.stderr)
+        bot.log.warning("the check failed: %s", err)
         await ctx.reply_ephemeral(f"the check failed (http {err.status}); try again in a minute.", public_fallback=True)
         return
     except Exception as err:
-        print(f"deals: check failed ({type(err).__name__})", file=sys.stderr)
+        bot.log.error("the check failed", exc_info=err)
         await ctx.reply_ephemeral("the check failed; try again in a minute, and ask whoever runs the bot to read its log if it keeps failing.", public_fallback=True)
         return
     problems = (f" Steam giveaways failed: {error}." if error else "") + "".join(f" {why}" for why in last_refusal)
@@ -345,7 +340,7 @@ async def start_watch(user_id, app_id, target_cents):
     """Looks the game up and stores the watch; returns the text to tell the member, a refusal or the confirmation."""
     if await bot.store.run(db.count_watches, user_id) >= MAX_WATCHES_PER_USER:
         return f"you can watch at most {MAX_WATCHES_PER_USER} games; remove one first."
-    quote = await asyncio.to_thread(prices.fetch_quote, transport, app_id, STEAM_CC)
+    quote = await prices.fetch_quote(transport, app_id, STEAM_CC)
     problem = quote_problem(quote, app_id)
     if problem:
         return problem
@@ -362,7 +357,7 @@ async def resolve_game(ctx, target, target_cents):
         return prices.parse_app_id(target)
     except prices.PriceError:
         pass
-    result = await asyncio.to_thread(search.search_game, transport, target, STEAM_CC)
+    result = await search.search_game(transport, target, STEAM_CC)
     if result.best:
         return result.best.app_id
     if result.choices:
@@ -418,12 +413,5 @@ async def watch_remove(ctx, watch_id: int):
     await ctx.reply_ephemeral(f"removed watch `{watch_id}`." if removed else f"you have no watch `{watch_id}`.", public_fallback=True)
 
 
-def main():
-    try:
-        raise SystemExit(bot.run() or 0)
-    except RuntimeError as err:
-        raise SystemExit(str(err))
-
-
 if __name__ == "__main__":
-    main()
+    bot.run_cli()

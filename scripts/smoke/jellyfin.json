@@ -22,7 +22,7 @@
     {
       "say": "!jellyfin recent",
       "expect_contains": [
-        "went wrong"
+        "unavailable"
       ],
       "timeout": 15
     },

@@ -23,6 +23,7 @@ PLAYLIST_HEADS = (b"#extm3u", b"[playlist]", b"<?xml", b"<mpd")
 
 # Populated once by configure(); empty JELLYFIN_URL means direct URLs only.
 JELLYFIN_URL = ""
+JELLYFIN_ALLOW_HTTP = False
 JELLYFIN_API_KEY = ""
 # A test points these at an httpx transport and a name resolver instead of the network.
 TRANSPORT = None
@@ -43,9 +44,10 @@ class Track:
 
 
 def configure(bot):
-    global JELLYFIN_URL, JELLYFIN_API_KEY
+    global JELLYFIN_URL, JELLYFIN_API_KEY, JELLYFIN_ALLOW_HTTP
     JELLYFIN_URL = (bot.setting("JELLYFIN_URL", "") or "").rstrip("/")
     JELLYFIN_API_KEY = bot.setting("JELLYFIN_API_KEY", "") or ""
+    JELLYFIN_ALLOW_HTTP = bot.setting("JELLYFIN_ALLOW_HTTP", False, type=bool)
 
 
 def jellyfin_enabled():
@@ -53,10 +55,10 @@ def jellyfin_enabled():
 
 
 def check_config():
-    """A plaintext, non-loopback JELLYFIN_URL leaks the API key; a URL without a key is a half-configured bot."""
+    """A plaintext JELLYFIN_URL leaks the API key outside your own network; a URL without a key is a half-configured bot."""
     if bool(JELLYFIN_URL) != bool(JELLYFIN_API_KEY):
         return "set both JELLYFIN_URL and JELLYFIN_API_KEY, or neither for direct-URL-only playback"
-    return jellyfin_api.url_problem(JELLYFIN_URL)
+    return jellyfin_api.url_problem(JELLYFIN_URL, allow_http=JELLYFIN_ALLOW_HTTP)
 
 
 def jellyfin_auth_header():

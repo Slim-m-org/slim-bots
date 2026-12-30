@@ -17,11 +17,13 @@ Keep your own bot in your own repository if it is not meant to be maintained her
 ## 2. Make the account and the token
 
 An admin opens Space settings, then Bots, and creates a bot.
-The token is shown once and does not rotate, so put it straight into the secret store you will run the bot from.
+The token is shown once, so put it straight into the secret store you will run the bot from.
+If it is lost, "Re-issue token" on the bot makes a new one and ends the old one.
 Treat it as a password: a bot is a member of the Space, and whoever holds the token acts as that member.
 
-A `401` from the server means the token was revoked.
-The framework exits on it rather than retrying, which is the behaviour you want.
+A `401` from the server means the token was revoked or re-issued.
+The framework ends with exit code 77 rather than trying again: a restart does not help, a new token does.
+Under systemd, `RestartPreventExitStatus=77` leaves such a bot stopped; Docker's restart rules treat every error alike and start it again.
 
 ## 3. Give it the permissions it needs, and no more
 
@@ -39,6 +41,7 @@ Develop in a private channel that holds only you and the bot.
 ## 5. Settings
 
 The bot's own settings are environment variables read through `bot.setting(name, default, type=...)`.
+A number that has limits takes `minimum=` and `maximum=`; whatever is missing or wrong is named in one message when the bot starts.
 `SLIMM_URL` and `SLIMM_BOT_TOKEN` are read by `Bot` itself.
 `SLIMM_DB_PATH` moves the sqlite file if your bot keeps state.
 
@@ -56,23 +59,56 @@ Then run the bot against a real Space in the private channel and use each comman
 ## 7. Run it
 
 Anywhere that can reach your Space over HTTPS and a websocket: a shell, a systemd unit, or a container.
-The compose entry only needs the environment and the command:
+Use the Space's public https address, also when the bot runs on the same machine: the library sends a token over plain http only to the machine itself, and inside a container `localhost` is the container.
+
+For a container, build a small image, so that it starts at once and does not install packages again each time.
+Put this beside `bot.py` as `Dockerfile`, with your bot's name for `mybot`:
+
+```dockerfile
+FROM python:3.12-slim
+RUN useradd --uid 10001 --no-create-home bot && install -d -o bot -g bot /data
+WORKDIR /bots/mybot
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
+ENV PYTHONUNBUFFERED=1 SLIMM_DB_PATH=/data/mybot.db SLIMM_CURSOR_DB=/data/cursor.db
+USER bot
+CMD ["python", "bot.py"]
+```
+
+And this as `.dockerignore`, or `COPY . .` puts your token and your database into the image:
+
+```text
+**/.env*
+**/*.db*
+**/*.pem
+**/*.key
+```
+
+And this as `compose.yaml`:
 
 ```yaml
 services:
   mybot:
-    image: python:3.12-slim
-    working_dir: /app
-    volumes: ["./bots/mybot:/app", "./data:/data"]
+    build: .
+    restart: unless-stopped
     environment:
       SLIMM_URL: https://your.space
       SLIMM_BOT_TOKEN: ${MYBOT_TOKEN}
-      SLIMM_DB_PATH: /data/mybot.db
-    command: sh -c "pip install -r requirements.txt && python bot.py"
-    restart: unless-stopped
+    volumes: ["mybot:/data"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  mybot:
 ```
 
-Put the token in an `.env` file or your orchestrator's secret store, not in the compose file you commit.
+`docker compose up -d --build` starts it and `docker compose logs -f` shows what it says.
+The bot runs as an ordinary user and can write only to `/data`, where it keeps its database.
+Put the token in an `.env` file (`MYBOT_TOKEN=slimbot_...`) or your orchestrator's secret store, not in the compose file you commit; keep `.env` out of git as well.
+
+The bots of this repo have ready images; the [README](../README.md#add-one-of-these-bots) shows how to run one.
 
 ## 8. Contributing it here
 

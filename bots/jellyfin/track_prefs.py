@@ -31,6 +31,11 @@ def remember(conn, slimm_user_id, *, audio=UNCHANGED, captions=UNCHANGED):
     conn.commit()
 
 
+def forget(conn, slimm_user_id):
+    conn.execute("DELETE FROM user_track_prefs WHERE slimm_user_id = ?", (slimm_user_id,))
+    conn.commit()
+
+
 def usable(item, audio, captions):
     """The remembered choices this title can honour; one it has no such track for is dropped so the media default plays."""
     audio = audio if audio is not None and tracks.audio_in(item, audio) else None

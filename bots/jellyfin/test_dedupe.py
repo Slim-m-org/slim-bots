@@ -52,6 +52,7 @@ class Feed:
     def poll(self):
         async def send_post(entry):
             self.sent.append(entry["item_ids"])
+            return True
 
         saved = (core.items_since, jellyfin.send_post, jellyfin.bot.store)
         core.items_since = asynced(lambda cursor: [i for i in self.items if i["DateCreated"] >= cursor])
@@ -169,8 +170,8 @@ def test_two_copies_arriving_in_one_poll_post_once():
 
 def test_the_setting_reads_from_the_environment_style_names():
     class FakeBot:
-        def setting(self, name, default=None, type=None, required=False):
-            return {"JELLYFIN_DEDUPE_DAYS": 3, "JELLYFIN_REANNOUNCE_REPLACED": "true"}.get(name, default)
+        def setting(self, name, default=None, **_kwargs):
+            return {"JELLYFIN_DEDUPE_DAYS": 3, "JELLYFIN_REANNOUNCE_REPLACED": True}.get(name, default)
 
     saved = (core.JELLYFIN_URL, core.JELLYFIN_API_KEY)
     try:

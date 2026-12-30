@@ -2,7 +2,7 @@
 
 A slim-m bot (directory `bots/warns`) that keeps a strike history per member and acts when the count reaches a number you pick: a timeout, or removal from the space.
 
-Needs `slim-m>=0.24.0`.
+Needs `slim-m>=0.32.0`.
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 It keeps its state in its own sqlite file (`SLIMM_DB_PATH`, default `warns.db`).
 
@@ -18,7 +18,7 @@ python3 bot.py
 | Command | Who | What it does |
 | --- | --- | --- |
 | `!warn @member [reason]` | Kick Members | add a warn; if a rule matches the new count, it runs |
-| `!warns [@member]` | anyone for themselves, Kick Members for others | the active warns, newest last, only you see the answer |
+| `!warns [@member]` | anyone for themselves, Kick Members for others | the active warns, newest last and the latest ones when not all fit, only you see the answer |
 | `!unwarn <number>` | Kick Members | remove one warn by its number, never one of your own |
 | `!unwarn clear @member` | Kick Members | remove every warn a member below you has |
 | `!warnrule add <count> timeout <duration>` | Manage Server | for example `!warnrule add 3 timeout 1h` |

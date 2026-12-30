@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import sys
+import logging
 import time
 
 from slimbots.media import format_hms
@@ -14,6 +14,8 @@ from pipeline import StreamError
 LEAD_SECONDS = 2.5  # how far ahead the replacement starts: a 4K film takes 1.3 to 1.9 s to give its first frame
 LATE_SECONDS = 1.0  # a replacement this far behind the room is started again instead of replaying what was just seen
 ATTEMPTS = 3  # the first use of a caption track can take minutes while Jellyfin reads it out of the file; the next start is quick
+
+log = logging.getLogger("jellyfin")
 
 
 class TrackSwitch:
@@ -89,7 +91,7 @@ class TrackSwitch:
                     await session.seek(session.position_seconds)
             session.sync_changed(seeked=broken is None)
         except (StreamError, OSError) as err:
-            print(f"jellyfin could not change tracks for {session.title!r}: {err}", file=sys.stderr)
+            log.warning("jellyfin could not change tracks: %s", err)
         finally:
             if self._task is asyncio.current_task():
                 self._task = None

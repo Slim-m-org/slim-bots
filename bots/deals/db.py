@@ -2,6 +2,10 @@
 
 import time
 
+from slimbots import KeyValueTable
+
+CONFIG = KeyValueTable("config")
+get_config, set_config = CONFIG.get, CONFIG.set
 KEEP_SEEN = 2000
 MISSING_AFTER = 3
 WATCH_COLUMNS = "id, user_id, app_id, name, target_price_cents, currency, last_price_cents, notified_price_cents, last_notified_at, misses"
@@ -20,19 +24,9 @@ def init_db(conn):
             created_at INTEGER NOT NULL, UNIQUE (user_id, app_id)
         );
         CREATE TABLE IF NOT EXISTS digest_seen (app_id INTEGER PRIMARY KEY, at INTEGER NOT NULL);
-        CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         """
     )
-    conn.commit()
-
-
-def get_config(conn, key, default=None):
-    row = conn.execute("SELECT value FROM config WHERE key = ?", (key,)).fetchone()
-    return row[0] if row else default
-
-
-def set_config(conn, key, value):
-    conn.execute("INSERT INTO config (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", (key, str(value)))
+    CONFIG.create(conn)
     conn.commit()
 
 
@@ -86,6 +80,11 @@ def remove_watch(conn, watch_id, user_id):
 
 def remove_watches_of(conn, user_id):
     conn.execute("DELETE FROM watches WHERE user_id = ?", (user_id,))
+    conn.commit()
+
+
+def forget_channel(conn, channel_id):
+    conn.execute("DELETE FROM config WHERE key = 'channel_id' AND value = ?", (channel_id,))
     conn.commit()
 
 

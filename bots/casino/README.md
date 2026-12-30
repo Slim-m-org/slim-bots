@@ -19,6 +19,7 @@ State (balances, cursors, in-progress blackjack hands) lives in a sqlite file ne
 - `!daily` - claim your daily chips.
 - `!balance` (`!bal`) - see your balance.
 - `!give <amount> <username>` - send chips to someone, resolved through `bot.space` as a `Member`.
+  The receiver is pinged at most once a minute by the same sender.
 - `!flip <amount|all> <heads|tails>` - a coinflip.
 - `!blackjack <amount|all>` (`!bj`) - deal a hand.
 - `!hit` / `!stand` - the two actions every hand always has.

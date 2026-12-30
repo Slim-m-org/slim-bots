@@ -3,8 +3,8 @@ The token Jellyfin hands back is logged out at once and never stored."""
 
 from __future__ import annotations
 
+import logging
 import re
-import sys
 import uuid
 from dataclasses import dataclass
 
@@ -15,6 +15,8 @@ import jellyfin_core
 CLIENT_NAME = "slim-m"
 CLIENT_VERSION = "1.0"
 MAX_DEVICE_LABEL = 40
+
+log = logging.getLogger("jellyfin")
 
 
 class QuickConnectDisabled(Exception):
@@ -83,8 +85,8 @@ async def close_session(pending, token):
         await _call("POST", "/Sessions/Logout", _client_header(pending.device_name, pending.device_id, token))
         return
     except ServiceError as err:
-        print(f"jellyfin quick connect: logout failed ({type(err).__name__}), deleting the device instead", file=sys.stderr)
+        log.warning("quick connect: logout failed (%s), deleting the device instead", type(err).__name__)
     try:
         await _call("DELETE", "/Devices", jellyfin_core.jellyfin_auth_header(), params={"id": pending.device_id})
     except ServiceError as err:
-        print(f"jellyfin quick connect: deleting the link device failed: {type(err).__name__}", file=sys.stderr)
+        log.warning("quick connect: deleting the link device failed: %s", type(err).__name__)

@@ -5,6 +5,7 @@ import sqlite3
 
 import slimbots.bot as botmod
 from slimbots import Bot, Permissions, cursor
+from slimbots.position import Position
 from slimbots.authors import AuthorFilter
 from slimbots.http import ApiError
 from slimbots.space import Space
@@ -160,6 +161,7 @@ async def test_a_role_revoked_while_the_bot_connects_is_applied(monkeypatch):
     bot._cursor_conn = sqlite3.connect(":memory:", isolation_level=None)
     cursor.init_table(bot._cursor_conn)
     cursor.set(bot._cursor_conn, "c1", 0)
+    bot._position = Position(bot._cursor_conn)
     client.respond("POST", "/sync", {"scopes": []})
     client.respond("GET", "/roles", ROLES)
     state = {"roles": ["approver"]}

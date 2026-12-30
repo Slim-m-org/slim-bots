@@ -25,7 +25,9 @@ Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 - `!request account` shows which Seerr user you are linked to.
 - `!request link @member <seerr username>` and `!request unlink @member` manage links, and only a member holding the approver permission (below) can use them.
 
-A request is filed as the member's linked Seerr user, so Seerr's own quotas and auto-approve rules apply to them.
+A request is filed as the member's linked Seerr user, so Seerr's own permissions, quotas and auto-approve rules apply to them.
+The bot sends it as that user (the `X-API-User` header), so their own approval rules apply.
+A deleted account's link is removed.
 An approver may link any Seerr account, an admin one included, which is how the owner gets their requests auto-approved.
 Members cannot link themselves, so nobody can file requests as someone else.
 One Seerr user links to at most one member.
@@ -35,7 +37,7 @@ An unlinked member is told to ask an approver, unless `SEERR_DEFAULT_USER_ID` na
 
 A new pending request is posted with Approve and Decline buttons.
 Pressing one, and running the link commands, needs the slim-m permission named by `SEERR_APPROVER_PERMISSION` (default `MANAGE_SERVER`; administrators pass every check).
-The check reads the member's roles, which needs the bot itself to hold `MANAGE_ROLES`, because slim-m only lists roles to a holder of that permission and `GET /me` answers only for the caller: without it the bot says so instead of guessing, and nobody can approve from the channel.
+The bot asks the server whether the member holds it in that channel, so it needs no permission of its own for this, and refuses when it gets no answer.
 The decision is made with the bot's Seerr key, so Seerr records the bot's account as the decider and the post names the member who pressed.
 
 ## Announcements
@@ -58,7 +60,7 @@ A poll where a send fails retries next cycle; what already landed is remembered.
 | --- | --- |
 | `SEERR_URL` | Seerr's base URL. Plaintext is accepted only for loopback or a bare docker service name that resolves to a Docker bridge address; anything else must be https. |
 | `SEERR_API_KEY` | The key from Settings, General. It goes in an `X-Api-Key` header and is never logged. |
-| `SEERR_POLL_SECONDS` | Poll interval, default 60. |
+| `SEERR_POLL_SECONDS` | Poll interval, default 60, at least 15. |
 | `SEERR_ALLOW_HTTP` | `1` allows a plaintext `http` URL to a host on your own network (every address it resolves to is private); a public host still needs https. Default off. |
 | `SEERR_APPROVER_PERMISSION` | The slim-m permission that may approve and decline, default `MANAGE_SERVER`. |
 | `SEERR_DEFAULT_USER_ID` | Optional Seerr user id to request as for members who have not linked. |

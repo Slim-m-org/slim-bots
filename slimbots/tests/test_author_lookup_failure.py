@@ -6,6 +6,7 @@ import pytest
 
 from slimbots import Bot
 from slimbots.authors import AuthorFilter
+from slimbots.context import permissions_of
 from slimbots.http import ApiError
 from slimbots.lifecycle import guard_dispatch
 from slimbots.space import Space
@@ -35,6 +36,19 @@ async def test_a_command_from_an_author_the_server_failed_to_look_up_is_logged_n
         await guard_dispatch(bot.process_message, MESSAGE)
     assert ran == []
     assert any("process_message" in record.getMessage() and "HTTP 503" in record.getMessage() for record in caplog.records)
+
+
+async def test_a_failed_lookup_leaves_the_members_id_out_of_the_log(caplog):
+    bot, client, _ = a_bot()
+    bot.ignore_bots = True
+    down = ApiError(503, {"error": "unavailable"})
+    for path in ("/users/stranger", "/members/stranger/permissions"):
+        client.respond("GET", path, down)
+    with caplog.at_level(logging.INFO):
+        await bot.authors.is_automated("stranger")
+        await bot._refresh_author_permissions(bot.space._make_member({"id": "stranger", "username": "s", "display_name": "S"}))
+        await permissions_of(bot, "stranger", "c1")
+    assert len(caplog.records) == 3 and "stranger" not in caplog.text
 
 
 async def test_a_revoked_token_during_the_author_lookup_reaches_the_caller():

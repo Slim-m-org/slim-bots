@@ -6,6 +6,7 @@ from functools import partial
 
 from slimbots.limits import ValidationError, require_len
 from slimbots.voice import VoiceError, join_to_speak, speak_refusal, start_or_leave
+from slimbots.web import ServiceError
 
 import accounts
 import answers
@@ -72,7 +73,7 @@ async def begin(ctx, item):
     """Loads the item, and asks resume-or-start-over when the account has a saved position for it."""
     try:
         full_item = await _load_for_playback(ctx, item)
-    except jellyfin_core.JellyfinAuthError:
+    except ServiceError:
         await answers.tell(ctx, "jellyfin is unavailable right now.")
         return
     if full_item is None:
@@ -153,7 +154,7 @@ async def run_watch(ctx, query):
             await answers.tell(ctx, f"`{p}watch` needs your own jellyfin account here - `{p}jellyfin link` links it.")
             return
         item = await _find_item(ctx, query, user_id)
-    except jellyfin_core.JellyfinAuthError:
+    except ServiceError:
         await answers.tell(ctx, "jellyfin is unavailable right now.")
         return
     if item is not None:

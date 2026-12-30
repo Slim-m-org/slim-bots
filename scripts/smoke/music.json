@@ -48,7 +48,7 @@
       "say": "~play",
       "timeout": 15,
       "expect_contains": [
-        "join a voice channel"
+        "give a song"
       ]
     },
     {

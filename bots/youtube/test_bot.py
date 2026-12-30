@@ -2,6 +2,7 @@
 """`!yt` against FakeAsyncClient and FakeVoice, with the video lookup faked; run directly: python3 test_bot.py."""
 
 import asyncio
+import contextlib
 
 import bot as yt
 import party as parties
@@ -229,6 +230,69 @@ def test_only_the_starter_the_queuer_or_a_manager_may_steer():
         assert rig.party().paused
 
     run(rig, scenario)
+
+
+def permit(rig, user, bits, channel="v1"):
+    rig.client.respond("GET", f"/members/{user}/permissions?channel_id={channel}", {"permissions": bits, "channel_id": channel})
+
+
+def test_answers_name_only_a_party_the_member_can_see():
+    rig = Rig(member_channels={"u1": "v1"})
+    permit(rig, "u2", 0)
+
+    async def scenario():
+        await rig.say(f"!yt {RICK}")
+        for command in ("!yt np", "!yt queue", "!yt pause"):
+            await rig.say(command, user="u2", msg_id=command)
+            assert rig.replies()[-1] == "nothing is playing.", rig.replies()[-1]
+        assert not rig.party().paused
+
+    run(rig, scenario)
+
+
+def test_someone_outside_a_call_they_can_see_still_reads_what_plays():
+    rig = Rig(member_channels={"u1": "v1"})
+    permit(rig, "u2", Permissions.VIEW_CHANNEL)
+
+    async def scenario():
+        await rig.say(f"!yt {RICK}")
+        await rig.say("!yt np", user="u2", msg_id="m2")
+        assert "Never Gonna Give You Up" in rig.replies()[-1]
+
+    run(rig, scenario)
+
+
+def test_an_answer_to_a_deleted_command_is_not_posted_in_the_channel():
+    rig = Rig()
+    rig.client.respond("POST", "/channels/c1/ephemeral-messages", ApiError(404, {"error": "message not found"}))
+
+    async def scenario():
+        await rig.say("!yt np")
+        assert [m for m in rig.client.sent if m.get("channel_id") == "c1"] == []
+
+    run(rig, scenario)
+
+
+def test_a_channel_manager_may_press_the_buttons_when_the_bot_cannot_read_roles():
+    rig = Rig()
+    rig.client.respond("GET", "/roles", ApiError(403, {"error": "missing permission"}))
+    rig.client.respond("GET", "/members/u3/permissions", {"permissions": Permissions.MANAGE_CHANNELS})
+
+    async def body():
+        with contextlib.suppress(ApiError):
+            await yt.bot.space.refresh_roles()
+        await yt.bot.space.refresh_members()
+        await rig.say(f"!yt {RICK}")
+        press = {"type": "interaction.created", "interaction_id": "i1", "channel_id": "v1", "kind": "call_control",
+                 "custom_id": "yt-playpause", "user_id": "u3"}
+        await yt.bot._handle_frame(press)
+        await asyncio.gather(*[t for t in yt.bot._background_tasks if not t.get_name().startswith("youtube-")])
+        paused = rig.party().paused
+        for party in parties.live_parties().values():
+            await party.stop(reason="test over")
+        assert paused, rig.replies()
+
+    asyncio.run(body())
 
 
 def test_a_video_that_ends_plays_the_next_and_the_last_one_ends_the_party():

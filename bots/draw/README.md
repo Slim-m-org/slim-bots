@@ -2,10 +2,10 @@
 
 A slim-m bot (directory `bots/draw`, command `!draw`) that draws on the Voice Canvas of the call you are in.
 `!draw <prompt>` has a model look at the canvas, pick free space and draw your prompt with real canvas objects (strokes, shapes, text, notes).
-`!draw trace <word>` is the older picture tracer: it finds an openly licensed picture and redraws a simplified version as stroke objects, crediting the source.
+`!draw trace <word>` is the older picture tracer: it finds a picture on the web and redraws a simplified version as stroke objects, crediting the source.
 Without a model configured, `!draw <word>` does the tracing.
 
-Needs `slim-m>=0.27.0` and Pillow (to read the canvas and downloaded pictures); the model call uses the official `anthropic` package.
+Needs `slim-m>=0.32.0` and Pillow (to read the canvas and downloaded pictures); the model call uses the official `anthropic` package.
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 It keeps the ids of the objects it placed in its own sqlite file (`SLIMM_DB_PATH`, default `draw.db`) so undo works after a restart.
 
@@ -20,6 +20,7 @@ python3 bot.py
 The bot acts where you are: it finds the voice call you are in and draws on that call's canvas, wherever you typed the command (a voice call's own chat works).
 When that channel's canvas is turned off it says so instead of drawing; someone who manages channels can turn it on in the channel's settings.
 It needs `VIEW_CHANNEL` and `USE_CANVAS` there, and says exactly which one is missing when it lacks one.
+`!draw paste` uploads the picture, so it needs `ATTACH_FILES` too.
 It also draws only for someone who may draw on that canvas themselves: a member without `USE_CANVAS` in the call (a spectator, by role or by a channel setting) is told so, and `!draw clear` needs Manage Canvas in that call.
 These checks need slim-m with the channel-scoped member permissions read; an older server only checks deployment-wide rights.
 If you are in no call it asks you to join one.
@@ -29,7 +30,7 @@ If you are in no call it asks you to join one.
 | Command | Who | What it does |
 | --- | --- | --- |
 | `!draw <prompt>` | anyone | the model draws your prompt in free space on your call's canvas; one drawing per member per two minutes, one at a time per call |
-| `!draw photo [subject]` | anyone | a line drawing traced from a photo (the attached image, else the best freely licensed picture of the subject, credited); no model, no tokens; one per member per minute |
+| `!draw photo [subject]` | anyone | a line drawing traced from a photo (the attached image, else the best picture from the web of the subject, credited); no model, no tokens; one per member per minute |
 | `!draw color [subject]` | anyone | the whole picture (attached, else the first picture found, credited) as coloured brushwork: rows of touching strokes, each a run of one colour from a 48-colour palette; no crop, no model, no tokens; one per member per minute |
 | `!draw paste [subject]` | anyone | the picture itself as one image object on the canvas (uploaded as an attachment, sized into the free area), credited; no drawing |
 | `!draw shaded [subject]` (alias `dots`) | anyone | a tonal squiggle portrait of the image attached to your message, else of the first picture found for the subject (credited), drawn whole with its background, no face crop; no model, no tokens; one per member per minute |
@@ -37,7 +38,7 @@ If you are in no call it asks you to join one.
 | `!draw undo` | the member who drew it | remove your latest drawing in the call you are in, every object of it |
 | `!draw clear` | Manage Canvas | remove every drawing the bot made on your call's canvas |
 
-Typing `!draw ` opens a pick list of the modes (`photo`, `shaded`, `trace`, `undo`, `clear`) while anything else you type is still just the idea to draw; the list needs a slimbots with `suggest` and a slim-m with command options, and without them the bot works the same minus the list.
+Typing `!draw ` opens a pick list of the modes (`photo`, `shaded`, `color`, `paste`, `trace`, `undo`, `clear`) while anything else you type is still just the idea to draw; the list needs a slimbots with `suggest` and a slim-m with command options, and without them the bot works the same minus the list.
 A prompt is at most 200 characters (60 for a trace), the prompt goes only into the user turn of the model call, and mentions in replies are defused.
 
 ## How a prompt becomes a drawing
@@ -60,9 +61,9 @@ A model that declines, errors or draws nothing gets a plain sentence back; the A
 ## Cost
 
 Each `!draw <prompt>` is a short conversation of up to 12 rounds: the model plans (extended thinking, `DRAW_AI_THINKING_BUDGET` tokens), draws, and after each round gets an image of its own drawing so far to correct proportions.
-Every round carries the images, and `DRAW_AI_MAX_TOKENS` (default 16000) bounds each reply, so a drawing costs noticeably more than a single call; watch `DRAW_AI_DAILY_CAP`.
+Every round carries the images, and `DRAW_AI_MAX_TOKENS` (default 16000) bounds each reply, so a drawing costs noticeably more than a single call; watch `DRAW_AI_DAILY_CAP`, which counts drawings, not rounds.
 The default model is `claude-sonnet-4-6`, so a drawing is one image in and up to a few thousand tokens out; check current pricing before opening it to a large community.
-`DRAW_AI_DAILY_CAP` (default 100) bounds the calls per day and `DRAW_AI_COOLDOWN` (default 120 seconds) bounds one member.
+`DRAW_AI_DAILY_CAP` (default 100) bounds the AI drawings per day (up to 12 model calls each) and `DRAW_AI_COOLDOWN` (default 120 seconds) bounds one member.
 
 ## A local model instead
 
@@ -90,7 +91,7 @@ There is no content scanning, as everywhere in slim-m: the bot is rate limited, 
 | `DRAW_MODEL` | `claude-sonnet-4-6` | the Anthropic model id |
 | `DRAW_AI_MAX_TOKENS` | `16000` | output tokens per model reply (thinking included), 1536 to 32000 |
 | `DRAW_AI_THINKING_BUDGET` | `2048` | tokens the model may think before drawing, at least 1024; `0` turns thinking off |
-| `DRAW_AI_DAILY_CAP` | `100` | model calls per day |
+| `DRAW_AI_DAILY_CAP` | `100` | AI drawings per day, each up to 12 model calls |
 | `DRAW_AI_TIME_CAP` | `180` | seconds before an AI drawing stops asking the model and places what it has, at least 30 |
 | `DRAW_AI_REQUEST_TIMEOUT` | `90` | seconds one model request may take, at least 10 |
 | `DRAW_AI_COOLDOWN` | `120` | seconds between one member's drawings |
@@ -192,8 +193,8 @@ The algorithms of the plotter tools (linedraw, DrawingBotV3's sketch and squiggl
 ## Replies and the log
 
 A drawing is acknowledged straight away in the channel ("drawing ..., this takes a minute or two") and the result is posted there too, so the call sees what happened; pure errors (no call, missing rights, cooldown, a refusal) stay private to whoever asked.
-Every command writes one line to stdout when it ends, for example `draw command=draw channel=<call id> outcome="drew 41" source=wikipedia search=0.9s download=0.4s model=52.3s place=7.2s total=61.0s prompt="barack obama"`.
-It has the outcome (drew N, refused with the reason, no call, cooldown, busy, no source, error and its class), the source used and the time per stage, and never a key or more than 60 characters of the prompt.
+Every command writes one line to stdout when it ends, for example `draw command=draw channel=<call id> outcome="drew 41" source=wikipedia search=0.9s download=0.4s model=52.3s place=7.2s total=61.0s`.
+It has the outcome (drew N, refused with the reason, no call, cooldown, busy, no source, error and its class), the source used and the time per stage, and never a key or the words a member typed.
 An unexpected exception is logged with its traceback on a `draw traceback` line, because the framework otherwise swallows a handler's exception.
 
 ## Placement speed
@@ -202,4 +203,7 @@ When the server has `POST /channels/{id}/canvas/objects/batch`, a drawing goes d
 A 429 backs off and retries; a 404 or 405 on the first batch means an older server, which is remembered for the process and every object is then placed alone at the usual pace.
 All objects of one drawing carry the same `props.group`, so the client treats them as one undo step.
 `!draw undo` and `clear` remove in ops of 64 ids, three at a time, backing off on 429.
-Batch placement needs `slimbots` with `Canvas.place_many`, which is not in a release yet.
+A traced drawing that was removed in the app gives up its place when the six places are next needed.
+An attempt that drew nothing and asked no model waits 10 seconds instead of the full time.
+When an account is deleted its name and words are removed from the database; its drawings stay until `!draw clear`.
+Batch placement uses `Canvas.place_many` from `slimbots`.

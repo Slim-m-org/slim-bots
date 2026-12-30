@@ -11,6 +11,7 @@ from slimbots.chooser import EXPIRES_SECONDS, Chooser, PickBase
 from slimbots.components import MAX_LABEL, grid
 from slimbots.media import format_hms
 from slimbots.text import clip
+from slimbots.web import ServiceError
 
 import accounts
 import jellyfin_core
@@ -97,6 +98,12 @@ class WatchChooser(Chooser):
     async def handle(self, interaction, pick, action):
         bot = interaction.bot
         await interaction.ack()
+        try:
+            await self._act(bot, pick, action)
+        except ServiceError:
+            await self.close(bot, pick, "jellyfin is unavailable right now.")
+
+    async def _act(self, bot, pick, action):
         if action.startswith("sel:"):
             await _select(bot, pick, int(action[4:]))
         elif action in ("resume", "restart"):

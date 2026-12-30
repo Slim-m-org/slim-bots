@@ -27,8 +27,9 @@ async def test_unreadable_roles_fall_back_to_the_permissions_route(monkeypatch, 
     bot, client = make(monkeypatch)
     client.respond("GET", "/members/bot-1/permissions", {"user_id": "bot-1", "permissions": 0})
     client.respond("GET", "/members/u1/permissions", {"user_id": "u1", "permissions": int(Permissions.MANAGE_SERVER)})
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         assert await bot._load_roles() is False
+        bot.permissions_readable = None  # what a reconnect does
         assert await bot._load_roles() is False
     await bot.space.refresh_members()
 
@@ -36,7 +37,7 @@ async def test_unreadable_roles_fall_back_to_the_permissions_route(monkeypatch, 
 
     assert member.has_permission(Permissions.MANAGE_SERVER)
     assert bot.permissions_readable is True
-    assert len([r for r in caplog.records if "cannot read roles" in r.message]) == 1
+    assert [r.levelno for r in caplog.records if "cannot read roles" in r.message] == [logging.INFO]
 
 
 async def test_unreadable_roles_and_no_route_is_logged_and_named_in_the_refusal(monkeypatch, caplog):

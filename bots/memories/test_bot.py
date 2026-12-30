@@ -278,5 +278,37 @@ def test_startup_warns_about_a_listed_name_that_is_ambiguous_or_restricted():
     assert len(warnings) == 2, warnings
 
 
+def test_what_a_bot_wrote_is_neither_quoted_nor_counted():
+    theirs = msg(ms(2025, 11, 4), "the daily feed item number forty two of the day", author="u-feed")
+    client = setup({"c-gen": [theirs]})
+    client.respond("GET", "/users/u-feed", {**human("u-feed", "feed", "Feed"), "is_bot": True, "role_ids": []})
+    say("!onthisday")
+    assert "feed item" not in client.sent[-1]["content"]
+    say("!recap 2025-11")
+    assert "nothing was said" in client.sent[-1]["content"]
+
+
+def test_two_recaps_never_read_at_once():
+    setup({"c-gen": [msg(ms(2026, 10, 4), "we planned the trip properly this time")]})
+    real, running, most = history.fetch_window, [0], [0]
+
+    async def slow(*args):
+        running[0] += 1
+        most[0] = max(most[0], running[0])
+        await asyncio.sleep(0.02)
+        running[0] -= 1
+        return await real(*args)
+
+    async def both():
+        await asyncio.gather(memories.recap_text(2026, 10), memories.recap_text(2026, 10))
+
+    history.fetch_window = slow
+    try:
+        asyncio.run(both())
+    finally:
+        history.fetch_window = real
+    assert most[0] == 1
+
+
 if __name__ == "__main__":
     run_module_tests(globals())

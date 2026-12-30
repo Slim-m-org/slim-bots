@@ -3,12 +3,13 @@
 
 import asyncio
 import os
+import sys
 
 os.environ.setdefault("SLIMM_CHANNELS", "c1")
 
 import bot as casino
-from slimbots import Store
-from slimbots.testing import FakeAsyncClient, handle_frame, human, run_module_tests, wire_bot
+from slimbots import ApiError, Store
+from slimbots.testing import FakeAsyncClient, handle_frame, human, mentions_in, run_module_tests, wire_bot
 
 MEMBERS = [
     human("u1", "nick", "Nick", role_ids=[]),
@@ -26,6 +27,7 @@ def setup():
     casino.bot.store = Store(":memory:", migrate=casino.init_db)
     asyncio.run(casino.bot.store.open())
     casino._command_limiter._hits.clear()
+    sys.modules["economy"].give_ping._last.clear()
     client = FakeAsyncClient(me_id="bot-1")
     client.respond("GET", "/members", MEMBERS)
     wire_bot(casino.bot, client, me_id="bot-1")
@@ -257,6 +259,47 @@ def test_a_double_after_a_hit_is_refused_and_costs_nothing():
     client = setup()
     assert _play(client, ["5H", "6H", "2C", "5D", "2D"], "!blackjack 10", "!hit", "!double") == 90
     assert "first two cards" in client.sent[-1]["content"]
+
+
+def test_hints_use_the_prefix_the_server_gave_this_bot():
+    client = setup()
+    saved, casino.bot.prefix = casino.bot.prefix, "?"
+    try:
+        process(client, message("u1", "?flip all heads", "m1"), message("u1", "?hit", "m2"), message("u1", "?leaderboard", "m3"))
+    finally:
+        casino.bot.prefix = saved
+    said = [m["content"] for m in client.sent]
+    assert "`?daily`" in said[0] and "`?blackjack <amount>`" in said[1] and "`?daily`" in said[2], said
+
+
+def test_the_second_split_hand_is_not_offered_surrender():
+    client = setup()
+    casino.casino_core.credit(casino.bot.store.connection, "u1", 100)
+    original = casino.casino_core.draw_card
+    script_cards(["8H", "8D", "9S", "7C", "2H", "3D"])
+    try:
+        process(client, message("u1", "!blackjack 10", "m1"), message("u1", "!split", "m2"), message("u1", "!stand", "m3"))
+    finally:
+        restore_draw_card(original)
+    assert "hand 2" in client.sent[-1]["content"] and "surrender" not in client.sent[-1]["content"]
+
+
+def test_the_leaderboard_leaves_out_people_it_cannot_find():
+    client = setup()
+    casino.casino_core.credit(casino.bot.store.connection, "u1", 10)
+    casino.casino_core.credit(casino.bot.store.connection, "gone-0123456789", 500)
+    client.respond("GET", "/users/gone-0123456789", ApiError(404, {"error": "no such user"}))
+    process(client, message("u1", "!leaderboard"))
+    assert client.sent[-1]["content"] == "chip leaderboard:\n1. Nick - 10"
+
+
+def test_a_repeated_gift_names_the_receiver_without_pinging_again():
+    client = setup()
+    casino.casino_core.credit(casino.bot.store.connection, "u1", 100)
+    process(client, message("u1", "!give 1 sam", "m1"), message("u1", "!give 1 sam", "m2"))
+    first, second = client.sent[-2]["content"], client.sent[-1]["content"]
+    assert mentions_in(first) == {"sam"} and mentions_in(second) == set(), (first, second)
+    assert "to sam" in second
 
 
 def test_blackjack_surrender_refunds_half():

@@ -3,7 +3,7 @@
 A slim-m bot (directory `bots/homelab`, command `!homelab`) that keeps a few status tiles on a voice or canvas channel's canvas: Proxmox nodes and guests, Docker containers, and what Jellyfin is playing.
 Each tile is one canvas note that is edited in place every interval, never placed again, so the canvas stays at three notes.
 
-Needs `slim-m>=0.21.0`.
+Needs `slim-m>=0.32.0`.
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 It keeps the id of each note in its own sqlite file (`SLIMM_DB_PATH`, default `homelab.db`).
 It reads Proxmox and Jellyfin through the library's `JsonService`, which follows a redirect only within the same host, so a token is never sent anywhere else.
@@ -18,7 +18,7 @@ HOMELAB_PROXMOX_TOKEN='user@pam!tokenid=secret' \
 python3 bot.py
 ```
 
-It also works on a canvas channel; a voice channel whose canvas is off is refused at start with a message naming the setting.
+It also works on a canvas channel; while the canvas is off, or the channel is gone or of another kind, the bot draws nothing, `!homelab` says why, and it starts again once the channel allows it.
 The bot needs `VIEW_CHANNEL` and `USE_CANVAS` in that voice channel, and `SLIMM_CHANNELS` should include it so a removed tile is noticed at once.
 A source with no settings is simply not drawn; with none set the bot says what to set when you type `!homelab`.
 

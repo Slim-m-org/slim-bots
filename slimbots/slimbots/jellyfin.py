@@ -15,9 +15,16 @@ def auth_header(api_key: str) -> str:
     return f'MediaBrowser Token="{api_key}"'
 
 
-def url_problem(url: str) -> str | None:
-    """Why `JELLYFIN_URL` cannot carry the key, or None; plaintext is only for loopback."""
-    return service_url_problem("JELLYFIN_URL", url) if url else None
+def url_problem(url: str, *, allow_http: bool | None = None) -> str | None:
+    """Why `JELLYFIN_URL` cannot carry the key, or None; plaintext is only for loopback.
+    A bot with a `JELLYFIN_ALLOW_HTTP` setting passes it as `allow_http`: on, a host in your own network may have it too."""
+    if not url:
+        return None
+    if allow_http is None:
+        return service_url_problem("JELLYFIN_URL", url)
+    return service_url_problem(
+        "JELLYFIN_URL", url, allow_http=allow_http, bare_hostnames=True, opt_in="JELLYFIN_ALLOW_HTTP", key_setting="JELLYFIN_API_KEY",
+    )
 
 
 def service(url: str, api_key: str, *, user_agent: str, **options: Any) -> JsonService:

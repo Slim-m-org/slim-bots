@@ -4,21 +4,25 @@ updates:
     directory: /
     schedule:
       interval: weekly
-  # The bot templates' lock, compiled from bot-templates-requirements.in.
-  - package-ecosystem: pip
-    directory: /
+  # The python image under every bot image.
+  - package-ecosystem: docker
+    directory: /docker
     schedule:
       interval: weekly
-    groups:
-      bot-templates:
-        patterns: ["*"]
-        update-types: [minor, patch]
-  # slimbots' pyproject.toml and the requirements-*.in files its CI, livekit and build locks compile from.
+    ignore:
+      # A new Python is a decision: the test jobs move with it.
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]
+  # Every Python lock in one pull request, because the images must hold what the tests run with (test_bot_images.py).
   - package-ecosystem: pip
-    directory: /slimbots
+    directories: [/, /docker, /slimbots]
     schedule:
       interval: weekly
+    ignore:
+      # OpenCV 5 has no CascadeClassifier, which bots/draw falls back on to find a face.
+      - dependency-name: opencv-python-headless
+        update-types: [version-update:semver-major]
     groups:
-      slimbots:
+      python:
         patterns: ["*"]
         update-types: [minor, patch]

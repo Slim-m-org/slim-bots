@@ -33,6 +33,7 @@ The bot polls Radarr's history every `RADARR_POLL_SECONDS` (default 60) and post
 More than five movies of one kind in a single poll (a bulk import) collapse into one summary post.
 A cold start begins at the newest history record, so the existing backlog is never announced.
 The cursor is the history record id, kept in `SLIMM_DB_PATH`.
+One poll reads at most the newest 500 history records, so after a long outage of the bot whatever is older than those is never announced.
 
 Repeats are dropped by the movie's provider id (TMDB, else IMDb), never by file:
 
@@ -50,7 +51,7 @@ A poll where a send fails keeps its cursor and retries next cycle; what already 
 | --- | --- |
 | `RADARR_URL` | Radarr's base URL. Plaintext is accepted only for loopback or a bare docker service name that resolves to a Docker bridge address; anything else must be https. |
 | `RADARR_API_KEY` | Radarr's key from Settings, General. It goes in an `X-Api-Key` header and is never logged. |
-| `RADARR_POLL_SECONDS` | Poll interval, default 60. |
+| `RADARR_POLL_SECONDS` | Poll interval, default 60, at least 15. |
 | `RADARR_ALLOW_HTTP` | `1` allows a plaintext `http` URL to a host on your own network (every address it resolves to is private); a public host still needs https. Default off. |
-| `RADARR_QUALITY_PROFILE` | Profile name or id for `add`; default is the first Radarr lists. |
-| `RADARR_ROOT_FOLDER` | Root folder path for `add`; default is the first Radarr lists. |
+| `RADARR_QUALITY_PROFILE` | Profile name or id for `add`; default is the first Radarr lists. A name Radarr does not list is refused at `add`. |
+| `RADARR_ROOT_FOLDER` | Root folder path for `add`; default is the first Radarr lists. A name Radarr does not list is refused at `add`. |

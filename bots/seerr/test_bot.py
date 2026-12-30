@@ -13,6 +13,7 @@ import seerr_cog  # noqa: E402
 import seerr_core as core  # noqa: E402
 from arrkit.service import AuthError  # noqa: E402
 from arrkit.testkit import FakeApi, Harness, Patched  # noqa: E402
+from slimbots import ApiError, Permissions  # noqa: E402
 from slimbots.testing import run_module_tests  # noqa: E402
 
 harness = Harness(seerr.bot, core.init_db)
@@ -24,6 +25,11 @@ def request(rid, status=1, media_status=3, kind="movie", tmdb=100, by="amy"):
 
 def details(media_type, tmdb_id):
     return {"title": f"Title {tmdb_id}", "year": "2021"}
+
+
+def may(client, user_id, permissions):
+    """What the server answers when the bot asks about a member; the bot itself cannot read the roles in any test here."""
+    client.respond("GET", f"/members/{user_id}/permissions?channel_id=c1", {"user_id": user_id, "permissions": permissions, "channel_id": "c1"})
 
 
 def fresh_db():
@@ -164,7 +170,7 @@ def test_a_failed_send_retries_without_repeating_what_landed():
     async def flaky(*args, **kwargs):
         attempts.append(1)
         if len(attempts) == 2:
-            raise seerr.ApiError(500, "boom")
+            raise ApiError(500, "boom")
         return await real_send(*args, **kwargs)
 
     client.send = flaky
@@ -226,9 +232,8 @@ def test_account_tells_an_unlinked_member_to_ask_an_approver_and_shows_a_link():
 
 
 def test_link_reads_the_member_and_the_name_across_any_whitespace():
-    from slimbots import Permissions
-    client = harness.setup(roles=[{"id": "r-everyone", "name": "@everyone", "permissions": 0, "is_everyone": True}])
-    seerr.bot.space.members["u1"]._base_permissions = Permissions.MANAGE_SERVER
+    client = harness.setup()
+    may(client, "u1", Permissions.MANAGE_SERVER)
     fake = seerr_api()
     fake.users = [{"id": 5, "displayName": "amy"}]
     with Patched(core, "api", fake):

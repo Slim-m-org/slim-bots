@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 """bot-github-releases: posts each new slim-m client and server release with condensed notes; see README.md."""
 
-import asyncio
-import sys
 import uuid
 from dataclasses import dataclass
 
 import feed as feedmod
 import notes
-from slimbots import ApiError, Bot, KeyValueTable, LedgerTable
-from slimbots.http import is_token_revoked
+from slimbots import Bot, KeyValueTable, LedgerTable
 
 MIN_POLL_SECONDS = 60
 POST_NAMESPACE = uuid.UUID("5d0c7a8e-3f61-4c1e-9b7a-2e8d4f6a1c33")
@@ -40,7 +37,7 @@ def mark_seen(conn, releases, initialize=False):
     conn.commit()
 
 
-bot = Bot(prefix="!", require_channels=True, default_data_path="github-releases.db", store_migrate=init_db)
+bot = Bot(prefix="!", one_channel=True, default_data_path="github-releases.db", store_migrate=init_db)
 
 
 @dataclass
@@ -52,14 +49,10 @@ class Config:
     announce_latest: bool
 
 
-def clamp_poll(seconds):
-    return max(seconds, MIN_POLL_SECONDS)
-
-
 config = Config(
     repo=bot.setting("GH_REPO", None),
     token=bot.setting("GITHUB_TOKEN", None),
-    poll_seconds=clamp_poll(bot.setting("GH_POLL_SECONDS", 600, type=int)),
+    poll_seconds=bot.setting("GH_POLL_SECONDS", 600, type=int, minimum=MIN_POLL_SECONDS),
     prefixes=tuple(bot.setting("GH_TAG_PREFIXES", ["client-v", "server-v"], type=list)),
     announce_latest=bot.setting("GH_ANNOUNCE_LATEST", False, type=bool),
 )
@@ -91,10 +84,11 @@ def order_key(release):
 
 
 async def post(release, prefix):
+    """False when the channel takes no posts right now, so this one is for the next cycle."""
     assert bot.client is not None and bot.channel is not None, "post runs only once connected to one channel"
     product, version = describe(release, prefix)
     url = release_url(release)
-    await bot.client.send(
+    return await bot.client.deliver(
         bot.channel, notes.render(product, version, url, release.get("body")),
         message_id=str(uuid.uuid5(POST_NAMESPACE, f"{config.repo}|{release['id']}")),
     )
@@ -106,42 +100,37 @@ async def first_run(candidates):
         matching = [r for r in candidates if match_prefix(r["tag_name"])]
         if matching:
             newest = max(matching, key=order_key)
-            await post(newest, match_prefix(newest["tag_name"]))
+            if not await post(newest, match_prefix(newest["tag_name"])):
+                return False
     await bot.store.run(mark_seen, candidates, True)
+    return True
 
 
 async def announce_new(candidates):
     already = await bot.store.run(seen_ids)
     for release in sorted((r for r in candidates if str(r["id"]) not in already), key=order_key):
         prefix = match_prefix(release["tag_name"])
-        if prefix:
-            await post(release, prefix)
+        if prefix and not await post(release, prefix):
+            return False
         await bot.store.run(mark_seen, [release])
+    return True
 
 
 async def poll_once(feed):
     """One cycle; returns seconds GitHub asked us to wait, or None. A failed post leaves the etag unaccepted."""
     result = await feed.fetch()
     if result.status == "limited":
-        print(f"github rate limited ({result.detail}), waiting {result.wait}s", file=sys.stderr)
+        bot.log.warning("github rate limited (%s), waiting %ss", result.detail, result.wait)
         return result.wait
     if result.status == "error":
-        print(f"github fetch failed: {result.detail}, retrying next cycle", file=sys.stderr)
+        bot.log.warning("github fetch failed: %s, retrying next cycle", result.detail)
         return None
     if result.status == "unchanged":
         return None
     candidates = [r for r in result.releases if eligible(r)]
-    try:
-        if await bot.store.run(is_initialized):
-            await announce_new(candidates)
-        else:
-            await first_run(candidates)
-    except ApiError as err:
-        if is_token_revoked(err):
-            raise
-        print(f"send failed, will retry next cycle: {err}", file=sys.stderr)
-        return None
-    feed.accept(result)
+    announce = announce_new if await bot.store.run(is_initialized) else first_run
+    if await announce(candidates):
+        feed.accept(result)
     return None
 
 

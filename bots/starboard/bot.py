@@ -4,10 +4,11 @@
 import asyncio
 import contextlib
 import time
+import urllib.parse
 import uuid
 
 from slimbots import Bot, KeyValueTable
-from slimbots.http import ApiError
+from slimbots.http import ApiError, is_not_found
 from slimbots.lifecycle import guard_dispatch
 from slimbots.migrations import ensure_columns
 from slimbots.text import clip, escape_mentions, one_line
@@ -17,21 +18,14 @@ META = KeyValueTable("meta")
 
 
 def init_db(conn):
+    """Keeps ids, counts and times only: a message's text is read from the server when it is needed."""
     conn.executescript(
         """
-        CREATE TABLE IF NOT EXISTS seen (
-            message_id TEXT PRIMARY KEY,
-            channel_id TEXT NOT NULL,
-            author_id TEXT NOT NULL,
-            content TEXT NOT NULL,
-            attachments INTEGER NOT NULL DEFAULT 0,
-            seen_at INTEGER NOT NULL
-        );
         CREATE TABLE IF NOT EXISTS starred (
             message_id TEXT PRIMARY KEY,
             channel_id TEXT NOT NULL,
             author_id TEXT NOT NULL,
-            content TEXT NOT NULL,
+            content TEXT NOT NULL DEFAULT '',
             attachments INTEGER NOT NULL DEFAULT 0,
             highlight_id TEXT NOT NULL,
             count INTEGER NOT NULL,
@@ -41,9 +35,24 @@ def init_db(conn):
     )
     META.create(conn)
     conn.commit()
-    for table in ("seen", "starred"):
-        ensure_columns(conn, table, {"attachment_ids": "TEXT NOT NULL DEFAULT ''"})
-    ensure_columns(conn, "starred", {"pending_delete": "INTEGER NOT NULL DEFAULT 0"})
+    ensure_columns(conn, "starred", {
+        "attachment_ids": "TEXT NOT NULL DEFAULT ''", "pending_delete": "INTEGER NOT NULL DEFAULT 0",
+        "edited_at": "INTEGER", "digest_id": "TEXT NOT NULL DEFAULT ''", "digest_line": "INTEGER NOT NULL DEFAULT 0",
+    })
+    _erase_stored_text(conn)
+
+
+def _erase_stored_text(conn):
+    """Earlier versions cached message text; it is dropped, and the file rewritten so no copy stays in free pages."""
+    cached = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'seen'").fetchone()
+    quoted = conn.execute("SELECT 1 FROM starred WHERE content != '' LIMIT 1").fetchone()
+    if not cached and not quoted:
+        return
+    conn.execute("DROP TABLE IF EXISTS seen")
+    conn.execute("UPDATE starred SET content = ''")
+    conn.commit()
+    conn.execute("VACUUM")
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
 bot = Bot(prefix="!", require_channels=True, default_data_path="starboard.db", store_migrate=init_db, ordered_events=True)
@@ -57,7 +66,6 @@ LINK_TEMPLATE = bot.setting("STARBOARD_LINK_TEMPLATE", None)
 SEEN_RETENTION_DAYS = bot.setting("STARBOARD_SEEN_RETENTION_DAYS", 14, type=int)
 
 MAX_QUOTE_LEN = 1500
-_DELETE_SEEN = "DELETE FROM seen WHERE message_id = ?"
 DIGEST_SNIPPET_LEN = 80
 MAINTENANCE_SECONDS = 3600
 RECHECK_LIMIT = 40
@@ -83,9 +91,13 @@ def digest_id(period_start):
 
 
 def link_for(channel_id, message_id):
-    """The client's per-message route, which opens the channel scrolled to the message."""
-    template = LINK_TEMPLATE or (bot.client.base + "/channels/{channel_id}/m/{message_id}" if bot.client else None)
-    return template.format(channel_id=channel_id, message_id=message_id) if template else None
+    """The app's own link to one message, which opens it on every platform; `STARBOARD_LINK_TEMPLATE` replaces it."""
+    if LINK_TEMPLATE:
+        return LINK_TEMPLATE.format(channel_id=channel_id, message_id=message_id)
+    if not bot.client:
+        return None
+    query = urllib.parse.urlencode({"server": bot.client.base, "channel": channel_id, "id": message_id})
+    return f"slimm://message?{query}"
 
 
 def channel_label(channel_id):
@@ -102,7 +114,7 @@ def split_ids(joined):
 
 
 def render_highlight(message_id, channel_id, author_id, content, attachments, attachment_ids, count):
-    """One highlight's whole body; an edit only carries `content`, so the count and the quote live together."""
+    """One highlight's whole body: an edit replaces all of it, so the count and the quote live together."""
     header = f"{EMOJI} {count} - {escape_mentions(author_label(author_id))} in {escape_mentions(channel_label(channel_id))}"
     link = link_for(channel_id, message_id)
     if link:
@@ -117,29 +129,7 @@ def render_highlight(message_id, channel_id, author_id, content, attachments, at
 # --- durable state ---
 
 
-def remember_message(conn, message_id, channel_id, author_id, content, attachments, attachment_ids):
-    conn.execute(
-        "INSERT INTO seen (message_id, channel_id, author_id, content, attachments, attachment_ids, seen_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(message_id) DO UPDATE SET content = excluded.content, "
-        "attachments = excluded.attachments, attachment_ids = excluded.attachment_ids",
-        (message_id, channel_id, author_id, content, attachments, attachment_ids, int(time.time())),
-    )
-    conn.commit()
-
-
-def update_content(conn, message_id, content):
-    conn.execute("UPDATE seen SET content = ? WHERE message_id = ?", (content, message_id))
-    conn.execute("UPDATE starred SET content = ? WHERE message_id = ?", (content, message_id))
-    conn.commit()
-
-
-def seen_row(conn, message_id):
-    return conn.execute(
-        "SELECT message_id, channel_id, author_id, content, attachments, attachment_ids FROM seen WHERE message_id = ?", (message_id,)
-    ).fetchone()
-
-
-STARRED_COLUMNS = "message_id, channel_id, author_id, content, attachments, attachment_ids, highlight_id, count"
+STARRED_COLUMNS = "message_id, channel_id, author_id, attachments, attachment_ids, highlight_id, count, edited_at"
 
 
 def starred_row(conn, message_id):
@@ -165,12 +155,11 @@ def pending_deletes(conn):
     return conn.execute("SELECT message_id, highlight_id FROM starred WHERE pending_delete = 1").fetchall()
 
 
-def add_starred(conn, seen, hl_id, count):
+def add_starred(conn, message_id, channel_id, author_id, attachments, attachment_ids, hl_id, count, edited_at):
     conn.execute(
-        "INSERT OR IGNORE INTO starred "
-        "(message_id, channel_id, author_id, content, attachments, attachment_ids, highlight_id, count, starred_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (*seen, hl_id, count, int(time.time())),
+        # `content` stays for databases made by an earlier version, always empty.
+        f"INSERT OR IGNORE INTO starred ({STARRED_COLUMNS}, starred_at, content) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '')",
+        (message_id, channel_id, author_id, attachments, attachment_ids, hl_id, count, edited_at, int(time.time())),
     )
     conn.commit()
 
@@ -180,44 +169,46 @@ def set_count(conn, message_id, count):
     conn.commit()
 
 
-def forget_seen(conn, message_id):
-    """Leaves a starred row alone: one waiting for its highlight's delete must outlive a repeated delete event."""
-    conn.execute(_DELETE_SEEN, (message_id,))
+def set_edited_at(conn, message_id, edited_at):
+    conn.execute("UPDATE starred SET edited_at = ? WHERE message_id = ?", (edited_at, message_id))
     conn.commit()
 
 
 def mark_deleted(conn, message_id):
-    """Drops the deleted text now and keeps only what the highlight's delete still needs, so a failed delete can be retried."""
-    conn.execute(_DELETE_SEEN, (message_id,))
-    conn.execute("UPDATE starred SET pending_delete = 1, content = '', author_id = '' WHERE message_id = ?", (message_id,))
+    """Keeps only what taking the highlight down still needs, so a failed delete can be retried."""
+    conn.execute("UPDATE starred SET pending_delete = 1, author_id = '' WHERE message_id = ?", (message_id,))
     conn.commit()
 
 
 def forget_message(conn, message_id):
-    conn.execute(_DELETE_SEEN, (message_id,))
     conn.execute("DELETE FROM starred WHERE message_id = ?", (message_id,))
     conn.commit()
 
 
-def forget_author(conn, author_id):
-    """Drops a deleted account's unstarred text; returns the starred ids whose highlights must come down too."""
-    conn.execute("DELETE FROM seen WHERE author_id = ?", (author_id,))
-    conn.commit()
+def starred_by(conn, author_id):
     return [row[0] for row in conn.execute("SELECT message_id FROM starred WHERE author_id = ? AND pending_delete = 0", (author_id,))]
-
-
-def prune_seen(conn, cutoff):
-    """Only the `seen` cache ages out; a starred row is the digest's record and stays."""
-    conn.execute("DELETE FROM seen WHERE seen_at < ?", (cutoff,))
-    conn.commit()
 
 
 def top_starred(conn, since):
     return conn.execute(
-        "SELECT message_id, channel_id, author_id, content, count FROM starred WHERE starred_at >= ? AND pending_delete = 0 "
+        "SELECT message_id, channel_id, author_id, count FROM starred WHERE starred_at >= ? AND pending_delete = 0 "
         "ORDER BY count DESC, starred_at ASC",
         (since,),
     ).fetchall()
+
+
+def place_in_digest(conn, digest, message_ids):
+    conn.executemany(
+        "UPDATE starred SET digest_id = ?, digest_line = ? WHERE message_id = ?",
+        [(digest, line, message_id) for line, message_id in enumerate(message_ids, 1)],
+    )
+    conn.commit()
+
+
+def digest_place(conn, message_id):
+    """(digest id, line number) of the digest that quotes this message; ("", 0) when none does."""
+    row = conn.execute("SELECT digest_id, digest_line FROM starred WHERE message_id = ?", (message_id,)).fetchone()
+    return row or ("", 0)
 
 
 def meta_get(conn, key):
@@ -276,21 +267,14 @@ def leaks(origin_id):
     return not (origin_public or target_restricted)
 
 
-def attachment_ids_of(attachments):
-    return ",".join(a.id for a in attachments)
-
-
-@bot.event
-async def on_raw_message(message):
-    channel_id = message.get("channel_id")
-    author_id = message.get("author_id")
-    if not is_source(channel_id) or not message.get("id") or not author_id or await is_automated(author_id):
-        return
-    attachments = message.get("attachments") or []
-    await bot.store.run(
-        remember_message, message["id"], channel_id, author_id, message.get("content") or "",
-        len(attachments), ",".join(a["id"] for a in attachments if a.get("id")),
-    )
+async def read_message(channel_id, message_id):
+    """The message as the server has it now, or None when it is gone."""
+    try:
+        return await bot.client.call("GET", f"/channels/{channel_id}/messages/{message_id}")
+    except ApiError as err:
+        if not is_not_found(err):
+            raise
+        return None
 
 
 @bot.event
@@ -306,53 +290,55 @@ async def on_reactions_changed(event):
             await post_highlight(event.channel_id, event.message_id, count)
 
 
-async def fetch_unseen(channel_id, message_id):
-    """Reads a message this bot never saw live, and remembers it unless an automated account wrote it."""
-    try:
-        message = await bot.client.get_message(channel_id, message_id)
-    except ApiError as err:
-        print(f"starboard: {message_id} reached the threshold but could not be fetched: {err}", flush=True)
-        return None
-    if not message.author_id or await is_automated(message.author_id):
-        return None
-    await bot.store.run(
-        remember_message, message_id, channel_id, message.author_id, message.content or "",
-        len(message.attachments), attachment_ids_of(message.attachments),
-    )
-    return await bot.store.run(seen_row, message_id)
-
-
-async def send_highlight(seen, hl_id, count):
+async def send_highlight(message_id, body, hl_id, ids, author_id):
     """Carries the original's attachments by id; without ATTACH_FILES the highlight goes out as text alone."""
-    ids = split_ids(seen[5])
-    body = render_highlight(*seen, count)
     try:
-        await bot.client.send(STARBOARD_CHANNEL, body, message_id=hl_id, attachment_ids=ids or None, repost_of_author_id=seen[2])
+        await bot.client.send(STARBOARD_CHANNEL, body, message_id=hl_id, attachment_ids=ids or None, repost_of_author_id=author_id)
     except ApiError as err:
         if not ids:
             raise
-        print(f"starboard: sending {seen[0]} with its attachments failed ({err}); sending text only", flush=True)
-        await bot.client.send(STARBOARD_CHANNEL, body, message_id=hl_id, repost_of_author_id=seen[2])
+        bot.log.warning("the highlight of %s did not go out with its attachments (%s); sending the text only", message_id, err)
+        await bot.client.send(STARBOARD_CHANNEL, body, message_id=hl_id, repost_of_author_id=author_id)
 
 
 async def post_highlight(channel_id, message_id, count):
     if leaks(channel_id):
-        print(f"starboard: {message_id} is in a channel that may be restricted, and the highlights channel is not, so it is not mirrored", flush=True)
+        bot.log.info("%s is in a channel that may be restricted, and the highlights channel is not, so it is not mirrored", message_id)
         return
-    seen = await bot.store.run(seen_row, message_id) or await fetch_unseen(channel_id, message_id)
-    if seen is None:
+    try:
+        message = await bot.client.call("GET", f"/channels/{channel_id}/messages/{message_id}")
+    except ApiError as err:
+        bot.log.warning("%s reached the threshold but could not be fetched: %s", message_id, err)
         return
+    author_id = message.get("author_id")
+    if not author_id or await is_automated(author_id):
+        return
+    attachments = message.get("attachments") or []
+    ids = [a["id"] for a in attachments if a.get("id")]
     hl_id = highlight_id(message_id)
-    await send_highlight(seen, hl_id, count)
-    await bot.store.run(add_starred, seen, hl_id, count)
+    body = render_highlight(message_id, channel_id, author_id, message.get("content") or "", len(attachments), ",".join(ids), count)
+    await send_highlight(message_id, body, hl_id, ids, author_id)
+    await bot.store.run(
+        add_starred, message_id, channel_id, author_id, len(attachments), ",".join(ids), hl_id, count, message.get("edited_at")
+    )
 
 
-async def refresh_highlight(existing, count):
-    *message, hl_id, old_count = existing
-    if count == old_count or leaks(message[1]):
+async def rewrite_highlight(row, content, count):
+    message_id, channel_id, author_id, attachments, attachment_ids, hl_id, _, _ = row
+    body = render_highlight(message_id, channel_id, author_id, content, attachments, attachment_ids, count)
+    await bot.client.edit_message(STARBOARD_CHANNEL, hl_id, body)
+
+
+async def refresh_highlight(row, count):
+    message_id, channel_id, old_count = row[0], row[1], row[6]
+    if count == old_count or leaks(channel_id):
         return
-    await bot.client.edit_message(STARBOARD_CHANNEL, hl_id, render_highlight(*message, count))
-    await bot.store.run(set_count, message[0], count)
+    message = await read_message(channel_id, message_id)
+    if message is None:
+        await apply_delete(message_id)
+        return
+    await rewrite_highlight(row, message.get("content") or "", count)
+    await bot.store.run(set_count, message_id, count)
 
 
 @bot.event
@@ -361,15 +347,15 @@ async def on_message_edited(event):
         return
     message_id = event.message["id"]
     async with _lock_for(message_id):
-        await apply_edit(message_id, event.message.get("content") or "")
+        await apply_edit(message_id, event.message)
 
 
-async def apply_edit(message_id, content):
-    await bot.store.run(update_content, message_id, content)
-    existing = await bot.store.run(starred_row, message_id)
-    if existing is not None and not leaks(existing[1]):
-        *message, hl_id, count = existing
-        await bot.client.edit_message(STARBOARD_CHANNEL, hl_id, render_highlight(*message, count))
+async def apply_edit(message_id, message):
+    row = await bot.store.run(starred_row, message_id)
+    if row is None or leaks(row[1]):
+        return
+    await rewrite_highlight(row, message.get("content") or "", row[6])
+    await bot.store.run(set_edited_at, message_id, message.get("edited_at"))
 
 
 @bot.event
@@ -381,30 +367,46 @@ async def on_message_deleted(event):
 
 
 async def apply_delete(message_id):
-    existing = await bot.store.run(starred_row, message_id)
-    if existing is None:
-        await bot.store.run(forget_seen, message_id)
+    row = await bot.store.run(starred_row, message_id)
+    if row is None:
         return
     await bot.store.run(mark_deleted, message_id)
-    await remove_highlight(message_id, existing[6])
+    await remove_highlight(message_id, row[5])
 
 
 @bot.event
 async def on_member_deleted(frame):
-    """A deleted account's quoted text goes, highlights included, as if each starred original were deleted."""
-    for message_id in await bot.store.run(forget_author, frame["user_id"]):
+    """A deleted account's highlights and digest lines go, as if each starred original were deleted."""
+    for message_id in await bot.store.run(starred_by, frame["user_id"]):
         async with _lock_for(message_id):
             await guard_dispatch(apply_delete, message_id)
 
 
 async def remove_highlight(message_id, hl_id):
-    """Forgets the original only once its highlight is gone; a 404 means someone already removed it."""
+    """Forgets the original only once its highlight and its digest line are gone."""
     try:
         await bot.client.delete_message(STARBOARD_CHANNEL, hl_id)
     except ApiError as err:
-        if err.status != 404:
+        if not is_not_found(err):
             raise
+    await strike_from_digest(message_id)
     await bot.store.run(forget_message, message_id)
+
+
+async def strike_from_digest(message_id):
+    digest, line = await bot.store.run(digest_place, message_id)
+    if not digest:
+        return
+    # Two deletions in one digest must not overwrite each other's edit.
+    async with _lock_for(digest):
+        message = await read_message(STARBOARD_CHANNEL, digest)
+        if message is None:
+            return
+        prefix = f"{line}. "
+        lines = (message.get("content") or "").split("\n")
+        struck = [f"{prefix}(removed)" if text.startswith(prefix) else text for text in lines]
+        if struck != lines:
+            await bot.client.edit_message(STARBOARD_CHANNEL, digest, "\n".join(struck))
 
 
 async def retry_pending_deletes():
@@ -417,18 +419,13 @@ async def retry_pending_deletes():
 
 
 async def recheck_one(row):
-    message_id, channel_id = row[0], row[1]
+    message_id, channel_id, edited_at = row[0], row[1], row[7]
     async with _lock_for(message_id):
-        try:
-            message = await bot.client.get_message(channel_id, message_id)
-        except ApiError as err:
-            if err.status != 404:
-                raise
+        message = await read_message(channel_id, message_id)
+        if message is None:
             await apply_delete(message_id)
-            return
-        content = message.content or ""
-        if content != row[3]:
-            await apply_edit(message_id, content)
+        elif message.get("edited_at") != edited_at:
+            await apply_edit(message_id, message)
 
 
 @bot.event
@@ -448,13 +445,27 @@ async def recheck_starred():
 
 def render_digest(rows, days):
     lines = [f"Top highlights from the last {days} day{'s' if days != 1 else ''}:"]
-    for i, (message_id, channel_id, author_id, content, count) in enumerate(rows, 1):
+    for i, (message_id, channel_id, author_id, count, content) in enumerate(rows, 1):
         text = escape_mentions(clip(one_line(content), DIGEST_SNIPPET_LEN)) or "(no text)"
         author, channel = escape_mentions(author_label(author_id)), escape_mentions(channel_label(channel_id))
         line = f"{i}. {EMOJI} {count} - {author} in {channel}: {text}"
         link = link_for(channel_id, message_id)
         lines.append(f"{line} - {link}" if link else line)
     return "\n".join(lines)
+
+
+async def digest_rows(since):
+    """The top highlights with their text read now, so one deleted or hidden meanwhile is left out."""
+    rows = []
+    for message_id, channel_id, author_id, count in await bot.store.run(top_starred, since):
+        if len(rows) == DIGEST_TOP:
+            break
+        if leaks(channel_id):
+            continue
+        message = await read_message(channel_id, message_id)
+        if message is not None:
+            rows.append((message_id, channel_id, author_id, count, message.get("content") or ""))
+    return rows
 
 
 async def post_digest_if_due(now):
@@ -467,16 +478,16 @@ async def post_digest_if_due(now):
         return
     if now - last < DIGEST_DAYS * DAY:
         return
-    rows = [row for row in await bot.store.run(top_starred, last) if not leaks(row[1])][:DIGEST_TOP]
+    rows = await digest_rows(last)
     if rows:
         await bot.client.send(STARBOARD_CHANNEL, render_digest(rows, DIGEST_DAYS), message_id=digest_id(last))
+        await bot.store.run(place_in_digest, digest_id(last), [row[0] for row in rows])
     await bot.store.run(meta_set, "last_digest", now)
 
 
 @bot.every(lambda: MAINTENANCE_SECONDS, name="starboard-maintenance", on="ready")
 async def maintenance():
     now = int(time.time())
-    await guard_dispatch(bot.store.run, prune_seen, now - SEEN_RETENTION_DAYS * DAY)
     await guard_dispatch(retry_pending_deletes)
     await guard_dispatch(post_digest_if_due, now)
 

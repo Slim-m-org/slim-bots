@@ -1,147 +1,173 @@
-"""Live message seqs are noted in memory and written together, off the frame path, and a locked file never breaks a frame."""
+"""The place in each channel is noted in memory and saved from a thread: a locked or full disk never holds the bot up."""
 
 import asyncio
 import logging
 import sqlite3
+import time
 
-from slimbots import Bot, cursor
-from slimbots import bot as botmod
-from slimbots.authors import AuthorFilter
-from slimbots.space import Space
-from slimbots.testing import FakeAsyncClient
+import pytest
 
-MEMBER = {"id": "u1", "username": "nick", "display_name": "Nick", "is_bot": False, "is_webhook": False, "role_ids": []}
-
-
-def message_frame(msg_id, seq, channel="c1", content="!ping"):
-    return {
-        "type": "message.created", "channel_id": channel,
-        "message": {"id": msg_id, "author_id": "u1", "channel_id": channel, "content": content, "seq": seq},
-    }
+from slimbots import Bot, cursor, position
+from slimbots.position import Position
+from slimbots.testing import FakeAsyncClient, human, wire_bot
 
 
-def connect(path, timeout=0.05):
-    conn = sqlite3.connect(path, isolation_level=None, timeout=timeout)
+@pytest.fixture
+def path(tmp_path):
+    return str(tmp_path / "cursor.db")
+
+
+def opened(path):
+    conn = sqlite3.connect(path, isolation_level=None, timeout=0.05)
     cursor.init_table(conn)
     return conn
 
 
-async def a_bot(tmp_path, *, timeout=0.05):
-    client = FakeAsyncClient(me_id="bot-1")
-    client.respond("GET", "/members", [MEMBER])
-    bot = Bot(channels={"c1", "c2"}, prefix="!")
-    bot.client, bot.space, bot.me_id = client, Space(client), "bot-1"
-    bot.authors = AuthorFilter(client, space=bot.space)
-    path = str(tmp_path / "cursor.db")
-    bot._cursor_conn = connect(path, timeout)
-    await bot.space.refresh_members()
-    return bot, client, path
+def saved(path):
+    conn = opened(path)
+    try:
+        return cursor.load(conn)
+    finally:
+        conn.close()
 
 
-async def test_a_burst_of_messages_costs_one_transaction_not_one_per_message(tmp_path):
-    bot, _client, _path = await a_bot(tmp_path)
-    statements = []
-    bot._cursor_conn.set_trace_callback(statements.append)
+def locked(path):
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    return holder
+
+
+def release(holder):
+    holder.rollback()
+    holder.close()
+
+
+async def until(condition, seconds=5):
+    async with asyncio.timeout(seconds):
+        while not condition():
+            await asyncio.sleep(0.005)
+
+
+async def test_a_burst_of_messages_is_written_once_shortly_after(path, monkeypatch):
+    writes = []
+    real = cursor.save
+    monkeypatch.setattr(cursor, "save", lambda conn, seqs: writes.append(dict(seqs)) or real(conn, seqs))
+    place = Position(opened(path))
     for number in range(1, 41):
-        bot._note_seq("c1" if number % 2 else "c2", number)
-    assert statements == [], "a message wrote to sqlite on the spot"
-    bot._flush_cursor()
-    assert statements.count("BEGIN") == 1 and statements.count("COMMIT") == 1
-    assert cursor.get(bot._cursor_conn, "c1") == 39 and cursor.get(bot._cursor_conn, "c2") == 40
+        place.note("c1" if number % 2 else "c2", number)
+    assert writes == [], "a message wrote to sqlite on the spot"
+    await until(lambda: writes)
+    await place.close()
+    assert writes == [{"c1": 39, "c2": 40}] and saved(path) == {"c1": 39, "c2": 40}
 
 
-async def test_the_noted_seqs_are_written_shortly_after_without_anyone_asking(tmp_path, monkeypatch):
-    monkeypatch.setattr(botmod, "CURSOR_FLUSH_SECONDS", 0.01)
-    bot, _client, _path = await a_bot(tmp_path)
-    bot._note_seq("c1", 7)
-    bot._note_seq("c1", 5)
-    await asyncio.sleep(0.1)
-    assert cursor.get(bot._cursor_conn, "c1") == 7
+async def test_a_place_never_moves_backwards(path):
+    conn = opened(path)
+    cursor.set(conn, "c1", 10)
+    place = Position(conn)
+    place.note("c1", 4)
+    place.note("c2", 0)
+    assert place.get("c1") == 10 and place.get("c2") == 0 and place.get("c3") is None
+    await place.close()
+    assert saved(path) == {"c1": 10, "c2": 0}
 
 
-async def test_a_live_message_while_the_cursor_file_is_locked_still_runs_its_command(tmp_path, caplog):
-    bot, client, path = await a_bot(tmp_path)
+async def test_a_locked_file_never_blocks_the_loop(path, monkeypatch):
+    place = Position(opened(path))
+    holder = locked(path)
+    try:
+        place.note("c1", 1)
+        await asyncio.sleep(position.SAVE_SECONDS + 0.05)
+        longest = 0.0
+        for _ in range(20):
+            before = time.monotonic()
+            await asyncio.sleep(0.01)
+            longest = max(longest, time.monotonic() - before)
+        assert longest < 0.5, f"the loop stood still for {longest:.2f} s while the file was locked"
+    finally:
+        release(holder)
+    await place.close()
+    assert saved(path) == {"c1": 1}
+
+
+async def test_a_save_that_failed_is_tried_again_with_growing_waits_and_two_lines(path, monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    waits, tries = [], []
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds):
+        waits.append(seconds)
+        await real_sleep(0)
+
+    async def save(self):
+        tries.append(1)
+        if len(tries) < 9:
+            return sqlite3.OperationalError("database or disk is full")
+        self._unsaved.clear()
+        return None
+
+    place = Position(opened(path))
+    monkeypatch.setattr(Position, "save", save)
+    monkeypatch.setattr(position.asyncio, "sleep", sleep)
+    place.note("c1", 1)
+    await place._saver
+    assert waits == [position.SAVE_SECONDS, 1, 2, 4, 8, 16, 32, 60, 60]
+    assert [r.getMessage() for r in caplog.records] == [
+        "could not save the place in the channels (database or disk is full); trying again until it works",
+        "saved the place in the channels again after 9 tries",
+    ]
+
+
+async def test_what_is_noted_during_a_save_is_saved_next(path, monkeypatch):
+    place = Position(opened(path))
+    real = position._save_file
+
+    def slow(file, seqs):
+        time.sleep(0.05)
+        real(file, seqs)
+
+    monkeypatch.setattr(position, "_save_file", slow)
+    place.note("c1", 1)
+    saving = asyncio.create_task(place.save())
+    await asyncio.sleep(0.01)
+    place.note("c1", 2)
+    await saving
+    assert saved(path) == {"c1": 1}
+    await place.close()
+    assert saved(path) == {"c1": 2}
+
+
+async def test_a_live_message_runs_its_command_while_the_file_is_locked(path):
+    bot, client = Bot(channels={"c1"}, prefix="!"), FakeAsyncClient(me_id="bot-1")
+    client.respond("GET", "/members", [human("u1")])
+    wire_bot(bot, client, me_id="bot-1")
+    await bot.space.refresh_members()
+    bot._position = Position(opened(path))
     ran = []
 
     @bot.command()
     async def ping(ctx):
         ran.append(ctx.message["seq"])
 
-    holder = sqlite3.connect(path, isolation_level=None)
-    holder.execute("BEGIN IMMEDIATE")
+    holder = locked(path)
+    message = {"id": "m1", "author_id": "u1", "channel_id": "c1", "content": "!ping", "seq": 1}
     try:
-        with caplog.at_level(logging.WARNING):
-            await asyncio.wait_for(bot._handle_frame(message_frame("m1", 1)), 1)
-            await asyncio.gather(*list(bot._background_tasks))
-            bot._flush_cursor()
+        await asyncio.wait_for(bot._handle_frame({"type": "message.created", "channel_id": "c1", "message": message}), 1)
+        await asyncio.gather(*list(bot._background_tasks))
     finally:
-        holder.rollback()
-        holder.close()
-    assert ran == [1]
-    assert any("could not save the message cursor" in record.getMessage() for record in caplog.records)
-    assert cursor.get(bot._cursor_conn, "c1") is None
+        release(holder)
+    await bot._position.close()
+    assert ran == [1] and saved(path) == {"c1": 1}
 
 
-async def test_a_seq_whose_write_failed_is_written_on_the_next_try(tmp_path, monkeypatch):
-    monkeypatch.setattr(botmod, "CURSOR_RETRY_SECONDS", 0.01)
-    bot, _client, path = await a_bot(tmp_path)
-    holder = sqlite3.connect(path, isolation_level=None)
-    holder.execute("BEGIN IMMEDIATE")
-    bot._note_seq("c1", 9)
-    bot._flush_cursor()
-    holder.rollback()
-    holder.close()
-    await asyncio.sleep(0.2)
-    assert cursor.get(bot._cursor_conn, "c1") == 9
-
-
-async def test_a_catch_up_asks_from_the_seq_the_live_path_just_noted(tmp_path):
-    bot, client, _path = await a_bot(tmp_path)
-    asked = []
-
-    def sync(body):
-        asked.append(body["scopes"])
-        return {"scopes": [{"channel_id": s["channel_id"], "messages": [], "has_more": False, "reset": False} for s in body["scopes"]]}
-
-    async def call(method, path, body=None, **kw):
-        if (method, path) == ("POST", "/sync"):
-            return sync(body)
-        return await FakeAsyncClient.call(client, method, path, body, **kw)
-
-    client.call = call
-    cursor.set(bot._cursor_conn, "c2", 0)
-    bot._note_seq("c1", 12)
-    await bot._catch_up()
-    assert {s["channel_id"]: s["after_seq"] for s in asked[0]}["c1"] == 12
-
-
-async def test_shutdown_writes_what_is_still_noted(tmp_path):
-    bot, _client, path = await a_bot(tmp_path)
-    bot._note_seq("c1", 21)
-    bot._close_cursor()
-    reread = connect(path)
-    assert cursor.get(reread, "c1") == 21
-    assert bot._cursor_flush is None
-
-
-def test_the_pending_writer_never_moves_a_seq_backwards_and_skips_an_empty_flush(tmp_path):
-    conn = connect(str(tmp_path / "cursor.db"))
-    pending = cursor.Pending()
-    pending.flush(conn)
-    cursor.set(conn, "c1", 10)
-    pending.note("c1", 4)
-    pending.note("c2", 0)
-    pending.flush(conn)
-    assert cursor.get(conn, "c1") == 10 and cursor.get(conn, "c2") == 0 and len(pending) == 0
-
-
-def test_the_cursor_connection_waits_a_second_for_a_lock_not_five(tmp_path, monkeypatch):
-    monkeypatch.setenv("SLIMM_CURSOR_DB", str(tmp_path / "cursor.db"))
-    bot = Bot()
+async def test_an_old_bots_file_keeps_its_places(path):
+    old = sqlite3.connect(path)
+    old.executescript(
+        "CREATE TABLE cursors (channel_id TEXT PRIMARY KEY, after_seq INTEGER NOT NULL);"
+        "INSERT INTO cursors VALUES ('c1', 812), ('c2', 0);"
+    )
+    old.close()
+    bot = Bot(cursor_path=path)
     bot._open_cursor()
-    waited = []
-    real_connect = sqlite3.connect
-    bot._cursor_conn.close()
-    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: waited.append(kw.get("timeout")) or real_connect(*a, **kw))
-    bot._open_cursor()
-    assert waited == [botmod.CURSOR_BUSY_SECONDS] and botmod.CURSOR_BUSY_SECONDS < 5.0
+    assert bot._position.get("c1") == 812 and bot._position.get("c2") == 0
+    await bot._position.close()

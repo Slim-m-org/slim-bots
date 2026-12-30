@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
-import sys
+import logging
 import time
 
 from slimbots import media, style
@@ -43,6 +43,8 @@ EXIT_WAIT_SECONDS = 5
 SOUND_DRAIN_SECONDS = 4  # how long the sound read ahead gets to play out after the last picture
 PAUSED_START_HOLD_CHUNKS = 150  # sound read ahead and kept for a seek made while paused: ffmpeg shows no first picture while its sound pipe stays full
 STILL_SECONDS = 0.5  # how often a paused picture is sent again, so whoever joins during the pause sees it and the encoder stays awake
+
+log = logging.getLogger("jellyfin")
 
 
 class WatchSession:
@@ -259,7 +261,7 @@ class WatchSession:
     def count_repair(self, start_seconds):
         """A replaced feed uses up a restart like a dropped one, so one that keeps breaking ends the party."""
         self._restarts += 1
-        print(f"jellyfin feed for {self.title!r} broke, replaced at {format_hms(start_seconds)}, restart {self._restarts} of {len(RESTART_WAITS)}", file=sys.stderr)
+        log.warning("the film's feed broke, replaced at %s, restart %d of %d", format_hms(start_seconds), self._restarts, len(RESTART_WAITS))
 
     async def _begin_title(self, start_seconds):
         """Starts a title, behind a loading screen and with no stream asked for while its captions are not ready."""
@@ -407,7 +409,7 @@ class WatchSession:
                     self._restarts = 0
 
     def _note_underrun(self):
-        """An empty sound queue when the next chunk arrives means the read ran dry: counted, and summed on stderr at most every UNDERRUN_REPORT_SECONDS."""
+        """An empty sound queue when the next chunk arrives means the read ran dry: counted, and summed in the log at most every UNDERRUN_REPORT_SECONDS."""
         if getattr(self._audio_source, "queued_duration", 1.0) > 0:
             return
         self.audio_underruns += 1
@@ -419,7 +421,7 @@ class WatchSession:
 
     def _report_unreported_underruns(self):
         if self._underruns_unreported:
-            print(f"jellyfin audio for {self.title!r} ran dry {self._underruns_unreported} time(s) since the last report", file=sys.stderr)
+            log.warning("the film's sound ran dry %d time(s) since the last report", self._underruns_unreported)
             self._underruns_unreported = 0
 
     def _take_back_queued_sound(self):
@@ -557,7 +559,7 @@ class WatchSession:
     async def _end_unplayable(self):
         """Ends a party Jellyfin gives no picture for, and says so; the position is kept, as for any other drop."""
         title = self.title
-        print(f"jellyfin could not play {title!r} at {format_hms(self.position_seconds)}", file=sys.stderr)
+        log.warning("jellyfin could not play the film at %s", format_hms(self.position_seconds))
         self.unplayable = True
         await self.stop(reason="jellyfin could not play it", announce=False)
         await self._say(f"jellyfin could not play **{title}**, so the watch party has stopped.")
@@ -575,7 +577,7 @@ class WatchSession:
                 return
             self._restarts += 1
             self._switch.cancel()
-            print(f"jellyfin stream for {self.title!r} dropped at {format_hms(dropped.reached)}, restart {self._restarts} of {len(RESTART_WAITS)}", file=sys.stderr)
+            log.warning("the film's stream dropped at %s, restart %d of %d", format_hms(dropped.reached), self._restarts, len(RESTART_WAITS))
             try:
                 await self._start_pipeline(dropped.reached)
             except (StreamError, OSError):
@@ -590,7 +592,7 @@ class WatchSession:
             if self._is_over(failed):
                 return
             self._start_retries += 1
-            print(f"jellyfin stream for {self.title!r} died before its first frame, retrying", file=sys.stderr)
+            log.warning("the film's stream died before its first frame, retrying")
             try:
                 await self._start_pipeline(self._seek_base)
             except (StreamError, OSError):
@@ -611,10 +613,10 @@ class WatchSession:
         await self.refresh_panel()
 
     def _leave_out_subtitles(self):
-        label = self._captions_given_up = self.subtitle_label
+        self._captions_given_up = self.subtitle_label
         self.subtitle_stream_index = self.subtitle_label = None
         self._start_retries = 0
-        print(f"jellyfin could not burn in {label!r} for {self.title!r}, trying without subtitles", file=sys.stderr)
+        log.warning("jellyfin could not burn in the subtitles, trying without")
 
     async def go_back_to_tracks_shown(self):
         """For a track change Jellyfin gave no picture for: the old picture is still playing, so its tracks are the choice again."""
@@ -656,7 +658,10 @@ class WatchSession:
 
     async def _end_after_drop(self):
         """Reports the position it really reached, never `finished`, so a dropped stream neither wipes resume nor marks it watched."""
-        print(f"jellyfin stream for {self.title!r} ended at {format_hms(self.position_seconds)} of {format_hms(self.duration_seconds)} ({self.audio_underruns} audio underruns)", file=sys.stderr)
+        log.warning(
+            "the film's stream ended at %s of %s (%d audio underruns)",
+            format_hms(self.position_seconds), format_hms(self.duration_seconds), self.audio_underruns,
+        )
         await self.stop(reason="the stream dropped")
 
     async def _teardown_pipeline(self):

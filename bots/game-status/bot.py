@@ -4,11 +4,10 @@ Split per docs/framework.md: this is the entry point and the poll loop, gs_core.
 
 import asyncio
 import datetime
-import sys
 import uuid
 
 from slimbots import ApiError, Bot, Permissions, style
-from slimbots.http import is_not_found, is_token_revoked
+from slimbots.http import is_not_found, is_refusal, is_token_revoked
 
 import gs_core as core
 import queries
@@ -30,9 +29,14 @@ async def poll(servers):
 
 
 async def create_board(channel_id, text):
-    message_id = str(uuid.uuid4())
-    await bot.client.send(channel_id, text, message_id=message_id)
     store = await bot.open_store()
+    message_id = await store.run(core.txn_pending_board, channel_id, str(uuid.uuid4()))
+    try:
+        await bot.client.send(channel_id, text, message_id=message_id)
+    except ApiError as err:
+        if is_refusal(err):
+            await store.run(core.txn_drop_pending, channel_id)
+        raise
     await store.run(core.txn_set_board, channel_id, message_id)
 
 
@@ -52,14 +56,14 @@ async def publish_board(channel_id, message_id, rows, stamp):
 async def publish_all(rows, stamp):
     """One channel failing (no access, deleted channel) is logged and never blocks the others."""
     store = await bot.open_store()
-    boards = await store.run(core.txn_list_boards)
-    for channel_id in dict.fromkeys([*core.GAMESTATUS_CHANNELS, *boards]):
+    boards = await store.run(core.txn_board_channels, core.GAMESTATUS_CHANNELS)
+    for channel_id, message_id in boards.items():
         try:
-            await publish_board(channel_id, boards.get(channel_id), rows, stamp)
+            await publish_board(channel_id, message_id, rows, stamp)
         except ApiError as err:
             if is_token_revoked(err):
                 raise
-            print(f"game-status: channel {channel_id}: {type(err).__name__}: {err}", file=sys.stderr)
+            bot.log.warning("could not update the status in channel %s: %s", channel_id, err)
 
 
 async def seed_servers():
@@ -104,7 +108,7 @@ async def gameserver_add(ctx, kind: str, host: str, port: int, name: str):
     if not await store.run(core.txn_upsert_server, server):
         await ctx.reply(f"at most {core.MAX_SERVERS} servers fit in one status message.")
         return
-    await ctx.reply(f"watching `{server['name']}` ({server['kind']} {host}:{port}).")
+    await ctx.reply(f"watching `{server['name']}` ({server['kind']}).")
 
 
 @gameserver.command(name="remove", help="Stop watching a server", usage="<name>", requires=Permissions.MANAGE_SERVER, requires_message=MANAGE_DENIED)
@@ -119,7 +123,7 @@ async def gameserver_list(ctx):
     store = await bot.open_store()
     servers = await store.run(core.txn_list_servers)
     lines = [f"`{s['name']}` - {s['kind']} {s['host']}:{s['port']}" for s in servers]
-    await ctx.reply("\n".join(lines) or "no servers are configured.")
+    await ctx.reply_ephemeral("\n".join(lines) or "no servers are configured.")
 
 
 @gameserver.command(name="board", help="Keep a live status message in this channel", requires=Permissions.MANAGE_SERVER, requires_message=MANAGE_DENIED)
@@ -127,6 +131,7 @@ async def gameserver_board(ctx):
     store = await bot.open_store()
     boards = await store.run(core.txn_list_boards)
     rows = await poll(await store.run(core.txn_list_servers))
+    await store.run(core.txn_allow_board, ctx.channel_id)
     await publish_board(ctx.channel_id, boards.get(ctx.channel_id), rows, now())
     await ctx.reply_ephemeral("this channel now has a live status message.", public_fallback=True)
 
@@ -134,8 +139,26 @@ async def gameserver_board(ctx):
 @gameserver.command(name="unboard", help="Stop updating this channel's status message", requires=Permissions.MANAGE_SERVER, requires_message=MANAGE_DENIED)
 async def gameserver_unboard(ctx):
     store = await bot.open_store()
-    removed = await store.run(core.txn_remove_board, ctx.channel_id)
-    await ctx.reply("no longer updating a status message here." if removed else "this channel has no status message.")
+    message_id = await store.run(core.txn_unboard, ctx.channel_id)
+    if message_id:
+        await delete_old_board(ctx.channel_id, message_id)
+    had_one = message_id or ctx.channel_id in core.GAMESTATUS_CHANNELS
+    await ctx.reply("no longer updating a status message here." if had_one else "this channel has no status message.")
+
+
+async def delete_old_board(channel_id, message_id):
+    """The message would only go out of date; one already gone or out of reach is left as it is."""
+    try:
+        await bot.client.delete_message(channel_id, message_id)
+    except ApiError as err:
+        if is_token_revoked(err):
+            raise
+
+
+@bot.event
+async def on_channel_deleted(event):
+    store = await bot.open_store()
+    await store.run(core.txn_unboard, event.channel_id)
 
 
 if __name__ == "__main__":
