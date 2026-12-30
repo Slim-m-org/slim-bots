@@ -8,7 +8,7 @@ import logging
 import os
 import sqlite3
 import threading
-from typing import TYPE_CHECKING, Any, Callable, TypeVar, Union
+from typing import TYPE_CHECKING, Any, Callable, Coroutine, TypeVar, Union
 
 from .exceptions import SlimBotsError
 from .tables import KeyValueTable
@@ -18,7 +18,9 @@ if TYPE_CHECKING:
 
 MAX_PICTURE_BYTES = 2 * 1024 * 1024
 SETTINGS = (("avatar", "SLIMM_BOT_AVATAR"), ("banner", "SLIMM_BOT_BANNER"))
-# The limit on each picture named in the settings.
+# The value of SLIMM_BOT_AVATAR that leaves the account's picture alone.
+ICON_OFF = "off"
+# The limit on each startup upload.
 UPLOAD_SECONDS = 30.0
 # How long a locked state file is waited for, off the loop.
 STATE_SECONDS = 1.0
@@ -118,7 +120,8 @@ def _store(path: str, key: str, value: str) -> None:
         conn.close()
 
 
-async def _remember(bot: Bot, key: str, value: str) -> None:
+async def _remember(bot: Bot, key: str, value: str) -> bool:
+    """Keeps `value` for this process and writes it down; False, after saying why, when it could not be written."""
     bot._pictures[key] = value
     try:
         path = _state_path(bot._cursor_conn)
@@ -128,6 +131,8 @@ async def _remember(bot: Bot, key: str, value: str) -> None:
         log.warning(
             "could not save which picture was uploaded: %s. This process will not send it again, the next start will", err
         )
+        return False
+    return True
 
 
 async def _remembered(bot: Bot, key: str) -> str | None:
@@ -182,15 +187,18 @@ async def clear_picture(bot: Bot, kind: str) -> None:
         await _remember(bot, key, "")
 
 
+async def _attempt(work: Coroutine[Any, Any, Any], kind: str, source: str) -> None:
+    try:
+        await asyncio.wait_for(work, UPLOAD_SECONDS)
+    except asyncio.TimeoutError:
+        log.warning("could not set the %s from %s: no answer within %g seconds", kind, source, UPLOAD_SECONDS)
+    except Exception as err:
+        log.warning("could not set the %s from %s: %s", kind, source, str(err) or type(err).__name__)
+
+
 async def apply_configured(bot: Bot) -> None:
     """Uploads the files the settings name, one attempt each; a failure is logged and nothing else."""
     for kind, name in SETTINGS:
         path = bot.setting(name)
-        if not path:
-            continue
-        try:
-            await asyncio.wait_for(set_picture(bot, kind, path), UPLOAD_SECONDS)
-        except asyncio.TimeoutError:
-            log.warning("could not set the %s from %s: no answer within %g seconds", kind, name, UPLOAD_SECONDS)
-        except Exception as err:
-            log.warning("could not set the %s from %s: %s", kind, name, str(err) or type(err).__name__)
+        if path and not (kind == "avatar" and path.strip().lower() == ICON_OFF):
+            await _attempt(set_picture(bot, kind, path), kind, name)

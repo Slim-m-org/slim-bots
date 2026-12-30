@@ -121,7 +121,7 @@ def missing_env(env: dict[str, str]) -> list[str]:
 
 def bot_env(environ: dict[str, str], channel: str, manifest_env: dict[str, str]) -> dict[str, str]:
     """The bot's environment: the caller's, minus every SLIMM_SMOKE_* variable, so the code under test never holds the tester's token."""
-    env = {**environ, "SLIMM_CHANNELS": channel, **manifest_env}
+    env = {**environ, "SLIMM_CHANNELS": channel, "SLIMM_BOT_AVATAR": "off", **manifest_env}
     return {k: v for k, v in env.items() if not k.startswith("SLIMM_SMOKE_")}
 
 

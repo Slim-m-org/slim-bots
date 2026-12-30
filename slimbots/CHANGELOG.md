@@ -3,6 +3,12 @@
 All notable changes to `slim-m` (the `slimbots` package) are recorded here.
 This project does not yet follow strict semantic versioning - it is pre-1.0, and a minor version can carry a breaking change, called out below.
 
+## 0.31.0
+
+- A bot uploads an `icon.png` that lies beside the script you start, when its account has no picture. **If you already keep an `icon.png` there for something else** (a website's own, say, or in a folder two scripts share), it becomes the bot's picture: move the file, or set `SLIMM_BOT_AVATAR=off`.
+- A picture somebody else set or removed is left alone, and so is one your own code set. A newer `icon.png` replaces only the one the bot put there itself.
+- It needs the bot's state file (the one with its cursor). Where that cannot be written nothing is uploaded, and where it is lost between restarts a removed picture comes back once.
+
 ## 0.28.0
 
 - `client.set_watch_session(player=...)` states what the call's player shows for the title now playing: `seek_control_id` gives it a seek bar, `choices` replaces a control's options with this title's own (with `selected_id` marking the current one), and `hidden_control_ids` leaves out controls the player draws itself. An older server ignores it.

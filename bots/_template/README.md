@@ -3,6 +3,7 @@
 The copy-me starting point: a typed command, a button, a private reply, a permission check and durable state, in one file, with tests that run without a server.
 
 Copy it, rename it, delete what you do not need.
+Replace `icon.png` with your bot's own picture, or delete it: the bot uploads it to an account that has none.
 The walk from "I want a bot" to "it is running" is in [`docs/getting-started.md`](../../docs/getting-started.md).
 
 ```bash

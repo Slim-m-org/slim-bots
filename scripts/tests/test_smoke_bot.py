@@ -358,3 +358,8 @@ def test_a_plaintext_url_off_loopback_is_refused_before_any_request(monkeypatch,
 @pytest.mark.parametrize("url", ["https://slim.example.com", "http://127.0.0.1:18080", "http://localhost:8080"])
 def test_https_and_loopback_urls_may_carry_the_tokens(url):
     assert s.base_url_problem(url) is None
+
+
+def test_a_smoke_run_never_puts_a_picture_on_the_account():
+    env = s.bot_env({**GOOD_ENV, "SLIMM_BOT_AVATAR": "/mine.png"}, "c", {})
+    assert env["SLIMM_BOT_AVATAR"] == "off"

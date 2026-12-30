@@ -98,13 +98,18 @@ Call them from `on_ready`, or just name files in `SLIMM_BOT_AVATAR` and `SLIMM_B
 Every bot built on `Bot` uploads those in the background once it is ready, so they never delay the connection.
 Each gets one attempt per process with a 30 second limit, and a failure is logged with its reason.
 A file you change while the bot runs is picked up at the next start.
-Neither has a default.
+A banner has no default; a picture does: an `icon.png` beside the program you started is uploaded to a bot whose account has no picture, and a newer `icon.png` replaces it only while the one shown is still the bot's own upload.
+The icon goes up after `on_ready` has run, or after 30 seconds if it has not returned, so a picture `on_ready` sets itself wins.
+It needs the state file described below: where that file cannot be written, nothing is uploaded.
+A picture somebody else set or removed is left alone, as is one your own code set or cleared, and `SLIMM_BOT_AVATAR=off` switches the icon off (an empty value counts as unset).
 
 The bot remembers a hash of what it last uploaded, per account, in the same sqlite file as its cursor, and returns `False` without uploading when the file has not changed.
 So somebody who changes or removes the picture in Space settings keeps their choice across restarts, until the bot's own file changes: the last upload wins.
 A file the server refused raises the same `PictureError` again without being sent, until the file changes or the bot restarts.
 The next start tries it once more, since a proxy's limit or an older server may have been what refused it.
 If that sqlite file cannot be written or does not survive a restart, the bot remembers only for as long as it runs: the next start uploads again and replaces what was chosen.
+The icon is stricter: it uploads nothing without a writable file, and a lost file means a picture an admin removed comes back once.
+Keep the file, or set `SLIMM_BOT_AVATAR=off`.
 A connector's token may not use these routes.
 
 `AsyncClient.set_avatar`/`set_banner`/`clear_avatar`/`clear_banner` are the same calls without the memory.
