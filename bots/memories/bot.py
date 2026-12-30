@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """bot-memories: `!onthisday` quotes a public message from months or years ago, `!recap` is a monthly "wrapped"; see README.md."""
 
+import asyncio
 import sys
 from datetime import datetime, timezone
 
@@ -22,6 +23,8 @@ MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "
 
 
 CHAT_KINDS = ("text", "canvas")
+# A recap can read thousands of messages, so one runs at a time.
+recapping = asyncio.Lock()
 
 
 def listed(channel):
@@ -57,6 +60,13 @@ def age_label(months):
     return "1 month" if months == 1 else f"{months} months"
 
 
+async def from_people(messages):
+    """The messages a person wrote: what bots and webhooks posted is neither quoted nor counted."""
+    authors = {m["author_id"] for m in messages if m.get("author_id")}
+    automated = {author for author in authors if await bot.authors.is_automated(author)}
+    return [m for m in messages if m.get("author_id") not in automated]
+
+
 def quote_block(text):
     return "\n".join("> " + escape_mentions(line) for line in text.splitlines() if line.strip())
 
@@ -71,7 +81,8 @@ async def find_memory(today):
         for channel in channels:
             window = await history.fetch_window(bot.client, channel.id, start_ms, end_ms, QUOTE_PAGES)
             cut_short = cut_short or window.truncated
-            candidates.extend({**m, "_channel": channel.name} for m in window.messages if history.quotable(m, bot.me_id, bot.prefix))
+            usable = [m for m in window.messages if history.quotable(m, bot.me_id, bot.prefix)]
+            candidates.extend({**m, "_channel": channel.name} for m in await from_people(usable))
         chosen = history.pick(candidates, f"{today.isoformat()}:{months}")
         if chosen:
             return (months, chosen["_channel"], chosen), cut_short
@@ -93,8 +104,9 @@ def nothing_text(cut_short):
 
 async def recap_text(year, month):
     start_ms, end_ms = history.month_bounds(year, month)
-    windows = {c.name: await history.fetch_window(bot.client, c.id, start_ms, end_ms, RECAP_PAGES) for c in public_channels()}
-    stats = history.summarise({name: window.messages for name, window in windows.items()})
+    async with recapping:
+        windows = {c.name: await history.fetch_window(bot.client, c.id, start_ms, end_ms, RECAP_PAGES) for c in public_channels()}
+        stats = history.summarise({name: await from_people(window.messages) for name, window in windows.items()})
     title = f"{MONTH_NAMES[month - 1]} {year}"
     if not stats["total"]:
         return f"{title}: nothing was said in the public channels."
