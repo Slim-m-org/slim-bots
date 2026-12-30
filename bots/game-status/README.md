@@ -32,7 +32,7 @@ Only the standard library is used (asyncio sockets); no dependency was added.
 
 - `!gamestatus` - anyone: a live check, answered privately (public if the server cannot do private replies).
 - `!gameserver add <a2s|minecraft|tcp> <host> <port> <name>` - add or replace a server. Manage Server only.
-- `!gameserver remove <name>`, `!gameserver list` - Manage Server only; the list, with its addresses, is shown to you alone.
+- `!gameserver remove <name>`, `!gameserver list` - Manage Server only; the list is shown to you alone.
 - `!gameserver board` - Manage Server only: post the live status message in this channel.
   `!gameserver unboard` deletes it and stops updating this channel, also when `GAMESTATUS_CHANNELS` names it; `board` brings it back.
 
