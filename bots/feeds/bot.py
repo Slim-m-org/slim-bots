@@ -127,7 +127,9 @@ async def on_channel_deleted(event):
 async def poll_due():
     for feed in await bot.store.run(db.due_feeds, int(time.time())):
         try:
-            await poll_feed(feed)
+            problem = await poll_feed(feed)
+            if problem:
+                bot.log.warning("feed %s: %s, trying later", feed["id"], problem)
         except Exception as err:
             if is_token_revoked(err):
                 raise
