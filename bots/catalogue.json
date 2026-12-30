@@ -238,7 +238,7 @@
         {"name": "TICKETS_STAFF_ROLE", "label": "Name of the staff role", "required": true, "secret": false, "example": "Support"},
         {"name": "TICKETS_CATEGORY", "label": "Category for the tickets", "required": false, "secret": false, "example": "support"}
       ],
-      "next": "Type !ticket panel where members should find the button."
+      "next": "Move the Bots role above your staff role, then type !ticket panel."
     },
     {
       "id": "warns",

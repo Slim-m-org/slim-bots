@@ -151,6 +151,15 @@ def test_a_failed_channel_create_frees_the_members_slot():
     assert client.sent[-1]["channel_id"] == "t-1"
 
 
+def test_a_staff_role_above_the_bots_own_is_said_and_not_called_a_missing_permission():
+    client = setup()
+    ladder = {"error": "you can only manage roles below your highest role", "code": "role_hierarchy"}
+    client.respond("PUT", "/channels/t-1/overwrites", ApiError(403, ladder))
+    press("ticket:open")
+    said = client.ephemerals[-1]["content"]
+    assert "Settings, Roles" in said and "Manage Channels" not in said
+
+
 def test_a_failed_overwrite_deletes_the_half_made_channel():
     client = setup()
     client.respond("PUT", "/channels/t-1/overwrites", ApiError(403, {}))

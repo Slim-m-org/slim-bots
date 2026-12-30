@@ -24,6 +24,7 @@ A channel can be private, so each ticket is a channel, not a thread:
 2. `PUT /channels/{id}/overwrites` grants view, send, attach and react to the opener and to the staff role only.
 
 The bot needs Manage Channels and Manage Roles, and it can only grant bits it holds itself, so `ATTACH_FILES` and `ADD_REACTIONS` too.
+Its own role (Bots, unless you gave it another) must stand above the staff role in Settings, Roles; until then the button says so and no ticket opens.
 Anyone with Administrator can still see every ticket, because Administrator bypasses overwrites.
 If either call fails the bot deletes the half-made channel, frees the member's slot, and says so.
 

@@ -158,7 +158,7 @@ async def open_ticket(interaction):
     except ApiError as err:
         await bot.store.run(ticketdb.release, number)
         log.warning("could not open ticket %s: %s", number, err)
-        await interaction.reply_ephemeral("could not open a ticket: the bot needs Manage Channels and Manage Roles. tell an admin.")
+        await interaction.reply_ephemeral(no_channel_text(err))
         return
     try:
         text = await opening_message(number, interaction.user_id, role_id)
@@ -171,6 +171,13 @@ async def open_ticket(interaction):
         return
     await bot.store.run(ticketdb.activate, number, channel["id"])
     await interaction.reply_ephemeral(f"Your ticket is open: <#{channel['id']}>")
+
+
+def no_channel_text(err):
+    """What the presser reads when the server let the bot make no private channel."""
+    if isinstance(err.body, dict) and err.body.get("code") == "role_hierarchy":
+        return "could not open a ticket: the staff role is not below the bot's own role. tell an admin to move it below in Settings, Roles."
+    return "could not open a ticket: the bot needs Manage Channels and Manage Roles. tell an admin."
 
 
 async def forget_deleted_channel(user_id):
