@@ -7,12 +7,12 @@ from dataclasses import dataclass
 from slimbots.web import JsonService, ServiceBlocked, ServiceTooLarge
 
 import parse as parsemod
+import youtube
 
 MAX_BODY = 2 * 1024 * 1024
 TIMEOUT = 20
 USER_AGENT = "slimm-bot-feeds/1.0"
 ACCEPT = "application/atom+xml, application/rss+xml, application/xml;q=0.9, text/xml;q=0.8, */*;q=0.1"
-YOUTUBE_FEED = "https://www.youtube.com/feeds/videos.xml?channel_id="
 FEED_SUFFIXES = (".rss", ".atom", ".xml")
 
 
@@ -22,17 +22,17 @@ class SourceError(Exception):
 
 def normalize(url):
     """The feed URL for a YouTube channel, Reddit, Mastodon account or Forgejo/Gitea/GitHub releases page; anything else passes through."""
-    parts = urllib.parse.urlsplit(url.strip())
+    parts = urllib.parse.urlsplit(youtube.as_url(url))
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise SourceError("that is not an http or https URL")
     host, path = parts.hostname.lower().removeprefix("www."), parts.path.rstrip("/")
     if path.endswith(FEED_SUFFIXES) or parts.query and "channel_id=" in parts.query:
         return parts.geturl()
-    if host in ("youtube.com", "m.youtube.com"):
-        match = re.fullmatch(r"/channel/(UC[\w-]{20,})", path)
+    if host in youtube.HOSTS or host == "youtu.be":
+        match = youtube.CHANNEL_PATH.fullmatch(path)
         if not match:
-            raise SourceError("for YouTube use the channel page with its id (youtube.com/channel/UC...); a @handle URL does not carry it")
-        return YOUTUBE_FEED + match.group(1)
+            raise SourceError("that YouTube address names no channel; paste the channel's own page, such as youtube.com/@name")
+        return youtube.FEED + match.group(1)
     if host in ("reddit.com", "old.reddit.com") and re.match(r"/(r|u|user)/[\w-]+", path):
         return urllib.parse.urlunsplit(("https", "www.reddit.com", path + "/.rss", parts.query, ""))
     if re.fullmatch(r"/@[\w.-]+", path):
@@ -41,6 +41,17 @@ def normalize(url):
         suffix = ".atom" if host == "github.com" else ".rss"
         return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path + suffix, "", ""))
     return parts.geturl()
+
+
+async def resolve(url, allow_private=False, **page_options):
+    """`normalize`, after reading the channel page for a YouTube address that names its channel without the id."""
+    page = youtube.channel_page(youtube.as_url(url))
+    if page is None:
+        return normalize(url)
+    try:
+        return youtube.FEED + await youtube.channel_id(page, allow_private=allow_private, **page_options)
+    except LookupError as err:
+        raise SourceError(str(err)) from None
 
 
 async def web_transport(url, headers, allow_private=False, transport=None):

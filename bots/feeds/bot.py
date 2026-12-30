@@ -10,8 +10,9 @@ import uuid
 import db
 import parse as parsemod
 import source
+import youtube
 from slimbots import ApiError, Bot, Duration, Permissions, style
-from slimbots.http import is_token_revoked
+from slimbots.http import is_forbidden, is_token_revoked
 from slimbots.text import escape_mentions, format_duration
 
 POST_NAMESPACE = uuid.UUID("b2f4e1a6-7c35-4d0e-8a19-6f3c9d2e5b47")
@@ -23,12 +24,15 @@ bot = Bot(prefix="!", default_data_path="feeds.db", store_migrate=db.init_db)
 
 MIN_INTERVAL = max(bot.setting("FEEDS_MIN_INTERVAL", 600, type=int), 60)
 DEFAULT_INTERVAL = min(max(bot.setting("FEEDS_DEFAULT_INTERVAL", 1800, type=int), MIN_INTERVAL), MAX_INTERVAL)
+SLID_IN_MS = 2 * 24 * 3600 * 1000
+YOUTUBE_INTERVAL = max(MIN_INTERVAL, min(600, DEFAULT_INTERVAL))
 MAX_FEEDS = bot.setting("FEEDS_MAX", 50, type=int)
 MAX_POSTS_PER_POLL = bot.setting("FEEDS_MAX_POSTS_PER_POLL", 5, type=int)
 TICK_SECONDS = bot.setting("FEEDS_TICK_SECONDS", 60, type=int)
 ALLOW_PRIVATE = bot.setting("FEEDS_ALLOW_PRIVATE", False, type=bool)
 
 transport = functools.partial(source.web_transport, allow_private=ALLOW_PRIVATE)
+resolve = functools.partial(source.resolve, allow_private=ALLOW_PRIVATE)
 
 
 class PostFailed(Exception):
@@ -46,16 +50,24 @@ def build_embed(entry, source_name):
     )
 
 
-async def post_entry(feed, entry, source_name):
-    """The body is the escaped title alone; the link rides on the card, which the server never reads for mentions."""
+async def post_entry(feed, entry, source_name, ping=""):
+    """A video goes as its title and link; anything else as a card, with the escaped title alone as the body."""
     assert bot.client is not None, "post runs only once connected"
-    embed = build_embed(entry, source_name)
-    title = escape_mentions(entry.title)
-    fallback = f"{title}\n{entry.link}".strip()
+    text = youtube.video_text(entry, source_name)
+    options = {}
+    if text is None:
+        text = escape_mentions(entry.title)
+        options = style.send_kwargs(build_embed(entry, source_name), f"{text}\n{entry.link}".strip())
+    mentions = []
+    if ping:
+        mentions.append(f"@[{ping}]")
+        text = f"{mentions[0]} {text}"
+        if "fallback_content" in options:
+            options["fallback_content"] = f"{mentions[0]} {options['fallback_content']}"
     try:
         await bot.client.send(
-            feed["channel_id"], title, message_id=str(uuid.uuid5(POST_NAMESPACE, f"{feed['id']}|{entry.key}")),
-            **style.send_kwargs(embed, fallback),
+            feed["channel_id"], text, message_id=str(uuid.uuid5(POST_NAMESPACE, f"{feed['id']}|{entry.key}")),
+            mentions=mentions, **options,
         )
     except ApiError as err:
         if is_token_revoked(err):
@@ -69,15 +81,21 @@ def oldest_first(entries):
     return list(reversed(entries))
 
 
+def slid_in(entry, posted):
+    """YouTube lists only the latest 15, so a deleted video lets an old one back into the list; that is no upload."""
+    return entry.published is not None and any(p.published is not None and p.published - entry.published > SLID_IN_MS for p in posted)
+
+
 async def deliver(feed, parsed, first):
     """Posts what is new and matches the filter; everything unseen is marked seen so overflow and filtered items never come back."""
     seen = await bot.store.run(db.seen_keys, feed["id"])
     fresh = oldest_first([e for e in parsed.entries if e.key not in seen])
-    wanted = [e for e in fresh if db.keyword_match(feed["keywords"], e.title, e.summary)]
+    posted = [e for e in parsed.entries if e.key in seen] if youtube.is_feed(feed["url"]) else []
+    wanted = [e for e in fresh if not slid_in(e, posted) and db.keyword_match(feed["keywords"], e.title, e.summary)]
     limit = 1 if first else MAX_POSTS_PER_POLL
     name = parsed.title or host_of(feed["url"])
-    for entry in wanted[-limit:]:
-        await post_entry(feed, entry, name)
+    for index, entry in enumerate(wanted[-limit:]):
+        await post_entry(feed, entry, name, feed["ping"] if index == 0 else "")
         await bot.store.run(db.mark_seen, feed["id"], [entry.key])
     await bot.store.run(db.mark_seen, feed["id"], [e.key for e in fresh])
 
@@ -120,16 +138,16 @@ async def note_unexpected(feed, err):
 MANAGE_DENIED = "only someone with Manage Server can change feeds."
 
 
-@bot.group(name="feed", help="`add <url> [keywords]`, `list [all]`, `remove <id>`, `filter <id> <keywords|off>`, `interval <id> <duration>`")
+@bot.group(name="feed", help="`add <url> [keywords]`, `list [all]`, `remove <id>`, `filter <id> <keywords|off>`, `interval <id> <duration>`, `ping <id> <role|off>`")
 async def feed_group(ctx, rest: str = ""):
     p = bot.prefix
-    await ctx.reply(style.usage_text(f"{p}feed add <url>", f"{p}feed list [all]", f"{p}feed remove <id>", f"{p}feed filter <id> <keywords|off>", f"{p}feed interval <id> <10m|2h|1d>"))
+    await ctx.reply(style.usage_text(f"{p}feed add <url>", f"{p}feed list [all]", f"{p}feed remove <id>", f"{p}feed filter <id> <keywords|off>", f"{p}feed interval <id> <10m|2h|1d>", f"{p}feed ping <id> <role|off>"))
 
 
-@feed_group.command(name="add", help="Follow a feed in this channel", usage="<url> [keywords]", requires=Permissions.MANAGE_SERVER, requires_message=MANAGE_DENIED)
+@feed_group.command(name="add", help="Follow a feed or a YouTube channel here", usage="<url|@youtube-name> [keywords]", requires=Permissions.MANAGE_SERVER, requires_message=MANAGE_DENIED)
 async def feed_add(ctx, url: str, keywords: str = ""):
     try:
-        feed_url = source.normalize(url)
+        feed_url = await resolve(url)
     except source.SourceError as err:
         await ctx.reply(str(err))
         return
@@ -141,14 +159,15 @@ async def feed_add(ctx, url: str, keywords: str = ""):
         await ctx.reply(f"could not read that feed: {result.detail}")
         return
     name = result.parsed.title or host_of(feed_url)
-    feed_id = await bot.store.run(db.add_feed, ctx.channel_id, feed_url, name, keywords.strip(), DEFAULT_INTERVAL, ctx.author.id)
+    interval = YOUTUBE_INTERVAL if youtube.is_feed(feed_url) else DEFAULT_INTERVAL
+    feed_id = await bot.store.run(db.add_feed, ctx.channel_id, feed_url, name, keywords.strip(), interval, ctx.author.id)
     if feed_id is None:
         await ctx.reply("this channel already follows that feed.")
         return
     feed = await bot.store.run(db.get_feed, feed_id)
     problem = await finish_add(feed, result)
     tail = f" Posting the latest item failed ({problem}); it retries on the next poll." if problem else ""
-    await ctx.reply(f"following **{escape_mentions(name)}** here as feed `{feed_id}`, checked every {format_duration(DEFAULT_INTERVAL, 'interval')}. Only the latest item is posted now, then new ones as they appear.{tail}")
+    await ctx.reply(f"following **{escape_mentions(name)}** here as feed `{feed_id}`, checked every {format_duration(interval, 'interval')}. Only the latest item is posted now, then new ones as they appear.{tail}")
 
 
 async def finish_add(feed, result):
@@ -165,6 +184,8 @@ def describe(feed):
     bits = [f"`{feed['id']}` {escape_mentions(feed['name'])}", f"{host_of(feed['url'])}", bot.space.channel_label(feed["channel_id"], "unknown channel") if bot.space else "unknown channel", f"every {format_duration(feed['interval'], 'interval')}"]
     if feed["keywords"]:
         bits.append(f"filter: {feed['keywords']}")
+    if feed["ping"]:
+        bits.append(f"pings {escape_mentions(feed['ping'])}")
     if feed["failures"] >= db.FAILING_AFTER:
         bits.append(f"FAILING since {feed['failures']} checks: {feed['last_error']}")
     elif feed["failures"]:
@@ -224,6 +245,52 @@ async def feed_interval(ctx, feed_id: int, duration: Duration):
         await ctx.reply(f"no feed `{feed_id}`.")
         return
     await ctx.reply(f"feed `{feed_id}` is checked every {format_duration(seconds, 'interval')}.")
+
+
+async def readable_roles():
+    """Every role as the server lists it, or None when this bot may not read them."""
+    assert bot.client is not None
+    try:
+        return await bot.client.list_roles()
+    except ApiError as err:
+        if not is_forbidden(err):
+            raise
+        return None
+
+
+@feed_group.command(name="ping", help="Mention one role when a feed posts something new", usage="<id> <role|off>", requires=Permissions.MANAGE_SERVER, requires_message=MANAGE_DENIED)
+async def feed_ping(ctx, feed_id: int, role: str):
+    feed = await bot.store.run(db.get_feed, feed_id)
+    if feed is None:
+        await ctx.reply(f"no feed `{feed_id}`.")
+        return
+    name = role.strip().removeprefix("@").removeprefix("[").removesuffix("]").strip()
+    if name.lower() == "off":
+        await bot.store.run(db.set_field, feed_id, "ping", "")
+        await ctx.reply(f"feed `{feed_id}` pings no one.")
+        return
+    if not name or name.lower() in ("everyone", "here") or "]" in name or "\n" in name:
+        await ctx.reply("name one role, or `off`; a feed never pings everyone.")
+        return
+    mass = await ctx.author_can(Permissions.MENTION_EVERYONE, channel_id=feed["channel_id"])
+    roles = await readable_roles()
+    note = " It only notifies if the role is mentionable or I hold Mention Everyone."
+    if roles is None:
+        if not mass:
+            await ctx.reply("I cannot read the role list, so only someone with Mention Everyone can set a ping.")
+            return
+    else:
+        found = next((r for r in roles if r["name"].lower() == name.lower() and not r.get("is_everyone")), None)
+        if found is None:
+            await ctx.reply(f"no role called {escape_mentions(name)}.")
+            return
+        if not (found.get("mentionable") or mass):
+            await ctx.reply(f"you cannot mention {escape_mentions(found['name'])} yourself: it is not mentionable.")
+            return
+        name = found["name"]
+        note = "" if found.get("mentionable") else " That role is not mentionable, so I need Mention Everyone for it to notify."
+    await bot.store.run(db.set_field, feed_id, "ping", name)
+    await ctx.reply(f"feed `{feed_id}` pings {escape_mentions(name)} when something new appears.{note}")
 
 
 if __name__ == "__main__":

@@ -6,6 +6,8 @@
     {"say": "!feed add not-a-url", "expect_contains": ["http"], "timeout": 15},
     {"say": "!feed remove 999", "expect_contains": ["no feed"], "timeout": 15},
     {"say": "!feed filter 999 rust", "expect_contains": ["no feed"], "timeout": 15},
-    {"say": "!feed interval 999 1m", "expect_contains": ["pick between"], "timeout": 15}
+    {"say": "!feed interval 999 1m", "expect_contains": ["pick between"], "timeout": 15},
+    {"say": "!feed add youtu.be/abc", "expect_contains": ["names no channel"], "timeout": 15},
+    {"say": "!feed ping 999 off", "expect_contains": ["no feed"], "timeout": 15}
   ]
 }

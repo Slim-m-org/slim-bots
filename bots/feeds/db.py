@@ -3,9 +3,11 @@
 import re
 import time
 
+from slimbots.migrations import ensure_columns
+
 KEEP_SEEN = 1000
 FAILING_AFTER = 3
-FEED_COLUMNS = "id, channel_id, url, name, keywords, interval, etag, last_modified, next_due, failures, last_error"
+FEED_COLUMNS = "id, channel_id, url, name, keywords, interval, etag, last_modified, next_due, failures, last_error, ping"
 
 
 def init_db(conn):
@@ -20,7 +22,7 @@ def init_db(conn):
         CREATE TABLE IF NOT EXISTS seen (feed_id INTEGER NOT NULL, entry_key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (feed_id, entry_key));
         """
     )
-    conn.commit()
+    ensure_columns(conn, "feeds", {"ping": "TEXT NOT NULL DEFAULT ''"})
 
 
 def _feed(row):
@@ -59,7 +61,7 @@ def remove_feed(conn, feed_id):
 
 
 def set_field(conn, feed_id, column, value):
-    assert column in ("keywords", "interval"), "only these two are member-editable"
+    assert column in ("keywords", "interval", "ping"), "only these are member-editable"
     updated = conn.execute(f"UPDATE feeds SET {column} = ? WHERE id = ?", (value, feed_id)).rowcount
     conn.commit()
     return bool(updated)

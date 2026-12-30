@@ -89,7 +89,7 @@ def entry_from(node, atom):
     summary_node = child(node, "summary", "content", "description", "encoded", "group")
     if summary_node is not None and local(summary_node.tag) == "group":
         summary_node = child(summary_node, "description")
-    when = child(node, "updated", "published", "pubDate", "date")
+    when = child(node, "published", "updated", "pubDate", "date")
     key = ident or link or title
     if not key:
         return None
