@@ -3,14 +3,15 @@
 import json
 import socket
 import struct
-import urllib.error
 import urllib.parse
-import urllib.request
+
+from slimbots.web import JsonService, ServiceError
 
 API = "https://api.steampowered.com"
 CS2_APP_ID = "730"
 TIMEOUT = 10
 MAX_IDS_PER_CALL = 100
+MAX_BODY = 2 * 1024 * 1024
 A2S_REQUEST = b"\xff\xff\xff\xffTSource Engine Query\x00"
 
 
@@ -18,21 +19,19 @@ class SteamError(Exception):
     """A failure whose message is safe to show: it never carries the API key or a URL."""
 
 
-def http_get(url):
-    """One GET returning (status, body); a connection failure is a SteamError naming only the exception type."""
-    request = urllib.request.Request(url, headers={"user-agent": "slimm-bot-cs2/1.0"})
+async def http_get(url, transport=None):
+    """One GET returning (status, body); any failure is a SteamError that never carries the url, which holds the key."""
+    service = JsonService("Steam", user_agent="slimm-bot-cs2/1.0", timeout=TIMEOUT, max_bytes=MAX_BODY, transport=transport)
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-            return response.status, response.read(2 * 1024 * 1024)
-    except urllib.error.HTTPError as err:
-        return err.code, b""
-    except Exception as err:
-        raise SteamError(f"could not reach Steam ({type(err).__name__})") from err
+        response = await service.send("GET", url)
+    except ServiceError as err:
+        raise SteamError(str(err)) from None
+    return response.status, response.body
 
 
-def _json(get, route, key, **params):
+async def _json(get, route, key, **params):
     url = f"{API}{route}?" + urllib.parse.urlencode({"key": key, **params})
-    status, body = get(url)
+    status, body = await get(url)
     if status in (401, 403):
         raise SteamError("Steam refused the API key")
     if status != 200:
@@ -47,18 +46,18 @@ def is_steam_id(text):
     return text.isdigit() and len(text) == 17 and text.startswith("7656119")
 
 
-def resolve_vanity(get, key, name):
+async def resolve_vanity(get, key, name):
     """The 17-digit id behind a profile name, or None when there is no such profile."""
-    answer = _json(get, "/ISteamUser/ResolveVanityURL/v0001/", key, vanityurl=name)
+    answer = await _json(get, "/ISteamUser/ResolveVanityURL/v0001/", key, vanityurl=name)
     return answer.get("steamid") if answer.get("success") == 1 else None
 
 
-def player_summaries(get, key, steam_ids):
+async def player_summaries(get, key, steam_ids):
     """{steam id: {name, state, game_id}} for ids with a public profile; a private one still answers, with no game."""
     found = {}
     for start in range(0, len(steam_ids), MAX_IDS_PER_CALL):
         batch = steam_ids[start : start + MAX_IDS_PER_CALL]
-        for player in _json(get, "/ISteamUser/GetPlayerSummaries/v2/", key, steamids=",".join(batch)).get("players", []):
+        for player in (await _json(get, "/ISteamUser/GetPlayerSummaries/v2/", key, steamids=",".join(batch))).get("players", []):
             found[player["steamid"]] = {
                 "name": player.get("personaname", ""), "state": int(player.get("personastate", 0)), "game_id": str(player.get("gameid", "")),
             }

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """The Steam readers and the A2S query against a local UDP socket; run directly: python3 test_steam.py."""
 
+import asyncio
 import json
 import os
 import socket
 import struct
 import sys
 import threading
+
+import httpx
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -73,18 +76,34 @@ def test_a_silent_server_is_a_readable_error():
 def test_player_summaries_batches_and_never_puts_the_key_in_an_error():
     urls = []
 
-    def get(url):
+    async def get(url):
         urls.append(url)
         return 403, b""
 
     try:
-        steam.player_summaries(get, "TOPSECRET", ["7656119" + str(i).zfill(10) for i in range(150)])
+        asyncio.run(steam.player_summaries(get, "TOPSECRET", ["7656119" + str(i).zfill(10) for i in range(150)]))
     except steam.SteamError as err:
         assert "TOPSECRET" not in str(err)
     ids = ["7656119" + str(i).zfill(10) for i in range(150)]
     calls = []
-    steam.player_summaries(lambda u: (calls.append(u), (200, json.dumps({"response": {"players": []}}).encode()))[1], "k", ids)
+    async def answer(url):
+        calls.append(url)
+        return 200, json.dumps({"response": {"players": []}}).encode()
+
+    asyncio.run(steam.player_summaries(answer, "k", ids))
     assert len(calls) == 2
+
+
+def test_a_failed_fetch_never_names_the_address_that_holds_the_key():
+    def refused(request):
+        raise httpx.ConnectError(f"no route to {request.url}")
+
+    try:
+        asyncio.run(steam.http_get("https://api.steampowered.com/x?key=TOPSECRET", httpx.MockTransport(refused)))
+    except steam.SteamError as err:
+        assert "TOPSECRET" not in str(err) and "could not be reached" in str(err)
+    else:
+        raise AssertionError("no error")
 
 
 def test_steam_ids_are_recognised():
