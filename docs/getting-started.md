@@ -56,23 +56,47 @@ Then run the bot against a real Space in the private channel and use each comman
 ## 7. Run it
 
 Anywhere that can reach your Space over HTTPS and a websocket: a shell, a systemd unit, or a container.
-The compose entry only needs the environment and the command:
+Use the Space's public https address, also when the bot runs on the same machine: the library sends a token over plain http only to the machine itself, and inside a container `localhost` is the container.
+
+For a container, build a small image, so that it starts at once and does not install packages again each time.
+Put this beside `bot.py` as `Dockerfile`, with your bot's name for `mybot`:
+
+```dockerfile
+FROM python:3.12-slim
+RUN useradd --uid 10001 --no-create-home bot && install -d -o bot -g bot /data
+WORKDIR /bots/mybot
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY . .
+ENV PYTHONUNBUFFERED=1 SLIMM_DB_PATH=/data/mybot.db SLIMM_CURSOR_DB=/data/cursor.db
+USER bot
+CMD ["python", "bot.py"]
+```
+
+And this as `compose.yaml`:
 
 ```yaml
 services:
   mybot:
-    image: python:3.12-slim
-    working_dir: /app
-    volumes: ["./bots/mybot:/app", "./data:/data"]
+    build: .
+    restart: unless-stopped
     environment:
       SLIMM_URL: https://your.space
       SLIMM_BOT_TOKEN: ${MYBOT_TOKEN}
-      SLIMM_DB_PATH: /data/mybot.db
-    command: sh -c "pip install -r requirements.txt && python bot.py"
-    restart: unless-stopped
+    volumes: ["mybot:/data"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  mybot:
 ```
 
+`docker compose up -d --build` starts it and `docker compose logs -f` shows what it says.
+The bot runs as an ordinary user and can write only to `/data`, where it keeps its database.
 Put the token in an `.env` file or your orchestrator's secret store, not in the compose file you commit.
+
+The bots of this repo have ready images; the [README](../README.md#add-one-of-these-bots) shows how to run one.
 
 ## 8. Contributing it here
 

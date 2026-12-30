@@ -1,25 +1,62 @@
 # slim-bots
 
-Bot templates for [slim-m](https://github.com/Slim-m-org/slim-m).
+Bots for [slim-m](https://github.com/Slim-m-org/slim-m).
 
-Each directory is a working bot, meant to be copied rather than imported - a
-bot is an ordinary program holding a token, not something this repo runs
-for you. The protocol underneath all of it is documented in slim-m's
+Each directory is a working bot: run it as it is, or copy it as the start of your own.
+A bot is an ordinary program holding a token, and it runs on your machine.
+The protocol underneath all of it is documented in slim-m's
 [`docs/bots/building-bots.md`](https://github.com/Slim-m-org/slim-m/blob/main/docs/bots/building-bots.md).
 
-Read that first. Then pick the template closest to what you want.
+## Add one of these bots
+
+You need a computer that stays on and has Docker, and the right to manage the Space.
+
+1. In slim-m open Space settings, Bots, make a bot, and copy its token (shown once).
+   Newer apps list these bots there and write the file below for you.
+2. Put this into a new folder as `compose.yaml`, with your address and token:
+
+```yaml
+services:
+  greeter:
+    image: ghcr.io/slim-m-org/slim-bots/greeter:0.32
+    restart: unless-stopped
+    environment:
+      SLIMM_URL: https://your.space
+      SLIMM_BOT_TOKEN: slimbot_...
+    volumes: ["greeter:/data"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  greeter:
+```
+
+3. Run `docker compose up -d` there, and type `!welcome here` in the channel for the welcomes.
+
+Every bot below except `_template`, `ping` and `arrkit` has such an image, for amd64 and arm64; its README lists the permissions and settings it needs.
+`docker compose logs` shows what it says, `docker compose ps` whether it is connected, and `docker compose pull && docker compose up -d` updates it.
 
 ## Not a marketplace
 
-This is a set of examples the project maintains, and nothing more.
-There is no registry, no rating, no install step and no list that means "approved".
-A bot here being listed says that it builds, that its tests pass and that the project keeps it working against slim-m, not that it is safe to hand a token to.
+These are bots the project writes and maintains itself.
+There are ready images of them, signed by this repo's release workflow, and [`bots/catalogue.json`](bots/catalogue.json) is the list the app offers them from.
+There is still no way to submit a bot, no rating, and no mark that means "approved".
+A bot being listed says that it builds, that its tests pass and that the project keeps it working against slim-m, not that it is right for your Space.
 
-A bot is a program on your machine holding a long-lived credential in your Space.
-The code you read is not guaranteed to be the code you run, so read it, pin what you run, and decide for yourself.
-That is also why nothing installs a bot for you: you clone one and run it.
+You run the bot yourself, on your own machine; nobody here runs it for you or can see what it does.
+It holds a long-lived credential in your Space, so give it only the permissions its README asks for, and treat the compose file like a password.
+The signature shows that an image was built from this repo and not swapped later:
 
-New here? [`docs/getting-started.md`](docs/getting-started.md) goes from wanting a bot to having one running, and [`bots/_template`](bots/_template/) is the copy-me starting point.
+```bash
+cosign verify ghcr.io/slim-m-org/slim-bots/greeter:0.32 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github.com/Slim-m-org/slim-bots/\.github/workflows/images\.yml@'
+```
+
+## Write your own
+
+[`docs/getting-started.md`](docs/getting-started.md) goes from wanting a bot to having one running, and [`bots/_template`](bots/_template/) is the copy-me starting point.
 
 ## The library
 
@@ -32,7 +69,7 @@ the whole protocol in a single file with nothing hidden behind an import.
 If a future template looks inconsistent with that split, the split is
 deliberate; see `bots/ping`'s own README before "fixing" it.
 
-## The templates
+## The bots
 
 All of them live under [`bots/`](bots/).
 
@@ -61,11 +98,19 @@ All of them live under [`bots/`](bots/).
 | [`bots/uptime-relay`](bots/uptime-relay/) | Taking Uptime Kuma, Grafana and Healthchecks webhooks on a small listener behind a shared secret, posting one alert per outage with Acknowledge and Silence buttons, and editing it with repeats and recovery. |
 | [`bots/tickets`](bots/tickets/) | A support-ticket flow: an Open a ticket button makes a private restricted channel for the member and a staff role, staff Claim and Close it, and a transcript is kept in sqlite. |
 | [`bots/deals`](bots/deals/) | Steam Deals: posting free-to-keep Steam games to one channel, deduped across restarts, and a daily Steam price watch (`!pricewatch <game name, link or app id> <price>`) that mentions the watcher in the channel when a game reaches their target. |
+| [`bots/draw`](bots/draw/) | Drawing on a call's canvas: a model draws a prompt into free space, or a picture is traced, painted or pasted, with undo. |
+| [`bots/events`](bots/events/) | Planning an evening with Going and Not going buttons, and reminding the people who said yes. |
+| [`bots/memories`](bots/memories/) | Reading old messages of public channels page by page: a quote from this day in earlier years, and a monthly recap. |
+| [`bots/warns`](bots/warns/) | Warnings per member kept in sqlite, with a timeout or a removal at a number moderators pick. |
+| [`bots/cs2`](bots/cs2/) | Saying when members who linked their Steam account start Counter-Strike 2, and calling a group together. |
+| [`bots/homelab`](bots/homelab/) | Status tiles on a canvas for Proxmox, Docker and Jellyfin, edited in place. |
+| [`bots/minecraft`](bots/minecraft/) | Chat between a channel and a Minecraft server, through its log file and RCON. |
+| [`bots/arrkit`](bots/arrkit/) | Not a bot: what `sonarr`, `radarr` and `seerr` share. |
 
-Every template's README says what it deliberately does not do. That section is
+Every bot's README says what it deliberately does not do. That section is
 usually the more useful half.
 
-## Running one
+## Running one from the source
 
 Each directory has its own `requirements.txt` and its own README, but the shape
 is the same:
