@@ -16,7 +16,7 @@ import urllib.parse
 from types import ModuleType
 from typing import Any, Awaitable, Callable, Coroutine, Iterable, Literal, Mapping, NoReturn, Sequence
 
-from . import catchup, connector, cursor, default_icon, health, look
+from . import catchup, connector, cursor, default_icon, health, look, position
 from . import events as ev
 from .authors import AuthorFilter
 from .canvas import Canvas
@@ -56,12 +56,6 @@ DEFAULT_MAX_REPLAY_AGE = 300.0
 def env_cursor_path() -> str:
     """The cursor db a bot with no store of its own uses: SLIMM_CURSOR_DB, else the default file."""
     return os.environ.get("SLIMM_CURSOR_DB") or DEFAULT_CURSOR_DB
-
-# Seconds a noted message seq waits to be written with its neighbours, and before a failed write is tried again.
-CURSOR_FLUSH_SECONDS = 0.1
-CURSOR_RETRY_SECONDS = 1.0
-# Seconds the cursor connection waits on a lock another connection to the same file holds.
-CURSOR_BUSY_SECONDS = 1.0
 
 # The exit code for a token the server refuses: starting again cannot help, so a supervisor may leave the bot down.
 TOKEN_REFUSED_EXIT = 77
@@ -197,8 +191,7 @@ class Bot:
         self._refused_pictures: dict[str, tuple[str, str]] = {}
         self._look_applied = False
         self._ready_dispatched = asyncio.Event()
-        self._pending_seqs = cursor.Pending()
-        self._cursor_flush: asyncio.TimerHandle | None = None
+        self._position: position.Position | None = None
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._handler_tail: asyncio.Task[Any] | None = None
         self._periodic: dict[str, Periodic] = {}
@@ -883,35 +876,8 @@ class Bot:
             await self._dispatch_event("on_member_join", member)
 
     def _note_seq(self, channel_id: str | None, seq: int | None) -> None:
-        if self._cursor_conn is not None and seq is not None and channel_id is not None:
-            self._pending_seqs.note(channel_id, seq)
-            self._schedule_cursor_flush(CURSOR_FLUSH_SECONDS)
-
-    def _schedule_cursor_flush(self, delay: float) -> None:
-        if self._cursor_flush is None:
-            self._cursor_flush = asyncio.get_running_loop().call_later(delay, self._flush_cursor)
-
-    def _close_cursor(self) -> None:
-        """Saves what is still noted and closes the connection; a save that fails here is dropped, not retried."""
-        self._flush_cursor()
-        if self._cursor_flush is not None:
-            self._cursor_flush.cancel()
-            self._cursor_flush = None
-        if self._cursor_conn is not None:
-            self._cursor_conn.close()
-
-    def _flush_cursor(self) -> None:
-        """Writes the noted seqs now; a locked database is logged and retried later, never raised into a frame handler."""
-        if self._cursor_flush is not None:
-            self._cursor_flush.cancel()
-            self._cursor_flush = None
-        if self._cursor_conn is None:
-            return
-        try:
-            self._pending_seqs.flush(self._cursor_conn)
-        except sqlite3.Error as err:
-            log.warning("could not save the message cursor (%s); trying again in %ss", err, CURSOR_RETRY_SECONDS)
-            self._schedule_cursor_flush(CURSOR_RETRY_SECONDS)
+        if self._position is not None and seq is not None and channel_id is not None:
+            self._position.note(channel_id, seq)
 
     def _catch_up_channels(self) -> list[str]:
         """The configured channels, or every visible channel for a bot that was not scoped."""
@@ -920,52 +886,61 @@ class Bot:
         return sorted(self.space.channels) if self.space is not None else []
 
     async def _catch_up(self) -> None:
-        """Replays the `/sync` backlog through `process_message`, page by page, persisting the cursor as it goes."""
+        """Replays the `/sync` backlog through `process_message`, page by page, noting the place as it goes."""
         assert self.client is not None, "_catch_up needs start() to have run"
-        self._flush_cursor()
+        place = self._position
         pending = self._catch_up_channels()
-        if not pending or self._cursor_conn is None:
+        if not pending or place is None:
             return
-        pending = await self._bootstrap_channels(pending)
+        pending = await self._bootstrap_channels(pending, place)
         while pending:
-            scopes = [{"channel_id": c, "after_seq": cursor.get(self._cursor_conn, c)} for c in pending]
+            scopes = [{"channel_id": c, "after_seq": place.get(c)} for c in pending]
             more, starved = [], []
             for scope in await catchup.sync(self.client, scopes):
                 channel_id = scope["channel_id"]
                 if scope["messages"]:
                     await self._replay_page(channel_id, scope["messages"])
                 elif scope["reset"]:
-                    await catchup.jump_to_latest(self.client, self._cursor_conn, channel_id)
+                    # Too far behind to replay; an older server does not say in the answer where the channel is now.
+                    newest = scope.get("latest_seq")
+                    place.note(channel_id, newest if isinstance(newest, int) else await catchup.newest_seq(self.client, channel_id))
                     continue
                 if scope.get("has_more"):
                     (more if scope["messages"] else starved).append(channel_id)
             # A scope the shared response budget left empty can only get a page once another scope has used one.
             pending = more + (starved if more else [])
 
-    async def _bootstrap_channels(self, channels: list[str]) -> list[str]:
-        """Bootstraps each channel on its own; one the server refuses for good is logged by id and left out of this catch-up."""
-        assert self.client is not None and self._cursor_conn is not None
-        usable = []
-        for channel_id in channels:
+    async def _bootstrap_channels(self, channels: list[str], place: position.Position) -> list[str]:
+        """Starts each channel this bot has never read at its newest message, all of them with one request where the server can.
+        A channel the server refuses for good is logged by id and left out of this catch-up."""
+        assert self.client is not None
+        new = [channel_id for channel_id in channels if place.get(channel_id) is None]
+        for channel_id, newest in (await catchup.newest_seqs(self.client, new) if new else {}).items():
+            place.note(channel_id, newest)
+        skipped = set()
+        for channel_id in new:
+            if place.get(channel_id) is not None:
+                continue
             try:
-                await catchup.bootstrap(self.client, self._cursor_conn, channel_id)
+                place.note(channel_id, await catchup.newest_seq(self.client, channel_id))
             except ApiError as err:
                 if err.status not in (400, 403, 404):
                     raise
-                log.exception("skipping channel %s: the server answered HTTP %s (is it viewable by this bot?)", channel_id, err.status)
-                continue
-            usable.append(channel_id)
-        return usable
+                self._say_once(logging.WARNING, f"skipped {channel_id}", "skipping channel %s, can this bot view it? %s", channel_id, err)
+                skipped.add(channel_id)
+        return [channel_id for channel_id in channels if channel_id not in skipped]
 
     async def _replay_page(self, channel_id: str, messages: list[dict[str, Any]]) -> None:
-        assert self._cursor_conn is not None
+        assert self._position is not None
         for message in messages:
             self._replayed_ids.add(message["id"])
             if self._is_stale_command(message):
                 log.info("skipped a command typed while this bot was offline: message %s", message["id"])
                 continue
             await guard_dispatch(self.process_message, message)
-        cursor.set(self._cursor_conn, channel_id, messages[-1]["seq"])
+        self._position.note(channel_id, messages[-1]["seq"])
+        # Saved page by page, so a bot stopped in a long replay does not start over.
+        await self._position.save()
 
     def is_replay(self, message: dict[str, Any]) -> bool:
         """True while `message` is a backlog message being replayed after a reconnect, not a live one."""
@@ -1128,8 +1103,9 @@ class Bot:
 
     def _open_cursor(self):
         path = self.cursor_path or self.data_path or os.environ.get("SLIMM_CURSOR_DB") or DEFAULT_CURSOR_DB
-        self._cursor_conn = sqlite3.connect(path, isolation_level=None, timeout=CURSOR_BUSY_SECONDS)
+        self._cursor_conn = sqlite3.connect(path, isolation_level=None, timeout=position.BUSY_SECONDS)
         cursor.init_table(self._cursor_conn)
+        self._position = position.Position(self._cursor_conn)
 
     async def start(self, *, url=None, token=None):
         base, token = self._resolve_config(url, token)
@@ -1149,7 +1125,8 @@ class Bot:
                 await asyncio.gather(*self._background_tasks, return_exceptions=True)
             await self.voice.leave_all()
             await self.client.aclose()
-            self._close_cursor()
+            if self._position is not None:
+                await self._position.close()
             if self.store is not None:
                 await self.store.close()
 

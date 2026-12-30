@@ -1,7 +1,6 @@
 import asyncio
 import time
 
-from slimbots import cursor
 from test_catchup_order import FakeServer, make_bot, run_connection
 
 
@@ -33,7 +32,7 @@ async def test_a_command_typed_while_the_bot_was_down_is_not_run_and_the_cursor_
     await run_connection(bot)
     await stopper
     assert ran == [2]
-    assert cursor.get(bot._cursor_conn, "c1") == 2
+    assert bot._position.get("c1") == 2
 
 
 async def test_a_stale_plain_message_still_reaches_on_message(monkeypatch):
@@ -86,7 +85,7 @@ async def test_an_unscoped_bot_catches_up_every_visible_channel_like_a_scoped_on
     await run_connection(bot)
     await stopper
     assert ran == [2]
-    assert cursor.get(bot._cursor_conn, "c1") == 2
+    assert bot._position.get("c1") == 2
 
 
 async def test_a_replayed_command_knows_it_is_a_replay_and_a_live_one_does_not(monkeypatch):

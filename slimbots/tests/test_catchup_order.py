@@ -3,6 +3,7 @@ import sqlite3
 
 import slimbots.bot as botmod
 from slimbots import Bot, cursor
+from slimbots.position import Position
 from slimbots.authors import AuthorFilter
 from slimbots.space import Space
 from slimbots.testing import FakeAsyncClient
@@ -59,9 +60,10 @@ def make_bot(monkeypatch, server, *, on_open=None, page_size=100):
     bot._cursor_conn = sqlite3.connect(":memory:", isolation_level=None)
     cursor.init_table(bot._cursor_conn)
     cursor.set(bot._cursor_conn, "c1", 0)
+    bot._position = Position(bot._cursor_conn)
 
     def sync(*_args, **_kwargs):
-        after = cursor.get(bot._cursor_conn, "c1")
+        after = bot._position.get("c1")
         rest = [m for m in server.log if m["seq"] > after]
         page = rest[:page_size]
         return {"scopes": [{"channel_id": "c1", "messages": page, "has_more": len(rest) > page_size, "reset": False, "ops": []}]}

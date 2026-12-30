@@ -34,30 +34,18 @@ def set(conn: sqlite3.Connection, channel_id: str, seq: int, table: str = "curso
     conn.commit()
 
 
-class Pending:
-    """Seqs noted per message and written together, so a burst of messages costs one transaction."""
+def load(conn: sqlite3.Connection, table: str = "cursors") -> dict[str, int]:
+    """Every stored cursor, by channel id."""
+    return dict(conn.execute(f"SELECT channel_id, after_seq FROM {table}").fetchall())
 
-    def __init__(self, table: str = "cursors") -> None:
-        self._table = table
-        self._seqs: dict[str, int] = {}
 
-    def note(self, channel_id: str, seq: int) -> None:
-        if seq > self._seqs.get(channel_id, -1):
-            self._seqs[channel_id] = seq
-
-    def __len__(self) -> int:
-        return len(self._seqs)
-
-    def flush(self, conn: sqlite3.Connection) -> None:
-        """Writes every noted seq in one transaction; they stay noted when the write fails."""
-        if not self._seqs:
-            return
-        if not conn.in_transaction:
-            conn.execute("BEGIN")
-        try:
-            conn.executemany(_advance_sql(self._table), list(self._seqs.items()))
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        self._seqs.clear()
+def save(conn: sqlite3.Connection, seqs: dict[str, int], table: str = "cursors") -> None:
+    """Advances many cursors in one transaction, so a burst of messages costs one write; none moves backwards."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN")
+    try:
+        conn.executemany(_advance_sql(table), list(seqs.items()))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
