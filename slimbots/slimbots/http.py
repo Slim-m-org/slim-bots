@@ -15,7 +15,7 @@ from .client import base_url_problem, socket_url
 from .components import Rows
 from .components import to_wire as components_to_wire
 from .look import PictureError, PictureSource, read_picture
-from .mentions import limit_message
+from .mentions import cut_message, limit_message
 from .models import Attachment, DmConversation, Message
 
 DEFAULT_TIMEOUT = 15.0
@@ -394,7 +394,7 @@ class AsyncClient:
         attachment_ids: list[str] | None = None, embeds: list[dict[str, Any]] | None = None,
     ) -> Any:
         """Answers the author of `in_reply_to_id` privately; only a rate limit is retried, since a repeat would be a second reply. See docs/framework.md."""
-        body = {"in_reply_to_id": in_reply_to_id, "content": content, **_rich(attachment_ids, embeds)}
+        body = {"in_reply_to_id": in_reply_to_id, "content": cut_message(content), **_rich(attachment_ids, embeds)}
         return await self.call("POST", f"/channels/{_seg(channel_id)}/ephemeral-messages", body, only_unprocessed=True)
 
     async def send_ephemeral_to_press(
@@ -402,7 +402,7 @@ class AsyncClient:
         attachment_ids: list[str] | None = None, embeds: list[dict[str, Any]] | None = None,
     ) -> Any:
         """Answers whoever pressed the button behind `interaction_id`; only a rate limit is retried, and a separate field from a message anchor."""
-        body = {"interaction_id": interaction_id, "content": content, **_rich(attachment_ids, embeds)}
+        body = {"interaction_id": interaction_id, "content": cut_message(content), **_rich(attachment_ids, embeds)}
         return await self.call("POST", f"/channels/{_seg(channel_id)}/ephemeral-messages", body, only_unprocessed=True)
 
     async def edit_components(

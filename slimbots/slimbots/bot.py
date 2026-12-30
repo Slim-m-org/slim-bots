@@ -21,7 +21,7 @@ from . import events as ev
 from .authors import AuthorFilter
 from .canvas import Canvas
 from .client import base_url_problem
-from .commands import Command, Group, build_help_text, by_name, split_first_word
+from .commands import Command, Group, by_name, help_pages, split_first_word
 from .context import Context
 from .exceptions import CommandError, CommandNotFound, MissingPermissions
 from .gateway import Gateway
@@ -514,7 +514,8 @@ class Bot:
     def _register_default_help(self) -> None:
         @self.command(name="help", help="Show this list, or one command's usage")
         async def help_command(ctx: Context, command_name: str | None = None) -> None:
-            await ctx.reply_ephemeral(build_help_text(self, command_name=command_name), public_fallback=True)
+            for page in help_pages(self, command_name=command_name):
+                await ctx.reply_ephemeral(page, public_fallback=True)
 
     async def _dispatch_event(self, name: str, *args: Any) -> None:
         for handler in list(self._listeners.get(name, [])):

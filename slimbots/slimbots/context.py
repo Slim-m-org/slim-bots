@@ -8,8 +8,10 @@ import logging
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
-from .http import ApiError, is_token_revoked
+from .http import ApiError, is_forbidden, is_refusal, is_token_revoked
+from .mentions import MAX_MESSAGE_CHARS
 from .permissions import Permissions
+from .text import clip
 
 if TYPE_CHECKING:
     from .bot import Bot
@@ -82,7 +84,7 @@ class Context:
         """Body content (never blank - slim-m refuses that) and the fallback text for a server that rejects `embeds`."""
         if embed is None:
             return content or "", None, None
-        rendered = embed.render_fallback()
+        rendered = clip(embed.render_fallback(), MAX_MESSAGE_CHARS)
         body_content = content if content else rendered
         fallback = f"{content}\n{rendered}" if content else rendered
         return body_content, [embed.to_wire()], fallback
@@ -113,9 +115,10 @@ class Context:
 
     async def reply_ephemeral(
         self, content: str = "", *, embed: Embed | None = None, attachment_ids: list[str] | None = None,
-        public_fallback: bool = False,
+        public_fallback: bool | str = False,
     ) -> Any:
-        """Answers only this message's author, never stored; see docs/framework.md for the rules."""
+        """Answers only this message's author, never stored. `public_fallback=True` lets an old server say the same words in the channel;
+        a text goes there instead of them, also when a private answer comes too late. See docs/framework.md."""
         assert self.bot.client is not None
         assert self.channel_id is not None, "reply_ephemeral() needs this message's channel_id, which was missing"
         message_id = self.message.get("id")
@@ -126,7 +129,9 @@ class Context:
                 attachment_ids=attachment_ids, embeds=[embed.to_wire()] if embed else None,
             )
         except ApiError as err:
-            if public_fallback and _predates_ephemeral(err):
+            if isinstance(public_fallback, str) and (_predates_ephemeral(err) or (is_forbidden(err) and is_refusal(err))):
+                return await self.reply(public_fallback)
+            if public_fallback is True and _predates_ephemeral(err):
                 return await self.reply(content, embed=embed)
             raise
 
@@ -167,5 +172,5 @@ class Context:
 
 
 def _predates_ephemeral(err: ApiError) -> bool:
-    """An older server's missing route, never today's 404 for a command message deleted before the answer."""
-    return err.status == 405 or (err.status == 404 and err.reason != "message not found")
+    """An older server's missing route; never a proxy's own 404 page, nor today's 404 for a command deleted before the answer."""
+    return err.status == 405 or (err.status == 404 and (not err.body or err.reason == "not found"))

@@ -70,14 +70,25 @@ def limit_mentions(text: str, allowed: Iterable[str] = ()) -> str:
     return text
 
 
+def cut_message(text: str) -> str:
+    """`text` as long as the server takes it in one message; a cut is said in the log."""
+    if len(text) > MAX_MESSAGE_CHARS:
+        _note_cut(len(text))
+    return clip(text, MAX_MESSAGE_CHARS)
+
+
+def _note_cut(length: int) -> None:
+    log.warning("a message of %d characters was cut to %d; slimbots.text.pages makes several of one", length, MAX_MESSAGE_CHARS)
+
+
 def limit_message(text: str, allowed: Iterable[str] = ()) -> str:
-    """`limit_mentions`, cut where its own escaping would make a message the server refuses as too long."""
+    """`limit_mentions`, cut to what the server takes; escaping can make a text that fits too long as well."""
     allowed = tuple(allowed)
     kept = as_stored(text)
     limited = limit_mentions(kept, allowed)
-    if len(kept) > MAX_MESSAGE_CHARS or len(limited) <= MAX_MESSAGE_CHARS:
+    if len(limited) <= MAX_MESSAGE_CHARS:
         return limited
-    log.warning("a message was cut: escaping its mentions made it longer than %d characters", MAX_MESSAGE_CHARS)
+    _note_cut(len(limited))
     while len(limited) > MAX_MESSAGE_CHARS:
         kept = clip(kept, len(kept) - (len(limited) - MAX_MESSAGE_CHARS))
         limited = limit_mentions(kept, allowed)

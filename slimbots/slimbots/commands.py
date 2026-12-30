@@ -11,7 +11,9 @@ from .converters import Duration, TimeOfDay
 from .exceptions import BadArgument, CheckFailure, CommandOnCooldown, MissingPermissions, MissingRequiredArgument
 from .http import ApiError, is_not_found, is_token_revoked
 from .limits import Cooldown
+from .mentions import MAX_MESSAGE_CHARS
 from .models import Member
+from .text import pages
 
 if TYPE_CHECKING:
     from .bot import Bot
@@ -22,6 +24,7 @@ _WORD = re.compile(r"\S+")
 _WHITESPACE = re.compile(r"\s+")
 _COOLDOWN_BUCKETS = ("user", "channel", "deployment")
 _DEPLOYMENT_COOLDOWN_KEY = "*"
+MAX_PRIVATE_ANSWERS = 3  # the server refuses a fourth to the same message
 
 
 def split_first_word(text: str) -> tuple[str, str]:
@@ -322,6 +325,17 @@ def build_help_text(bot: Bot, *, command_name: str | None = None) -> str:
         summary = f" - {command.help}" if command.help else ""
         lines.append(f"`{bot.prefix}{command.name}{usage}`{summary}")
     return "\n".join(lines)
+
+
+def help_pages(bot: Bot, *, command_name: str | None = None) -> list[str]:
+    """`build_help_text` in as many messages as one command may be answered with in private."""
+    text = build_help_text(bot, command_name=command_name)
+    said = pages(text)
+    if len(said) <= MAX_PRIVATE_ANSWERS:
+        return said
+    more = f"`{bot.prefix}help <command>` tells you about one that is not in this list."
+    said = pages(text, MAX_MESSAGE_CHARS - len(more) - 1)[:MAX_PRIVATE_ANSWERS]
+    return [*said[:-1], f"{said[-1]}\n{more}"]
 
 
 def _help_header(bot: Bot) -> str:
