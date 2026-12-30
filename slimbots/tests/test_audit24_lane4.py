@@ -54,6 +54,16 @@ async def test_a_dropped_command_is_logged_and_not_dispatched_by_prefix(caplog):
     assert ran == ["keep", "watch"]
 
 
+async def test_a_help_that_another_bot_holds_is_no_warning(caplog):
+    for dropped, level in (("help", logging.INFO), ("help, watch", logging.WARNING)):
+        bot, client = make_bot()
+        client.respond_headers("PUT", "/bots/commands", {"x-slimm-dropped-commands": dropped})
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            await bot._register_commands()
+        assert [r.levelno for r in caplog.records if "another bot" in r.message] == [level], dropped
+
+
 async def test_a_reregistration_without_the_header_clears_the_dropped_set():
     bot, client = make_bot()
 

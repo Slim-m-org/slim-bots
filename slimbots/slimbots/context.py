@@ -65,7 +65,7 @@ async def permissions_of(bot: Bot, user_id: str, channel_id: str | None) -> int:
     except (ApiError, KeyError, TypeError, ValueError) as err:
         if is_token_revoked(err):
             raise
-        log.warning("could not read %s's permissions in %s: %s", user_id, channel_id, err)
+        log.warning("could not read a member's permissions in channel %s: %s", channel_id, err)
         return Permissions.NONE
 
 

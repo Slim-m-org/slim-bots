@@ -110,14 +110,16 @@ async def register_commands(
     say: Callable[..., None] = _say,
 ) -> bool:
     """PUT /bots/commands with the bot's whole set; returns False, quietly, against a server too old to have the route.
-    Names the server gave to another bot are logged as a warning and passed to `on_dropped` (decision 0069)."""
+    Names the server gave to another bot are logged and passed to `on_dropped` (decision 0069)."""
 
     def note_headers(headers: Mapping[str, str]) -> None:
         dropped = dropped_names(headers)
         if not dropped:
             return
         names = ", ".join(dropped)
-        say(logging.WARNING, f"dropped {names}", "the server left these commands out because another bot holds them under %r: %s", prefix, names)
+        # Every bot has a `help`, so in a Space with two bots one of them always goes without it.
+        level = logging.INFO if dropped == ["help"] else logging.WARNING
+        say(level, f"dropped {names}", "the server left these commands out because another bot holds them under %r: %s", prefix, names)
         if on_dropped is not None:
             on_dropped(dropped)
 

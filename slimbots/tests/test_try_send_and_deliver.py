@@ -52,7 +52,7 @@ async def test_a_refused_delivery_says_whether_it_comes_back(caplog):
     await refused(403).deliver("c1", "hello", message_id="m9")
     await refused(400).deliver("c1", "hello", message_id="m9")
     later, never = [r.getMessage() for r in caplog.records if "m9" in r.getMessage()]
-    assert "trying later" in later and "skipped" in never
+    assert "trying later" in later and "skipped" in never and "c1" in later
 
 
 async def test_a_revoked_token_is_never_swallowed():

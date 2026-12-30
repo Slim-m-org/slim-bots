@@ -389,7 +389,9 @@ class AsyncClient:
             if is_token_revoked(err):
                 raise
             skipped = err.status == 413 or (is_refusal(err) and not _is_channel_refusal(err))
-            log.warning("message %s was %s: %s", message_id, "refused and is skipped" if skipped else "not delivered, trying later", err)
+            log.warning(
+                "message %s for channel %s was %s: %s", message_id, channel_id, "refused and is skipped" if skipped else "not delivered, trying later", err,
+            )
             return skipped
         return True
 

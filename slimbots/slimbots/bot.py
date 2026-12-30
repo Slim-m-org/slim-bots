@@ -18,7 +18,7 @@ import urllib.parse
 from types import ModuleType
 from typing import Any, Awaitable, Callable, Coroutine, Iterable, Literal, Mapping, NoReturn, Sequence
 
-from . import catchup, connector, cursor, default_icon, health, look, position
+from . import catchup, connector, cursor, default_icon, look, position
 from . import events as ev
 from .authors import AuthorFilter
 from .canvas import Canvas
@@ -459,6 +459,11 @@ class Bot:
             return next(iter(self.channels))
         return None
 
+    @property
+    def connected(self) -> bool:
+        """Whether the bot hears its server right now."""
+        return self._gateway is not None
+
     def get_command(self, name: str) -> Command | None:
         """The command of that name or alias, whatever case it is typed in."""
         return by_name(self.commands, name)
@@ -568,7 +573,7 @@ class Bot:
         try:
             await self.space.refresh_permissions(member)
         except ApiError as err:
-            log.error("could not read %s's permissions (%s); a requires= command will refuse them", member.id, err)
+            log.error("could not read a member's permissions (%s); a requires= command will refuse them", err)
 
     async def _adopt_assigned_prefix(self, me: dict[str, Any]) -> None:
         """The server assigns each bot its prefix; it wins over the constructor default and SLIMM_PREFIX."""
@@ -1025,6 +1030,8 @@ class Bot:
 
     async def _serve(self, gateway: Gateway, mark_ready: Callable[[], None]) -> None:
         """Runs the frame loop and the backlog replay side by side, so a replayed command has a live socket."""
+        # Not at the top: `python -m slimbots.health` imports this file first, and Python warns about a module that is already there.
+        from . import health
         self._held_live = []
         self._replayed_ids.clear()
         ready = asyncio.create_task(self._catch_up_then_ready(mark_ready))

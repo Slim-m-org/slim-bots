@@ -25,6 +25,7 @@ def ask(env):
     run = subprocess.run(
         [sys.executable, "-m", "slimbots.health"], env={**os.environ, "PYTHONPATH": str(root), **env}, capture_output=True, text=True,
     )
+    assert run.stderr == ""
     return run.returncode, run.stdout.strip()
 
 

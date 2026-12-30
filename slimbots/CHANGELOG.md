@@ -28,8 +28,9 @@ This project does not yet follow strict semantic versioning - it is pre-1.0, and
 - `client.history` reads older messages, `Message.reaction_users` says who reacted, `Message.clear_reactions` takes reactions off, and `Canvas.edit` changes a note where it stands.
 - Events: `on_voice_join`, `on_voice_leave`, `on_screen_share` and `on_canvas_object_edited`; `on_poll_voted` carries `ended_at`. A handler with a misspelled event name is named at start with the likely right one.
 - `client.try_send` posts something that may go missing: False when the bot may not write there, instead of an error.
-- `interaction.author_can(permission)` asks what the member who pressed may do.
+- `interaction.author_can(permission)` asks what the member who pressed may do, and `bot.connected` says whether the bot hears its server right now.
 - `bot.background(..., once=True)` keeps a running task of that name, for a loop started in `on_ready`.
+- `slimbots.jellyfin.url_problem(url, allow_http=...)` is for a bot with a `JELLYFIN_ALLOW_HTTP` setting, which lets the key go over http in your own network.
 - `slimbots.text.pages` splits a long text between lines. `!help` uses it, and `!help remind in` shows the subcommand.
 
 ### Fixed
@@ -44,7 +45,20 @@ This project does not yet follow strict semantic versioning - it is pre-1.0, and
 - A web page in place of an answer is named in the log, never quoted.
 - After a restart of the server, bots come back 1 to 10 seconds apart instead of all at once.
 - `@bot.every(0)` waits a second between runs instead of none.
+- That another bot holds `help` is no longer a warning at every start, and no line of the log names a member by id.
 - The examples on the PyPI page run; three of them did not.
+
+### The bots of this repo
+
+They need this version. Their data stays as it is and nothing is posted a second time.
+
+- All of them write a log with time and level, without what members typed, film titles or member ids.
+- A number outside its limits stops a bot at start with a sentence that names the setting; it used to be bent to the nearest one that works.
+- automod refuses to start with a rule that could never match, such as a list entry that is no domain.
+- starboard takes a highlight away when its message is deleted, and links to the message by itself.
+- modlog no longer keeps members' names in its own file.
+- jellyfin and music take `JELLYFIN_ALLOW_HTTP=1` for a Jellyfin on plain http in your own network.
+- sonarr, radarr, seerr, github-releases, modlog, roles and uptime-relay refuse more than one channel in `SLIMM_CHANNELS`. They used to start and post nowhere.
 
 ## 0.31.0
 

@@ -33,7 +33,7 @@ class AuthorFilter:
             profile = await self._client.get_user(user_id)
         except Exception as err:
             # A failed lookup reads as human: wrongly skipping a bot beats wrongly ignoring a person.
-            log_failure(log, err, "author lookup failed for %s", user_id)
+            log_failure(log, err, "could not look up who wrote a message")
             return False
         automated = bool(profile.get("is_bot")) or bool(profile.get("is_webhook"))
         self._automated[user_id] = automated

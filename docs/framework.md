@@ -275,6 +275,7 @@ The default `help` header names the bot and shows both forms.
 A plain `asyncio.create_task(...)` is only weakly referenced by the event loop, so a fire-and-forget task like that can be garbage-collected mid-run and stop silently; `bot.background` stores the task in `bot._background_tasks` for as long as it is running, which is also what a shutdown walks to cancel every one of them cleanly.
 An exception out of a background task (a 401 included, which stays terminal exactly like one on the socket) is treated as fatal: it is logged, the bot's main loop is cancelled, and `bot.run()` exits non-zero so a container orchestrator restarts it, rather than the task's failure going unnoticed while the rest of the bot carries on.
 `on_connect` and `on_ready` run again after every reconnect, so a loop started there needs a name and `once=True`: while a task of that name still runs, it is returned and no second one is started.
+Such a loop goes on while the bot is away from its server; `bot.connected` says whether it hears the server right now.
 A plain repeat needs none of this; use `every`.
 
 `@bot.every(seconds, *, name, fatal=(), delay_first=False, on="connect", enabled=None, before=None)` is the loop most bots want: it runs the decorated coroutine every `seconds` as a supervised background task, started once per process rather than once per reconnect.
