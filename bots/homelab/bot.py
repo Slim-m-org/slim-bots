@@ -3,11 +3,13 @@
 
 import asyncio
 import functools
+import sys
 import time
 import uuid
 
 import sources
 from slimbots import ApiError, Bot, Permissions
+from slimbots.http import is_unexplained_refusal
 from slimbots.urlpolicy import service_url_problem
 
 TILE_W = 260.0
@@ -37,6 +39,10 @@ ALLOW_HTTP = bot.setting("HOMELAB_ALLOW_HTTP", False, type=bool)
 get_url = sources.http_get
 get_docker = sources.docker_get
 canvas = None
+# Why there is no canvas to draw on, as a sentence for `!homelab`, or None.
+problem = None
+# One drawing at a time, or a redraw during a poll places a second tile nobody remembers.
+drawing = asyncio.Lock()
 # tile name -> "ok" or the sentence for the last problem, for `!homelab`.
 status = {}
 last_poll = [0.0]
@@ -127,7 +133,7 @@ async def draw(name, text):
         try:
             done = await edit_text(row[0], text)
         except ApiError as err:
-            if err.status != 404:
+            if err.status != 404 or is_unexplained_refusal(err):
                 raise
             done = {"affected": 0}
         if (done or {}).get("affected", 1) != 0:
@@ -139,6 +145,11 @@ async def draw(name, text):
 
 
 async def refresh():
+    async with drawing:
+        await draw_all()
+
+
+async def draw_all():
     if canvas is None:
         return
     for name in tile_names():
@@ -180,20 +191,35 @@ def resolve_channel():
     return channel
 
 
-async def _refuse_to_start(err):
-    """A handler's own exception is swallowed; one out of a background task stops the bot."""
-    raise err
+def use_channel():
+    """Picks the canvas to draw on; without one the bot stays up, says why, and looks again when a channel changes."""
+    global canvas, problem
+    try:
+        canvas, problem = bot.canvas(resolve_channel().id), None
+    except RuntimeError as err:
+        if str(err) != problem:
+            print(f"homelab: {err}", file=sys.stderr, flush=True)
+        canvas, problem = None, str(err)
 
 
 @bot.event
 async def on_connect():
-    global canvas
-    try:
-        channel = resolve_channel()
-    except RuntimeError as err:
-        bot.background(_refuse_to_start(err), name="homelab-config")
-        return
-    canvas = bot.canvas(channel.id)
+    use_channel()
+
+
+@bot.event
+async def on_channel_created(event):
+    use_channel()
+
+
+@bot.event
+async def on_channel_updated(event):
+    use_channel()
+
+
+@bot.event
+async def on_channel_deleted(event):
+    use_channel()
 
 
 def missing_sources_text():
@@ -204,26 +230,34 @@ def missing_sources_text():
     )
 
 
-def invoker_can_view(ctx, channel):
-    """A stopgap until slimbots can check a member's view in one channel: public, the channel typed in, or an administrator."""
-    return channel.restricted is False or channel.id == ctx.channel_id or ctx.author.has_permission(Permissions.ADMINISTRATOR)
+async def invoker_can_view(ctx, channel):
+    if channel.restricted is False or channel.id == ctx.channel_id:
+        return True
+    return await ctx.author_can(Permissions.VIEW_CHANNEL, channel.id)
 
 
-def where_text(ctx):
+async def where_text(ctx):
     channel = bot.space.channels.get(canvas.channel_id) if canvas is not None else None
     if channel is None:
         return "the canvas channel is not resolved yet"
-    if not invoker_can_view(ctx, channel):
+    if not await invoker_can_view(ctx, channel):
         return "drawing on a channel you cannot see"
     return f"drawing on #{channel.name}"
 
 
-def status_text(ctx):
+def unwatched_note():
+    if canvas is None or not bot.channels or canvas.channel_id in bot.channels:
+        return []
+    return ["SLIMM_CHANNELS does not name that channel, so a tile someone removes comes back only when its text changes."]
+
+
+async def status_text(ctx):
     names = tile_names()
     if not names:
         return missing_sources_text()
-    where = where_text(ctx)
-    lines = [f"{where}, every {INTERVAL}s"]
+    if problem:
+        return problem
+    lines = [f"{await where_text(ctx)}, every {INTERVAL}s", *unwatched_note()]
     lines += [f"- {name}: {status.get(name, 'not polled yet')}" for name in names]
     return "\n".join(lines)
 
@@ -234,12 +268,13 @@ async def homelab(ctx, sub: str = "status"):
         if not ctx.author.has_permission(Permissions.MANAGE_SERVER):
             await ctx.reply_ephemeral("only someone with Manage Server can redraw the tiles.", public_fallback=True)
             return
-        ids = await bot.store.run(all_tiles)
-        if ids and canvas is not None:
-            await canvas.remove(ids)
-        await bot.store.run(forget_tiles)
-        await refresh()
-    await ctx.reply_ephemeral(status_text(ctx), public_fallback=True)
+        async with drawing:
+            ids = await bot.store.run(all_tiles)
+            if ids and canvas is not None:
+                await canvas.remove(ids)
+                await bot.store.run(forget_tiles)
+            await draw_all()
+    await ctx.reply_ephemeral(await status_text(ctx), public_fallback=True)
 
 
 if __name__ == "__main__":
