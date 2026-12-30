@@ -64,6 +64,23 @@ def stroke_ids(conn, drawing_id):
 
 def retire(conn, drawing_id):
     conn.execute("UPDATE drawings SET live = 0 WHERE id = ?", (drawing_id,))
+    conn.execute("DELETE FROM strokes WHERE drawing_id = ?", (drawing_id,))
+    conn.commit()
+
+
+def free_slots(conn, channel_id, present):
+    """Gives up the place of each traced drawing with none of its objects in `present`; it stays undoable. Returns how many."""
+    freed = 0
+    for drawing_id, in conn.execute("SELECT id FROM drawings WHERE live = 1 AND slot >= 0 AND channel_id = ?", (channel_id,)).fetchall():
+        if not present.intersection(stroke_ids(conn, drawing_id)):
+            conn.execute("UPDATE drawings SET slot = -1 WHERE id = ?", (drawing_id,))
+            freed += 1
+    conn.commit()
+    return freed
+
+
+def forget_member(conn, user_id):
+    conn.execute("UPDATE drawings SET user_id = '', query = '' WHERE user_id = ?", (user_id,))
     conn.commit()
 
 

@@ -1,17 +1,14 @@
-"""One stdout line per command outcome, with stage timings; never a secret, never more than 60 characters of the prompt."""
+"""One stdout line per command outcome, with stage timings; never a secret and never the words a member typed."""
 
 import json
 import time
 import traceback
 from contextlib import contextmanager
 
-PROMPT_CHARS = 60
-
 
 class RunLog:
-    def __init__(self, command, channel_id, prompt="", emit=print, clock=time.monotonic):
+    def __init__(self, command, channel_id, emit=print, clock=time.monotonic):
         self.command, self.channel_id, self.emit, self.clock = command, channel_id, emit, clock
-        self.prompt = " ".join(str(prompt).split())[:PROMPT_CHARS]
         self.source, self.stages, self.started, self.finished, self.notes, self.extra = None, {}, clock(), False, [], {}
 
     @contextmanager
@@ -44,7 +41,6 @@ class RunLog:
         fields.append(f"total={self.clock() - self.started:.1f}s")
         if self.notes:
             fields.append(f"notes={json.dumps('; '.join(self.notes[:6]))}")
-        fields.append(f"prompt={json.dumps(self.prompt)}")
         self.emit("draw " + " ".join(fields), flush=True)
 
     def failed(self, err):

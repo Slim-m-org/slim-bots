@@ -34,15 +34,14 @@ def rig_with(planner):
     return rig
 
 
-def test_a_drawing_logs_one_line_with_command_channel_outcome_source_stages_and_a_short_prompt():
+def test_a_drawing_logs_one_line_with_command_channel_outcome_and_stages_and_not_the_words_typed():
     rig = rig_with(FakePlanner())
     long_prompt = "a cat " + "x" * 100
     (line,) = lines_for(rig, f"!draw {long_prompt}")
     assert line.startswith("draw command=draw channel=c-voice outcome=\"drew 3\"")
     for stage in ("canvas=", "model=", "place=", "total="):
         assert stage in line
-    prompt = json.loads(line.split("prompt=", 1)[1])
-    assert len(prompt) == runlog.PROMPT_CHARS and prompt.startswith("a cat x")
+    assert "a cat" not in line and "xxx" not in line
 
 
 def test_each_refusal_logs_its_outcome():
@@ -191,14 +190,14 @@ def test_the_ack_defuses_mentions():
     assert "@everyone" not in rig.client.sent[0]["content"]
 
 
-def test_the_log_line_is_emitted_once_and_never_holds_more_than_the_prompt_limit():
+def test_the_log_line_is_emitted_once():
     out = []
-    log = runlog.RunLog("draw", "c1", "p" * 200, emit=lambda text, flush=False: out.append(text))
+    log = runlog.RunLog("draw", "c1", emit=lambda text, flush=False: out.append(text))
     with log.stage("model"):
         pass
     log.done("drew 5")
     log.done("later")
-    assert len(out) == 1 and "model=" in out[0] and len(json.loads(out[0].split("prompt=", 1)[1])) == 60
+    assert len(out) == 1 and "model=" in out[0]
 
 
 def test_the_time_cap_places_what_the_model_has_and_stops_asking():
