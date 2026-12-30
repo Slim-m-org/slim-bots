@@ -24,6 +24,7 @@ bot = Bot(prefix="!", default_data_path="feeds.db", store_migrate=db.init_db)
 
 MIN_INTERVAL = max(bot.setting("FEEDS_MIN_INTERVAL", 600, type=int), 60)
 DEFAULT_INTERVAL = min(max(bot.setting("FEEDS_DEFAULT_INTERVAL", 1800, type=int), MIN_INTERVAL), MAX_INTERVAL)
+SLID_IN_MS = 2 * 24 * 3600 * 1000
 YOUTUBE_INTERVAL = max(MIN_INTERVAL, min(600, DEFAULT_INTERVAL))
 MAX_FEEDS = bot.setting("FEEDS_MAX", 50, type=int)
 MAX_POSTS_PER_POLL = bot.setting("FEEDS_MAX_POSTS_PER_POLL", 5, type=int)
@@ -80,11 +81,17 @@ def oldest_first(entries):
     return list(reversed(entries))
 
 
+def slid_in(entry, posted):
+    """YouTube lists only the latest 15, so a deleted video lets an old one back into the list; that is no upload."""
+    return entry.published is not None and any(p.published is not None and p.published - entry.published > SLID_IN_MS for p in posted)
+
+
 async def deliver(feed, parsed, first):
     """Posts what is new and matches the filter; everything unseen is marked seen so overflow and filtered items never come back."""
     seen = await bot.store.run(db.seen_keys, feed["id"])
     fresh = oldest_first([e for e in parsed.entries if e.key not in seen])
-    wanted = [e for e in fresh if db.keyword_match(feed["keywords"], e.title, e.summary)]
+    posted = [e for e in parsed.entries if e.key in seen] if youtube.is_feed(feed["url"]) else []
+    wanted = [e for e in fresh if not slid_in(e, posted) and db.keyword_match(feed["keywords"], e.title, e.summary)]
     limit = 1 if first else MAX_POSTS_PER_POLL
     name = parsed.title or host_of(feed["url"])
     for index, entry in enumerate(wanted[-limit:]):

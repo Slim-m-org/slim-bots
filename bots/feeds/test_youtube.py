@@ -159,6 +159,17 @@ def test_youtube_is_checked_every_ten_minutes_and_an_edited_title_is_not_posted_
     assert rig.sql(db.get_feed, 2)["interval"] == feeds.DEFAULT_INTERVAL == 1800
 
 
+def test_an_old_video_that_slides_in_after_a_deletion_is_not_posted_as_new():
+    rig = rig_with()
+    rig.say("!feed add @Acerola_t")
+    ancient = video("ancient", "From long ago", "2020-05-01T00:00:00+00:00")
+    rig.serve(channel(NEW, ancient), url=FEED_URL)
+    rig.poll()
+    assert not any("v=ancient" in m.get("content", "") for m in rig.client.sent)
+    assert "yt:video:ancient" in rig.sql(db.seen_keys, 1)
+    assert "v=late" in upload(rig, "late")[0]
+
+
 def test_a_title_with_a_mention_or_a_link_stays_plain_words():
     rig = rig_with()
     rig.serve(channel(video("v", "hi @everyone see https://evil.example/x", "2026-12-01T00:00:00+00:00")), url=FEED_URL)
