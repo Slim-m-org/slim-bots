@@ -2,10 +2,10 @@
 
 A slim-m bot (directory `bots/deals`, command `!deals`) that posts free-to-keep Steam games into one channel, and pings a member in that channel when a Steam game they are watching falls to their target price.
 
-Needs `slim-m>=0.15.0`.
+Needs `slim-m>=0.30.0`.
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 It keeps its state in its own sqlite file (`SLIMM_DB_PATH`, default `deals.db`).
-No API key is needed anywhere, and it uses only the standard library for fetching (`urllib`) and parsing (`json`).
+No API key is needed anywhere; it fetches through the library's `JsonService`.
 
 ```bash
 pip install -r requirements.txt
@@ -73,6 +73,8 @@ The mark is only set after the post succeeded, so a refused post retries at the 
 A game Steam stops serving (removed, or not sold in the country) cannot be told apart from a region lock, so after three missed daily checks in a row the owner gets one notice and the watch stays until they remove it.
 A Steam outage leaves watches untouched.
 A member who is removed or whose account is deleted loses their watches.
+A ping carries a message id made from the watch and the price, so one whose answer was lost is not posted twice.
+When the deals channel is deleted, the bot forgets it until `!deals setup` is run again.
 
 ## Configuration
 

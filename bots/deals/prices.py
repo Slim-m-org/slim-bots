@@ -61,10 +61,10 @@ def format_cents(cents, currency):
     return f"{cents // 100}.{cents % 100:02d} {currency}"
 
 
-def fetch_quote(transport, app_id, cc):
+async def fetch_quote(transport, app_id, cc):
     """Never raises: a failure is an `error` quote, a missing or removed app an `unavailable` one."""
     try:
-        data = sources.get_json(transport, APPDETAILS_URL.format(app_id=app_id, cc=cc))
+        data = await sources.get_json(transport, APPDETAILS_URL.format(app_id=app_id, cc=cc))
     except sources.SourceError as err:
         return Quote("error", detail=str(err))
     entry = data.get(str(app_id)) if isinstance(data, dict) else None

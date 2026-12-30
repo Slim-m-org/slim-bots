@@ -47,10 +47,10 @@ def _deal(item):
     return Deal(item["id"], item["name"], item["discount_percent"], item["final_price"], item["original_price"], str(item.get("currency") or ""))
 
 
-def fetch_specials(transport, cc):
+async def fetch_specials(transport, cc):
     """Returns (deals, error); a failed fetch is a message safe to show, never an exception."""
     try:
-        return parse_specials(sources.get_json(transport, SPECIALS_URL.format(cc=cc))), ""
+        return parse_specials(await sources.get_json(transport, SPECIALS_URL.format(cc=cc))), ""
     except sources.SourceError as err:
         return [], str(err)
 
