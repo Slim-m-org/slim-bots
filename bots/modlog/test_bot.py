@@ -63,7 +63,7 @@ def test_member_timeout_is_logged():
     dispatch_frame({"type": "member.timeout", "user_id": "u1", "until": 9999999999000})
     assert last_embed(client)["title"] == "Member timed out"
     assert field_values(client)["Member"] == "Nick (@nick)"
-    assert field_values(client)["Until"].startswith("until 2286-")
+    assert field_values(client)["Until"].startswith("2286-")
 
 
 def test_member_timeout_lifted_is_logged():

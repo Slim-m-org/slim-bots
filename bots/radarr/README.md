@@ -33,6 +33,7 @@ The bot polls Radarr's history every `RADARR_POLL_SECONDS` (default 60) and post
 More than five movies of one kind in a single poll (a bulk import) collapse into one summary post.
 A cold start begins at the newest history record, so the existing backlog is never announced.
 The cursor is the history record id, kept in `SLIMM_DB_PATH`.
+One poll reads at most the newest 500 history records, so after a long outage of the bot whatever is older than those is never announced.
 
 Repeats are dropped by the movie's provider id (TMDB, else IMDb), never by file:
 

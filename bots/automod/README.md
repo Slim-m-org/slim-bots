@@ -64,6 +64,6 @@ With only the two permissions above the bot cannot read the role table, so it re
 - **Remember across a restart.** Flood counters live in memory, so a restart forgives everyone.
   New-member status comes from the server's join time and survives restarts.
 - **Punish after the fact.** A message posted while it was disconnected, up to a day old, is checked when it returns and removed, but nobody is timed out for it.
-  Flood is not counted for those, an edit made while it was away is not seen, and a message that reads as one of its commands is not looked at.
+  Flood is not counted for those, an edit made while it was away is not seen, and a message that starts with the command prefix (`!`) is not looked at.
 - **Look at attachments or embeds**, only the message text.
 - **Ban or kick.** The strongest action is a timeout, which a human can lift.

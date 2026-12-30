@@ -32,6 +32,7 @@ Anyone who can type in the channel can add shows, so keep it a private channel.
 The bot polls Sonarr's history every `SONARR_POLL_SECONDS` (default 60) and posts one embed per (kind, series, season): a season pack is one line, not thirty.
 A cold start begins at the newest history record, so the existing backlog is never announced.
 The cursor is the history record id, kept in `SLIMM_DB_PATH`.
+One poll reads at most the newest 500 history records, so after a long outage of the bot whatever is older than those is never announced.
 
 Repeats are dropped by a key of (series, season, episode), never by file:
 

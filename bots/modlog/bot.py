@@ -88,8 +88,8 @@ def format_until(until_ms):
     when = datetime.fromtimestamp(until_s, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     remaining = until_s - time.time()
     if remaining <= 0:
-        return f"until {when} (already past)"
-    return f"until {when} ({format_duration(remaining, 'compact')} from now)"
+        return f"{when} (already past)"
+    return f"{when} ({format_duration(remaining, 'compact')} from now)"
 
 
 def record_event(conn, kind, text):
