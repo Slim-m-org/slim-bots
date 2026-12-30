@@ -446,6 +446,7 @@ Write what the bot did and what went wrong, never what members wrote and never a
 - `SLIMM_LOG_LEVEL` is `debug`, `info` (the default), `warning` or `error`.
 - The name in the line is the folder the program is in, or the account's name when that folder is called something like `app`.
 - The same line again and again is printed the 1st, 10th, 100th time and so on, with a count and since when; after a quiet day the count starts over.
+  A lost connection and its return are held back only while they follow each other by the second.
 - The value of any setting whose name holds `TOKEN`, `SECRET`, `PASSWORD`, `KEY` or `WEBHOOK` is printed as `[hidden]`, and so is anything shaped like a key in a URL.
   It is a safety net, not a reason to log them.
 - Other packages are heard from `warning` up, whatever the level, since some of them print every address they call.

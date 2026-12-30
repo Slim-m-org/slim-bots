@@ -16,6 +16,8 @@ LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNI
 
 # Seconds without the same line after which its count starts again, and how many different lines are remembered.
 QUIET_SECONDS = 24 * 3600.0
+# The same for a line that tells of a change, passed as `extra=CHANGE`: hold it back only while it comes by the second.
+CHANGE = {"quiet_seconds": 60.0}
 MAX_KINDS = 500
 
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSWORD|_KEY$|_KEY_|WEBHOOK", re.IGNORECASE)
@@ -55,7 +57,7 @@ class Repeats(logging.Filter):
         error = record.exc_info[1] if record.exc_info else None
         key = (record.name, record.levelno, record.getMessage(), _place(error) if error else "")
         count, last, since = self._seen.pop(key, (0, 0.0, ""))
-        if not count or record.created - last > QUIET_SECONDS:
+        if not count or record.created - last > getattr(record, "quiet_seconds", QUIET_SECONDS):
             count, since = 0, time.strftime("%d %b %H:%M", time.localtime(record.created))
         count += 1
         self._seen[key] = (count, record.created, since)

@@ -8,6 +8,7 @@ from typing import Callable
 from websockets.exceptions import ConnectionClosed
 
 from .lifecycle import OUTSIDE_FAILURES
+from .logs import CHANGE
 
 # How long an outage has lasted when it is mentioned again: 5 minutes, 1 hour, 6 hours.
 REMIND_SECONDS = (300.0, 3600.0, 21600.0)
@@ -53,19 +54,19 @@ class Outage:
         text = f"{type(err).__name__}: {err}"
         if started:
             what = "lost the connection to" if self._was_connected else "cannot reach"
-            self._log.warning("%s %s, trying again until it works: %s", what, self._server, text)
+            self._log.warning("%s %s, trying again until it works: %s", what, self._server, text, extra=CHANGE)
             return
         away = now - self._since
         if self._reminded < len(REMIND_SECONDS) and away >= REMIND_SECONDS[self._reminded]:
             self._reminded += 1
-            self._log.warning("still no connection to %s after %s and %d tries: %s", self._server, lasted(away), self._tries, text)
+            self._log.warning("still no connection to %s after %s and %d tries: %s", self._server, lasted(away), self._tries, text, extra=CHANGE)
 
     def over(self, introduction: str) -> None:
         """The bot is connected; the first time says `introduction`, later ones how long it was away."""
         if not self._was_connected:
             self._log.info("connected to %s as %s", self._server, introduction)
         elif self._since is not None:
-            self._log.info("connected to %s again after %s", self._server, lasted(self._clock() - self._since))
+            self._log.info("connected to %s again after %s", self._server, lasted(self._clock() - self._since), extra=CHANGE)
         self._since = None
         self._tries = self._reminded = 0
         self._was_connected = True

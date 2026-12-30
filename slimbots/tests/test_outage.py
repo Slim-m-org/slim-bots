@@ -8,6 +8,7 @@ from websockets.exceptions import ConnectionClosedError
 from websockets.frames import Close
 
 from slimbots import ApiError, Bot
+from slimbots.logs import Repeats
 from slimbots.outage import Outage, lasted, server_restarted
 from slimbots.testing import FakeAsyncClient, wire_bot
 
@@ -48,6 +49,20 @@ def test_a_long_outage_is_mentioned_after_5_minutes_1_hour_and_6_hours(story):
         "still no connection to slim.example after 1 h 0 min",
         "still no connection to slim.example after 6 h 0 min",
     ]
+
+
+def test_the_second_outage_of_a_day_is_printed_too(story, caplog):
+    outage, now, _ = story
+    repeats = Repeats()
+    outage.over("@roles")
+    for second in (600, 1200):
+        now[0] = second
+        outage.failed(DOWN)
+        now[0] = second + 4
+        outage.over("@roles")
+    for record, second in zip(caplog.records, (0, 600, 604, 1200, 1204)):
+        record.created = second
+    assert [r.getMessage().split(" ")[0] for r in caplog.records if repeats.filter(r)] == ["connected", "lost", "connected", "lost", "connected"]
 
 
 def test_a_server_never_reached_is_not_called_lost(story):
