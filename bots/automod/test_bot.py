@@ -276,7 +276,7 @@ def test_an_unlisted_subcommand_is_refused_with_the_choices():
 
 def test_a_message_from_an_author_the_server_cannot_resolve_is_left_alone():
     client = setup(WORDS=["damn"])
-    client.respond("GET", "/users/ghost", ApiError(404, "not found"))
+    client.respond("GET", "/users/ghost", ApiError(404, {"error": "not found"}))
     say("damn", user_id="ghost")
     assert deleted(client) == []
     say("damn")

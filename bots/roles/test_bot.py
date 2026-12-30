@@ -458,7 +458,7 @@ def test_a_forged_custom_id_cannot_grant_a_role_outside_the_menu():
 def test_a_role_deleted_from_the_space_answers_privately():
     client = setup_menu()
     menu_id = make_menu(client)
-    client.respond("PUT", "/members/u1/roles/r-member", ApiError(404))
+    client.respond("PUT", "/members/u1/roles/r-member", ApiError(404, {"error": "not found"}))
     press(client, menu_id, "r-member")
     assert "no longer exists in this space" in client.ephemerals[-1]["content"]
 

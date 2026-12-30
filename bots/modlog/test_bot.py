@@ -93,7 +93,7 @@ def test_member_restored_is_logged():
 def test_an_unknown_member_is_never_shown_as_an_id():
     client = setup()
     gone = "0190aaaa-0000-7000-8000-000000000001"
-    client.respond("GET", f"/users/{gone}", ApiError(404, "not found"))
+    client.respond("GET", f"/users/{gone}", ApiError(404, {"error": "not found"}))
     dispatch_frame({"type": "member.removed", "user_id": gone})
     assert field_values(client) == {"Member": "Unknown member"}
 

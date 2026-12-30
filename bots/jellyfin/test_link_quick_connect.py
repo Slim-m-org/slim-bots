@@ -204,7 +204,7 @@ def test_jellyfin_down_when_starting_says_so():
 
 def test_a_server_without_private_replies_never_shows_the_code():
     client = fresh()
-    client.respond("POST", "/channels/c1/ephemeral-messages", ApiError(404, "not found"))
+    client.respond("POST", "/channels/c1/ephemeral-messages", ApiError(404, {"error": "not found"}))
     with FakeJellyfin().patched():
         say("!jellyfin link")
     assert not any("482913" in m.get("content", "") for m in client.sent)

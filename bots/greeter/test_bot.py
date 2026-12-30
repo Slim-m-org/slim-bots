@@ -113,7 +113,7 @@ def test_an_unresolvable_join_posts_nothing():
     from slimbots.http import ApiError
 
     client = setup()
-    client.respond("GET", "/users/ghost", ApiError(404, "not found"))
+    client.respond("GET", "/users/ghost", ApiError(404, {"error": "not found"}))
     handle({"type": "member.joined", "user_id": "ghost"})
     assert client.sent == []
 

@@ -169,7 +169,7 @@ def test_a_deleted_status_message_is_recreated_and_the_new_id_stored():
     core.GAMESTATUS_CHANNELS = ["c9"]
     asyncio.run(game_status.poll_once())
     old = client.sent[0]["id"]
-    client.respond("PATCH", f"/channels/c9/messages/{old}", ApiError(404, "not found"))
+    client.respond("PATCH", f"/channels/c9/messages/{old}", ApiError(404, {"error": "not found"}))
     asyncio.run(game_status.poll_once())
     assert len(client.sent) == 2 and client.sent[1]["id"] != old
     assert asyncio.run(game_status.bot.store.run(core.txn_list_boards)) == {"c9": client.sent[1]["id"]}

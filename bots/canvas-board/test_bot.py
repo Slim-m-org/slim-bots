@@ -71,7 +71,7 @@ def test_add_places_a_note_and_acks():
 
 def test_name_of_uses_the_roster_and_reads_a_missing_user_as_none():
     client = setup()
-    client.respond("GET", "/users/gone", ApiError(404, "not found"))
+    client.respond("GET", "/users/gone", ApiError(404, {"error": "not found"}))
     calls_before = len(client.calls)
     assert asyncio.run(board.name_of("u1")) == "Nick"
     assert len(client.calls) == calls_before

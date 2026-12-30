@@ -134,7 +134,7 @@ def test_a_removed_member_is_unlinked_no_longer_polled_or_announced():
 def test_a_deleted_account_found_at_announce_time_is_unlinked_not_announced():
     rig = Rig()
     rig.link_all()
-    rig.client.respond("GET", f"/users/{BOB['id']}", ApiError(404, "not found"))
+    rig.client.respond("GET", f"/users/{BOB['id']}", ApiError(404, {"error": "not found"}))
     rig.players[ID_BOB] = ("Bob", 1, steam.CS2_APP_ID)
     rig.poll()
     assert not rig.client.sent

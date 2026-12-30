@@ -370,7 +370,7 @@ def test_an_unreachable_panel_is_said_in_the_status_message_once():
 
 def test_status_message_is_created_then_edited_in_place_without_spam():
     client = setup()
-    client.respond("PATCH", f"/channels/status1/messages/{pelican.status_message_id()}", ApiError(404, "not found"))
+    client.respond("PATCH", f"/channels/status1/messages/{pelican.status_message_id()}", ApiError(404, {"error": "not found"}))
     asyncio.run(pelican.status_once())
     created = [m for m in client.sent if m["channel_id"] == "status1"]
     assert len(created) == 1 and "**Game servers**" in created[0]["content"]
@@ -394,10 +394,10 @@ def test_status_message_is_created_then_edited_in_place_without_spam():
 
 def test_a_deleted_status_message_is_posted_again_under_a_fresh_id_that_a_restart_finds():
     client = setup()
-    client.respond("PATCH", f"/channels/status1/messages/{pelican.status_message_id()}", ApiError(404, "not found"))
+    client.respond("PATCH", f"/channels/status1/messages/{pelican.status_message_id()}", ApiError(404, {"error": "not found"}))
     asyncio.run(pelican.status_once())
     first_id = client.sent[-1]["id"]
-    client.respond("PATCH", f"/channels/status1/messages/{first_id}", ApiError(404, "not found"))
+    client.respond("PATCH", f"/channels/status1/messages/{first_id}", ApiError(404, {"error": "not found"}))
     STATS["cccc3333"] = {**STATS["cccc3333"], "current_state": "offline"}
     try:
         asyncio.run(pelican.status_once())
