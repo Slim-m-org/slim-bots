@@ -101,3 +101,14 @@ def test_an_unknown_bot_is_refused():
     run = subprocess.run([sys.executable, str(ROOT / "scripts" / "bot_images.py"), "--only", "nope"], capture_output=True, text=True, check=False)
     assert run.returncode == 2
     assert "nope" in run.stderr
+
+
+@pytest.mark.parametrize("ignored", ["docker/bot.Dockerfile.dockerignore", "docs/getting-started.md"])
+def test_a_bots_token_and_data_stay_out_of_an_image(ignored):
+    lines = (ROOT / ignored).read_text().splitlines()
+    assert {"**/.env*", "**/*.db*", "**/*.pem"} <= set(lines), ignored
+
+
+def test_a_workflow_step_fails_with_the_command_it_loops_over():
+    for workflow in (ROOT / ".github" / "workflows").glob("*.yml"):
+        assert not re.search(r"for \w+ in [\"']?\$\((?!seq )", workflow.read_text()), f"{workflow.name}: put the list into a variable first"

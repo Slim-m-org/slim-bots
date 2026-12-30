@@ -5,8 +5,9 @@ name: publish
 # named on the PyPI publisher, or the token exchange is refused.
 # A manual run only does anything from a release tag.
 # The two Refuse steps below are accident guards: they run from this file at the
-# published ref, so whoever pushes a ref can edit them away. The real gate is the
-# pypi environment's required reviewers plus a ruleset limiting who may create v* tags.
+# published ref, so whoever pushes a ref can edit them away. The real gate can only be in
+# the repo's settings: a reviewer and a v* tag rule on the pypi environment, and a ruleset
+# that limits who may create v* tags. Look there before you rely on either.
 on:
   release:
     types: [published]
@@ -64,7 +65,7 @@ jobs:
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
-  # After PyPI, so one approval covers both and no image exists for a version that was held back.
+  # After PyPI, so no image exists for a version that was held back there.
   images:
     needs: publish
     permissions:

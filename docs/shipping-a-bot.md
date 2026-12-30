@@ -83,7 +83,7 @@ docker run --rm --read-only --tmpfs /tmp --cap-drop ALL -v greeter:/data \
 
 The `images` workflow builds two of them on a pull request that touches the image files, on both architectures, and pushes nothing.
 `publish` calls it for a release once the library is on PyPI: each architecture is built on a machine of its own kind, the two are joined under `:<version>` and signed, and `:<major.minor>` moves last, when every bot is done.
-Run it by hand with a tag to publish that release's images again.
+To publish a release's images again, run it by hand from the tag itself (`gh workflow run images.yml --ref v0.32.0 -f tag=v0.32.0`): the signature names the ref it was started from, and people check for a release tag.
 
 ## The list the app offers
 

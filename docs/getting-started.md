@@ -76,6 +76,15 @@ USER bot
 CMD ["python", "bot.py"]
 ```
 
+And this as `.dockerignore`, or `COPY . .` puts your token and your database into the image:
+
+```text
+**/.env*
+**/*.db*
+**/*.pem
+**/*.key
+```
+
 And this as `compose.yaml`:
 
 ```yaml
@@ -97,7 +106,7 @@ volumes:
 
 `docker compose up -d --build` starts it and `docker compose logs -f` shows what it says.
 The bot runs as an ordinary user and can write only to `/data`, where it keeps its database.
-Put the token in an `.env` file or your orchestrator's secret store, not in the compose file you commit.
+Put the token in an `.env` file (`MYBOT_TOKEN=slimbot_...`) or your orchestrator's secret store, not in the compose file you commit; keep `.env` out of git as well.
 
 The bots of this repo have ready images; the [README](../README.md#add-one-of-these-bots) shows how to run one.
 

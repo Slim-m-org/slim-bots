@@ -14,3 +14,8 @@ bots/**/fixtures.py
 bots/arrkit/testkit.py
 bots/jellyfin/pump_rig.py
 bots/minecraft/rcon_fake.py
+# What a bot run on this machine leaves behind: its token and its data.
+**/.env*
+**/*.db*
+**/*.pem
+**/*.key

@@ -69,10 +69,11 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
           fetch-depth: 0
-      - name: Refuse a tag that is not the package version, not on main or not released to PyPI
+      - name: Refuse a run from another ref, and a tag that is not the package version, not on main or not on PyPI
         env:
           TAG: ${{ inputs.tag }}
         run: |
+          [ "$GITHUB_REF" = "refs/tags/$TAG" ] || { echo "::error::start this from the tag $TAG, since the signature names the ref it was started from"; exit 1; }
           python3 scripts/check_release_tag.py "$TAG"
           git merge-base --is-ancestor HEAD origin/main || { echo "::error::$TAG is not a commit on main"; exit 1; }
           curl --proto '=https' --fail --silent --show-error --retry 10 --retry-delay 15 --retry-all-errors \
@@ -163,7 +164,8 @@ jobs:
       # The signature is on the manifest-list digest, so it covers both architectures and every tag on it.
       - name: Join the two architectures of every bot, tag them and sign them (keyless)
         run: |
-          for bot in $(python3 scripts/bot_images.py --list); do
+          bots="$(python3 scripts/bot_images.py --list)"
+          for bot in $bots; do
             image="${REGISTRY}/${bot}"
             refs=()
             for arch in amd64 arm64; do
@@ -178,7 +180,8 @@ jobs:
       - name: Move the minor tag
         if: needs.check.outputs.newest == 'true'
         run: |
-          for bot in $(python3 scripts/bot_images.py --list); do
+          bots="$(python3 scripts/bot_images.py --list)"
+          for bot in $bots; do
             docker buildx imagetools create -t "${REGISTRY}/${bot}:${VERSION%.*}" "${REGISTRY}/${bot}:${VERSION}"
           done
 
@@ -186,7 +189,8 @@ jobs:
       - name: Warn about an image that strangers cannot pull
         run: |
           docker logout ghcr.io
-          for bot in $(python3 scripts/bot_images.py --list); do
+          bots="$(python3 scripts/bot_images.py --list)"
+          for bot in $bots; do
             docker buildx imagetools inspect "${REGISTRY}/${bot}:${VERSION}" > /dev/null 2>&1 \
               || echo "::warning::${REGISTRY}/${bot} is private; open it once under Package settings, Change visibility"
           done

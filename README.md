@@ -46,12 +46,12 @@ A bot being listed says that it builds, that its tests pass and that the project
 
 You run the bot yourself, on your own machine; nobody here runs it for you or can see what it does.
 It holds a long-lived credential in your Space, so give it only the permissions its README asks for, and treat the compose file like a password.
-The signature shows that an image was built from this repo and not swapped later:
+The signature shows that an image was built from a release tag of this repo and not swapped later:
 
 ```bash
 cosign verify ghcr.io/slim-m-org/slim-bots/greeter:0.32 \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp '^https://github.com/Slim-m-org/slim-bots/\.github/workflows/images\.yml@'
+  --certificate-identity-regexp '^https://github.com/Slim-m-org/slim-bots/\.github/workflows/images\.yml@refs/tags/v'
 ```
 
 ## Write your own
