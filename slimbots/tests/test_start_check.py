@@ -48,6 +48,23 @@ def test_everything_wrong_is_named_at_once(settings):
     ]
 
 
+def test_a_check_may_load_the_settings_itself(settings):
+    def load():
+        settings.setenv("SLIMM_URL", "https://slim.example")
+        settings.setenv("SLIMM_BOT_TOKEN", "slimbot_fake")
+        settings.setenv("SLIMM_CHANNELS", "c1")
+
+    bot = Bot(one_channel=True)
+    settings.setattr(bot, "run", lambda: 0)
+    assert refusal(bot, check=load) == 0 and bot.channel == "c1"
+
+
+def test_a_check_reads_the_channels_the_bot_is_held_to(settings):
+    settings.setenv("SLIMM_CHANNELS", "c1,c2")
+    bot = Bot()
+    assert "it names 2" in refusal(bot, check=lambda: f"it names {len(bot.channels or ())}")
+
+
 def test_one_thing_wrong_is_one_sentence(settings):
     settings.setenv("SLIMM_URL", "https://slim.example")
     assert refusal(Bot()) == "SLIMM_BOT_TOKEN is not set"

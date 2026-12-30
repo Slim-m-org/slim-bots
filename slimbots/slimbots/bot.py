@@ -30,7 +30,7 @@ from .gateway import Gateway
 from .interactions import ButtonHandler, ButtonRoutes, dispatch_press, dispatch_ui
 from .http import ApiError, AsyncClient, is_forbidden, is_token_revoked
 from .lifecycle import Periodic, guard_dispatch, log_failure, refusal_words, run_periodic, run_with_shutdown
-from .logs import name_nameless, setup_logging
+from .logs import name_nameless, remember_secrets, setup_logging
 from .models import Member
 from .outage import Outage, server_restarted
 from .reconnect import Backoff
@@ -303,6 +303,9 @@ class Bot:
     def background(self, coro: Coroutine[Any, Any, Any], *, name: str | None = None, once: bool = False) -> asyncio.Task[Any]:
         """Runs `coro` as a supervised task: held strongly, cancelled on shutdown, and a real exception stops the bot.
         `once` keeps a task of that `name` that is still running and returns it, for a loop started in `on_ready`."""
+        if once and name is None:
+            coro.close()
+            raise ValueError("background(once=True) needs a name=, which says which running task to keep")
         running = next((t for t in self._background_tasks if t.get_name() == name and not t.done()), None) if once else None
         if running is not None:
             coro.close()
@@ -399,6 +402,7 @@ class Bot:
             except connector.ConnectorError as err:
                 self._setting_errors.append(f"connector settings ({err})")
                 self._host_settings = {}
+            remember_secrets(self._host_settings)
         return self._host_settings.get(connector.setting_key(name))
 
     def _pairs_setting(self, name: str, raw: str) -> dict[str, str]:
@@ -1128,10 +1132,13 @@ class Bot:
         base = url or self._url or os.environ.get("SLIMM_URL", "")
         return base, token or self._token or os.environ.get("SLIMM_BOT_TOKEN", "")
 
-    def _config_problems(self, base: str, token: str) -> list[str]:
-        """A sentence for every setting that is missing or wrong; empty when the bot can start."""
+    def _take_channels_from_env(self) -> None:
         if self.channels is None:
             self.channels = self._resolve_channels_from_env() or None
+
+    def _config_problems(self, base: str, token: str) -> list[str]:
+        """A sentence for every setting that is missing or wrong; empty when the bot can start."""
+        self._take_channels_from_env()
         problems = []
         if not base:
             problems.append("SLIMM_URL is not set")
@@ -1195,8 +1202,10 @@ class Bot:
         if logs:
             setup_logging()
         checks = [check] if callable(check) else list(check)
-        problems = self._config_problems(*self._address(None, None))
-        problems += [problem for preflight in checks if (problem := preflight())]
+        # A check may read `channels`, and may load the settings itself, so they are judged after it.
+        self._take_channels_from_env()
+        found = [problem for preflight in checks if (problem := preflight())]
+        problems = self._config_problems(*self._address(None, None)) + found
         if problems:
             raise SystemExit(_start_refusal(problems))
         try:

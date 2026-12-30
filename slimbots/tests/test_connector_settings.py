@@ -5,6 +5,7 @@ import pytest
 
 from slimbots import Bot
 from slimbots.connector import ConnectorError, fetch_settings
+from slimbots.logs import blank_secrets
 
 BASE = "https://space.example"
 TOKEN = "slimbot_conn"
@@ -91,3 +92,9 @@ def test_slimm_connector_turns_it_on(monkeypatch):
 def test_the_token_never_travels_in_plaintext_off_loopback():
     with pytest.raises(ConnectorError, match="refusing"):
         fetch_settings("http://space.example", TOKEN, transport=host({}))
+
+
+def test_a_secret_the_host_hands_over_is_not_printed(monkeypatch):
+    bot = connector_bot(monkeypatch, host({"pelican_api_key": "ptla_0123456789", "pelican_url": "https://panel.example"}))
+    assert bot.setting("PELICAN_API_KEY") == "ptla_0123456789"
+    assert blank_secrets("https://panel.example refused ptla_0123456789") == "https://panel.example refused [hidden]"

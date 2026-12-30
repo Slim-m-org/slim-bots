@@ -1,6 +1,7 @@
 """The ways a handler can ask for its arguments; every one is written as somebody coming from discord.py would."""
 
 import enum
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any, List, Literal, Optional, Union
 
@@ -180,7 +181,7 @@ async def test_a_plain_or_any_argument_is_the_word(bot):
     assert await ask(bot, handler, "one two") == (("one", "two"), {})
 
 
-@pytest.mark.parametrize("kind", [list, List[str], list[int], dict, int | str, Union[int, Member]])
+@pytest.mark.parametrize("kind", [list, List[str], list[int], dict, int | str, Union[int, Member], date, timedelta])
 def test_a_type_no_word_can_become_is_refused_when_the_command_is_declared(kind):
     async def handler(ctx, x: kind): ...
 

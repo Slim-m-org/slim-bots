@@ -108,6 +108,42 @@ def test_a_program_with_its_own_logging_is_left_alone(terminal):
     assert terminal.root.handlers == [mine] and terminal.root.level == logging.WARNING
 
 
+def test_a_logger_with_a_handler_of_its_own_is_not_printed_twice(terminal):
+    terminal.start()
+    out = io.StringIO()
+    mine = logging.getLogger("mybot")
+    handler = logging.StreamHandler(out)
+    mine.addHandler(handler)
+    try:
+        mine.warning("from the top")
+        logging.getLogger("mybot.polls").warning("from below")
+        logging.getLogger("elsewhere").warning("not mine")
+    finally:
+        mine.removeHandler(handler)
+    assert out.getvalue().split("\n") == ["from the top", "from below", ""]
+    assert terminal.messages() == ["not mine"]
+
+
+@pytest.mark.parametrize("level, swallow", [(logging.NOTSET, logging.NullHandler()), (logging.ERROR, logging.StreamHandler(io.StringIO()))])
+def test_a_handler_that_does_not_print_a_line_does_not_hide_it(terminal, level, swallow):
+    terminal.start()
+    package = logging.getLogger("some_package")
+    swallow.setLevel(level)
+    package.addHandler(swallow)
+    try:
+        package.warning("worth reading")
+    finally:
+        package.removeHandler(swallow)
+    assert terminal.messages() == ["worth reading"]
+
+
+def test_the_own_lines_of_a_bot_installed_as_a_package_show(terminal):
+    terminal.start()
+    log = Bot().log
+    log.handle(log.makeRecord(log.name, logging.INFO, "/usr/lib/python3/site-packages/mybot/main.py", 1, "posted a card", (), None))
+    assert terminal.messages() == ["posted a card"]
+
+
 def test_making_a_bot_sets_nothing_up(terminal):
     terminal.open()
     Bot()
@@ -174,6 +210,7 @@ def test_the_memory_of_repeats_is_bounded():
     "sent hunter2hunter2 to it",
     "authorization: Bearer abc.def-ghi",
     "GET https://x.example/v?id=1&key=AIzaSyD-abc",
+    "GET https://x.example/v?access_token=qwertyuiop",
     "token slimbot_abcdef123456",
     "cannot open https://nick:swordfish@x.example/feed",
 ])
@@ -183,7 +220,7 @@ def test_secrets_are_blanked(terminal, monkeypatch, text):
     logging.getLogger("slimbots").warning(text)
     (line,) = terminal.messages()
     assert "[hidden]" in line
-    for secret in ("hunter2", "abc.def-ghi", "AIzaSyD", "abcdef123456", "swordfish"):
+    for secret in ("hunter2", "abc.def-ghi", "AIzaSyD", "qwertyuiop", "abcdef123456", "swordfish"):
         assert secret not in line
 
 

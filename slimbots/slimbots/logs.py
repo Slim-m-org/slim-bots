@@ -9,6 +9,7 @@ import sys
 import sysconfig
 import time
 from pathlib import Path
+from typing import Any, Mapping
 
 LINE = "%(asctime)s %(levelname)-8s %(bot)s  %(message)s%(repeats)s"
 TIME = "%Y-%m-%d %H:%M:%S%z"
@@ -21,9 +22,11 @@ CHANGE = {"quiet_seconds": 60.0}
 MAX_KINDS = 500
 
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSWORD|_KEY$|_KEY_|WEBHOOK", re.IGNORECASE)
-SECRET_SHAPE = re.compile(r"(?i)(bearer\s+|slimbot_|[?&](?:api_?key|key|token|sig|secret|password)=)[^\s&'\"]+")
+SECRET_SHAPE = re.compile(r"(?i)(bearer\s+|slimbot_|[?&](?:api_?key|key|(?:access_)?token|sig|secret|password)=)[^\s&'\"]+")
 PASSWORD_IN_URL = re.compile(r"(://[^/\s:@]*:)[^/\s@]+@")
 MIN_SECRET_CHARS = 8
+# Secrets that came another way than the environment, such as from the host of a connector.
+_other_secrets: set[str] = set()
 HIDDEN = "[hidden]"
 
 # Folders many images keep their program in, which say nothing about which bot it is.
@@ -40,10 +43,20 @@ class OwnLines(logging.Filter):
         self.level = level
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if record.levelno >= logging.WARNING or record.name.split(".")[0] == "slimbots":
+        if record.levelno >= logging.WARNING or record.name.split(".")[0] in ("slimbots", "bot"):
             return record.levelno >= self.level
         installed = "site-packages" in record.pathname or record.pathname.startswith(STANDARD_LIBRARY)
         return not installed and record.levelno >= self.level
+
+
+def _printed_elsewhere(record: logging.LogRecord) -> bool:
+    """Whether the program gave this record's logger, or one above it but the root, a handler that prints it already."""
+    logger: logging.Logger | None = logging.getLogger(record.name)
+    while logger is not None and logger.parent is not None:
+        if any(record.levelno >= handler.level and not isinstance(handler, logging.NullHandler) for handler in logger.handlers):
+            return True
+        logger = logger.parent
+    return False
 
 
 class Repeats(logging.Filter):
@@ -87,11 +100,22 @@ class LineFormatter(logging.Formatter):
         return blank_secrets(super().format(record))
 
 
+def remember_secrets(settings: Mapping[str, Any]) -> None:
+    """Has the secrets among `settings`, by their names, blanked as those in the environment are."""
+    _other_secrets.update(_secrets_in(settings))
+
+
+def _secrets_in(settings: Mapping[str, Any]) -> set[str]:
+    return {
+        value for name, value in settings.items()
+        if isinstance(value, str) and len(value) >= MIN_SECRET_CHARS and SECRET_NAME.search(name)
+    }
+
+
 def blank_secrets(text: str) -> str:
     """`text` without the value of any setting whose name says it is a secret, nor anything shaped like a key."""
-    for name, value in os.environ.items():
-        if len(value) >= MIN_SECRET_CHARS and SECRET_NAME.search(name):
-            text = text.replace(value, HIDDEN)
+    for value in sorted(_secrets_in(os.environ) | _other_secrets, key=len, reverse=True):
+        text = text.replace(value, HIDDEN)
     text = PASSWORD_IN_URL.sub(rf"\1{HIDDEN}@", text)
     return SECRET_SHAPE.sub(rf"\1{HIDDEN}", text)
 
@@ -104,7 +128,7 @@ def _program_folder() -> str:
 
 def setup_logging(bot: str | None = None) -> bool:
     """Sends every logger to stderr in one format, from `SLIMM_LOG_LEVEL` up.
-    Does nothing, and returns False, when the program has set up logging itself."""
+    Does nothing, and returns False, when the root logger has a handler; one on another logger keeps its lines to itself."""
     root = logging.getLogger()
     if root.handlers:
         return False
@@ -112,6 +136,7 @@ def setup_logging(bot: str | None = None) -> bool:
     level = LEVELS.get(word.strip().lower(), logging.INFO)
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(LineFormatter(bot or _program_folder()))
+    handler.addFilter(lambda record: not _printed_elsewhere(record))
     handler.addFilter(OwnLines(level))
     handler.addFilter(Repeats())
     root.addHandler(handler)

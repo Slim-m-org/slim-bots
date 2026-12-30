@@ -62,12 +62,12 @@ Arguments convert from the function's own annotations (`slimbots/commands.py`):
 - `Duration` - `10m`, `2h30m`, `1d`, `1w` parsed to an int count of seconds (`slimbots/converters.py`); replaces a bot's own duration regex.
 - `TimeOfDay` - `HH:MM` parsed to a `.hour`/`.minute` pair, range-checked; replaces a bot's own clock regex.
 - An `Enum` (by its members' names) and a `Literal` accept only what they list, ignoring case, and the composer offers them like `choices=` below.
-- Any function or class that takes the word is called with it; a `ValueError` it raises is a `BadArgument`.
+- Any function or class that takes the word is called with it, such as `Path` or `date.fromisoformat`; a `ValueError` it raises is a `BadArgument`.
 - `Duration | None` and `Optional[Duration]` are a `Duration` that may be left out.
 - A parameter with a default is optional; a missing required one raises `MissingRequiredArgument` naming it.
 - A parameter after `*` is handed over by name, so `*, reason: str = ""` takes the rest of the message, and `*names: Member` takes any number of words, each converted.
 
-A type that cannot stand for one word (`list`, `list[str]`, `int | str`) raises a `TypeError` when the command is declared, not when somebody types it.
+A type that cannot stand for one word (`list`, `list[str]`, `int | str`, `date`) raises a `TypeError` when the command is declared, not when somebody types it.
 The words fill the parameters from left to right, and one that does not fit an optional parameter is refused instead of being handed to the next: with `duration: Duration | None = None, *, reason: str = ""`, `!mute @kim spam` answers that `spam` is no duration.
 
 Command and subcommand names are matched without regard to case, so `!Ping` and `@helper Ping` run `ping`.
@@ -312,7 +312,8 @@ A hard crash can therefore lose the last tenth of a second of seqs, and a comman
 `await bot.open_store(migrate=init_db)` does the same thing directly: opens a `Store` at `bot.data_path` (or an explicit `path=`) and returns it as `bot.store`; calling it again just returns the same one.
 `Store` owns a single sqlite connection but runs every query on its own worker thread, one call at a time, so `await bot.store.run(get_balance, ctx.author.id)` never blocks the event loop the way a bare `bot.db.execute(...)` used to.
 Each `run()` is one transaction: what the function wrote is saved when it returns, and none of it when it raises, so taking chips from one member and giving them to another cannot stop half way.
-The function needs no `commit()`; one that has it, or opens its own `BEGIN IMMEDIATE`, works as before, and what it committed stays committed.
+The function needs no `commit()`; one that has it, or opens its own `BEGIN IMMEDIATE` before it writes, works too, and what it committed stays committed.
+After a write, `commit()` first and only then run a `BEGIN`, `VACUUM`, `PRAGMA wal_checkpoint` or `PRAGMA journal_mode`: SQLite takes none of them inside a transaction.
 `migrate` is a plain `def migrate(conn): ...` run once, off the event loop, right after the connection opens - `init_db` in every bot that already had one.
 
 The functions passed to `run()` are unchanged from before this - `get_balance(conn, user_id)`, `due_reminders(conn, now)`, and so on all still take a raw `sqlite3.Connection` and run synchronously; `run()` just moves *where* that call happens.
@@ -325,6 +326,7 @@ Each async call commits.
 Inside a `run()` function or a migration, use `KeyValueTable` and `LedgerTable` directly: the same methods, connection first, and they never commit, so they sit inside a bot's own transaction.
 
 A background sweep that already ran on its own thread (`bot-jellyfin`'s poster refresh used to reach for `asyncio.to_thread` by hand) can just call `bot.store.connection` directly instead, since it was never blocking the event loop in the first place.
+It is the same connection `run()` uses: what a sweep writes that way while a `run()` is under way is undone if that one fails, so a sweep that writes should use `run()`.
 
 ## Migrating an existing table
 
@@ -453,7 +455,7 @@ Write what the bot did and what went wrong, never what members wrote and never a
 
 A lost connection is one line, and one more when it is back that says how long it took; an outage that lasts is mentioned again after 5 minutes, an hour and 6 hours.
 
-A program that has set up logging itself keeps its own: `run_cli` touches nothing when the root logger already has a handler, `run_cli(logs=False)` never does, and neither `bot.run()` nor an import of `slimbots` ever sets anything up.
+A program that has set up logging itself keeps its own: `run_cli` touches nothing when the root logger already has a handler, prints no line that a handler on another logger prints already, and does none of it with `logs=False`, and neither `bot.run()` nor an import of `slimbots` ever sets anything up.
 `slimbots.setup_logging()` is the same set-up for a program that wants it without `run_cli`.
 
 ## The health file

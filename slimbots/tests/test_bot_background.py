@@ -131,6 +131,13 @@ async def test_once_keeps_the_task_of_that_name_that_still_runs():
     assert again is not first and starts == [1, 1]
 
 
+async def test_once_without_a_name_is_refused_since_nothing_could_be_kept():
+    bot = Bot()
+    with pytest.raises(ValueError, match="name="):
+        bot.background(asyncio.sleep(30), once=True)
+    assert not bot._background_tasks
+
+
 async def test_two_tasks_may_share_a_name_without_once():
     bot = Bot()
     tasks = [bot.background(asyncio.sleep(30), name="timer") for _ in range(2)]

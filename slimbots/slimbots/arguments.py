@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import logging
 import types
+from datetime import date, datetime, time, timedelta
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal, Union, get_args, get_origin
 
@@ -24,7 +25,7 @@ Converter = Callable[["Context", str, str], Awaitable[Any]]
 
 _YES = frozenset({"yes", "y", "true", "on", "1"})
 _NO = frozenset({"no", "n", "false", "off", "0"})
-_NOT_ONE_WORD = (list, tuple, set, frozenset, dict, bytes, type)
+_NOT_ONE_WORD = (list, tuple, set, frozenset, dict, bytes, type, date, datetime, time, timedelta)
 
 
 async def _text(ctx: Context, word: str, name: str) -> str:

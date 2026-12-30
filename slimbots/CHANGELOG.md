@@ -9,7 +9,11 @@ This project does not yet follow strict semantic versioning - it is pre-1.0, and
 
 - An optional text at the end, `text: str | None = None`, takes the rest of the line like any last `str`. It used to take one word.
 - `setting(type=bool)` knows `1`, `true`, `yes`, `on` and `0`, `false`, `no`, `off`. Any other word now stops the bot with a message; it used to count as off.
-- A parameter type that one typed word cannot become (`list[str]`, `int | str`) raises a `TypeError` when the command is declared. Such a parameter used to get the plain text.
+- A parameter type that one typed word cannot become (`list[str]`, `int | str`, `date`) raises a `TypeError` when the command is declared. Such a parameter used to get the plain text.
+- Any other class or function as a parameter's type is called with the word, so `where: Path` gets a `Path`. It used to get the plain text.
+- `Store.run` is one transaction now, so a function that writes and then runs its own `BEGIN`, `VACUUM`, `PRAGMA wal_checkpoint` or `PRAGMA journal_mode` must call `commit()` in between. Without it these fail and the write is undone, or they do nothing. A `BEGIN` before the first write, and a `commit()` anywhere, work as before.
+- `run_cli` sets up the log unless the root logger already has a handler. If you set logging up later, or only for a logger of your own, pass `run_cli(logs=False)`; otherwise a later `logging.basicConfig()` does nothing, and your logger shows its info lines without being asked to.
+- `@bot.every(..., delay_first=True, before=...)` runs `before` after the first wait instead of ahead of it.
 - `client.deliver` answers False, try again later, when the bot may not write in the channel or the channel is gone (403, 404), and gives up only on a text the server refuses (400, 413). A post for a channel that is gone for good is tried for as long as your bot asks.
 - A 404 counts as "not found" only when the server itself wrote it, as `{"error": ...}`. A proxy's page is an outage. Tests that stub `ApiError(404, "not found")` need `ApiError(404, {"error": "not found"})`.
 - `ctx.reply_ephemeral(..., public_fallback=True)` speaks in the channel only on a server that has no private replies. An outage raises.
@@ -18,7 +22,7 @@ This project does not yet follow strict semantic versioning - it is pre-1.0, and
 
 ### New
 
-- `bot.run_cli()` prints a log: time, level, bot and message on one line, the same line over and over only as a count, and no keys. `SLIMM_LOG_LEVEL` sets how much, `bot.log` is the logger for your own lines. A program that has set up logging itself is left alone.
+- `bot.run_cli()` prints a log: time, level, bot and message on one line, the same line over and over only as a count, and no keys. `SLIMM_LOG_LEVEL` sets how much, `bot.log` is the logger for your own lines. A line your own handler prints is not printed a second time.
 - A lost connection is one line and its return another, with how long it took, and the first connection says who the bot is and how many channels it reads.
 - `SLIMM_HEALTH_FILE` names a file a connected bot keeps touching, and `python -m slimbots.health` answers whether it still does, for a container's health check.
 - Every wrong or missing setting is named in one message when the bot starts, with what your `check=` functions found. `bot.setting` takes `minimum=` and `maximum=`, and `Bot(one_channel=True)` refuses a list of channels.
@@ -29,7 +33,7 @@ This project does not yet follow strict semantic versioning - it is pre-1.0, and
 - Events: `on_voice_join`, `on_voice_leave`, `on_screen_share` and `on_canvas_object_edited`; `on_poll_voted` carries `ended_at`. A handler with a misspelled event name is named at start with the likely right one.
 - `client.try_send` posts something that may go missing: False when the bot may not write there, instead of an error.
 - `interaction.author_can(permission)` asks what the member who pressed may do, and `bot.connected` says whether the bot hears its server right now.
-- `bot.background(..., once=True)` keeps a running task of that name, for a loop started in `on_ready`.
+- `bot.background(..., name="poll", once=True)` keeps a running task of that name, for a loop started in `on_ready`.
 - `slimbots.jellyfin.url_problem(url, allow_http=...)` is for a bot with a `JELLYFIN_ALLOW_HTTP` setting, which lets the key go over http in your own network.
 - `slimbots.text.pages` splits a long text between lines. `!help` uses it, and `!help remind in` shows the subcommand.
 
@@ -37,7 +41,7 @@ This project does not yet follow strict semantic versioning - it is pre-1.0, and
 
 - `watch_empty` counts people only, so two bots no longer keep each other in a call for good. Somebody who appears offline still counts.
 - Joining a call the bot is already in returns the session it has. A second join used to throw out the first.
-- `Store.run` is one transaction: all the function wrote is saved when it returns, nothing when it raises. Functions that call `commit()` or `BEGIN` themselves work as before.
+- `Store.run` saves all the function wrote when it returns, and nothing when it raises.
 - Saving the place in the channels no longer holds up the bot while the disk is slow or the file is locked. Old state files go on working.
 - A first start asks for the newest message of all channels in one request instead of one per channel.
 - A text over 4000 characters is cut, with a line in the log, instead of failing. An embed over 6000 characters loses its last fields, and a long embed no longer fails over its own plain text copy.
