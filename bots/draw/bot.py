@@ -3,7 +3,6 @@
 
 import asyncio
 import contextlib
-import functools
 import inspect
 import itertools
 from dataclasses import replace
@@ -24,7 +23,7 @@ import store_db
 import tracer
 import where
 from slimbots import ApiError, BatchUnavailable, Bot, Permissions
-from slimbots.http import ResponseTooLarge, is_not_found, is_rate_limited
+from slimbots.http import ResponseTooLarge, is_not_found, is_rate_limited, is_unexplained_refusal
 from store_db import SLOTS, add_stroke, add_strokes, latest_live, live_drawings, new_drawing, retire, stroke_ids, take_ai_call
 
 REMOVE_BATCH = 64  # the server's most object ids in one remove op
@@ -76,6 +75,8 @@ planner = ai.make_planner(
     local_url=bot.setting("DRAW_LLM_URL"), thinking_budget=AI_THINKING_BUDGET, request_timeout=AI_REQUEST_TIMEOUT, local_model=bot.setting("DRAW_LLM_MODEL"), local_key=bot.setting("DRAW_LLM_KEY") or "",
 )
 COOLDOWN_SECONDS = 60
+# The wait after an attempt that drew nothing and asked no model; not zero, a picture search may cost a paid lookup.
+RETRY_SECONDS = 10
 # user id -> monotonic time of that member's last drawing, so one person cannot keep the pen busy.
 last_draw = {}
 # Whether the server has the batch placement route: None until first tried, False once it answered 404 or 405.
@@ -165,7 +166,7 @@ async def find_drawable(query):
     """(candidate, pieces, width, height) for the first search result that traces to something, else a sentence."""
     found = await asyncio.to_thread(lambda: list(itertools.islice(sources.find_pictures(get, query, GOOGLE), ATTEMPTS)))
     if not found:
-        return "no openly licensed picture matched that; try a simpler word."
+        return "no picture matched that; try a simpler word."
     for candidate in found[:ATTEMPTS]:
         try:
             data = await asyncio.to_thread(sources.fetch_picture, get_picture, candidate["url"])
@@ -201,7 +202,7 @@ async def remove_each(canvas, ids, gate):
         try:
             await remove_batch(canvas, [object_id], gate)
         except ApiError as err:
-            if not is_not_found(err):
+            if not is_not_found(err) or is_unexplained_refusal(err):
                 raise
 
 
@@ -209,7 +210,7 @@ async def remove_chunk(canvas, ids, gate):
     try:
         await remove_batch(canvas, ids, gate)
     except ApiError as err:
-        if not is_not_found(err):
+        if not is_not_found(err) or is_unexplained_refusal(err):
             raise
         await remove_each(canvas, ids, gate)
 
@@ -259,9 +260,9 @@ async def canvas_failed(ctx, log, err, text):
         await refuse(ctx, log, f"canvas error: http {err.status}", text)
 
 
-async def guarded(ctx, cooldown, run, *, command, prompt, ack):
+async def guarded(ctx, cooldown, run, *, command, ack):
     """Resolves the invoker's call, applies the cooldown and one-at-a-time rule, acks publicly, runs `run(channel_id, name, log)`; every path logs one line."""
-    log = runlog.RunLog(command, ctx.channel_id, prompt)
+    log = runlog.RunLog(command, ctx.channel_id)
     owned = None
     try:
         found = await where.resolve(ctx)
@@ -294,6 +295,8 @@ async def guarded(ctx, cooldown, run, *, command, prompt, ack):
     finally:
         if owned is not None:
             busy.discard(owned)
+            if not {"model", "place"} & log.stages.keys():
+                last_draw[ctx.author.id] = time.monotonic() - cooldown + min(cooldown, RETRY_SECONDS)
 
 
 MODES = ("photo", "shaded", "color", "paste", "trace", "undo", "clear")
@@ -320,7 +323,7 @@ async def draw(ctx, mode: str = ""):
         return
     await guarded(
         ctx, AI_COOLDOWN, lambda channel_id, name, log: _ai_draw(ctx, query, channel_id, name, log),
-        command="draw", prompt=query, ack=f"drawing {defuse(query)}, this takes a minute or two.",
+        command="draw", ack=f"drawing {defuse(query)}, this takes a minute or two.",
     )
 
 
@@ -406,7 +409,7 @@ async def _first_picture(candidates, log, convert):
 
 
 async def find_reference(prompt, log):
-    """(reference for the model, candidate) of the best freely licensed picture of the subject, or None; never raises."""
+    """(reference for the model, candidate) of the best picture from the web of the subject, or None; never raises."""
     try:
         return await first_picture(candidate_pictures(prompt[:100], log), log, sources.reference_image)
     except sources.SourceError:
@@ -465,8 +468,20 @@ async def _trace_request(ctx, query):
         return
     await guarded(
         ctx, COOLDOWN_SECONDS, lambda channel_id, name, log: _trace(ctx, query, channel_id, log),
-        command="trace", prompt=query, ack=f"tracing {defuse(query)}, one moment.",
+        command="trace", ack=f"tracing {defuse(query)}, one moment.",
     )
+
+
+async def free_empty_slots(channel_id):
+    """Frees the places of traced drawings that are no longer on the canvas, as after a clear in the app; returns how many."""
+    low_x, low_y = corner(0)
+    high_x, high_y = corner(SLOTS - 1)
+    area = plan.Region(low_x, low_y, max(high_x, corner(PER_ROW - 1)[0]) + SIZE - low_x, high_y + SIZE - low_y)
+    try:
+        objects = await screenshot.read_objects(bot.canvas(channel_id), area)
+    except screenshot.ScreenshotError:
+        return 0
+    return await bot.store.run(store_db.free_slots, channel_id, {o["id"] for o in objects})
 
 
 async def _trace(ctx, query, channel_id, log):
@@ -480,8 +495,10 @@ async def _trace(ctx, query, channel_id, log):
         await refuse(ctx, log, "no source", outcome)
         return
     candidate, pieces, width, height = outcome
-    log.source = "openverse"
+    log.source = candidate.get("source", "unknown")
     started = await bot.store.run(new_drawing, ctx.author.id, query, channel_id, True)
+    if started is None and await free_empty_slots(channel_id):
+        started = await bot.store.run(new_drawing, ctx.author.id, query, channel_id, True)
     if started is None:
         await refuse(ctx, log, "grid full", f"the drawing area holds {SLOTS} drawings; `{bot.prefix}draw undo` or `clear` makes room.")
         return
@@ -497,7 +514,7 @@ async def _trace(ctx, query, channel_id, log):
 
 
 async def dots_source(ctx, subject, log):
-    """(picture bytes, candidate or None) from an image attached to the command, else the best freely licensed picture of the subject; a sentence when neither works."""
+    """(picture bytes, candidate or None) from an image attached to the command, else the best picture from the web of the subject; a sentence when neither works."""
     for attached in ctx.message.get("attachments") or []:
         if str(attached.get("content_type") or "").startswith("image/"):
             try:
@@ -529,7 +546,7 @@ async def crop_picture(data, log, detect_face):
 
 
 async def _picture_job(ctx, subject, channel_id, name, log, build, noun, focus="trim"):
-    """Draws what `build(picture bytes, free region, face box)` makes from an attached image or the best freely licensed picture of the subject."""
+    """Draws what `build(picture bytes, free region, face box)` makes from an attached image or the best picture from the web of the subject."""
     canvas = bot.canvas(channel_id)
     window = plan.Region(VIEW_X - 800, VIEW_Y - 500, 1600, 1000)
     try:
@@ -583,7 +600,7 @@ async def _picture_command(ctx, subject, command, build, noun, ack, focus="trim"
         return
     await guarded(
         ctx, COOLDOWN_SECONDS, lambda channel_id, name, log: _picture_job(ctx, subject, channel_id, name, log, build, noun, focus),
-        command=command, prompt=subject or "attachment", ack=ack.format(subject=defuse(subject) or "your image"),
+        command=command, ack=ack.format(subject=defuse(subject) or "your image"),
     )
 
 
@@ -623,13 +640,19 @@ async def draw_photo(ctx, subject: str = ""):
     )
 
 
-@draw.command(name="trace", help="Trace an openly licensed picture of a word")
+@draw.command(name="trace", help="Trace a picture from the web of a word")
 async def draw_trace(ctx, query: str = ""):
     query = query.strip()
     if not query:
         await ctx.reply_ephemeral(f"`{bot.prefix}draw trace <word>`", public_fallback=True)
         return
     await _trace_request(ctx, query)
+
+
+@bot.event
+async def on_member_deleted(frame):
+    """A deleted account's name and words go; its drawings stay on the canvas and `!draw clear` still finds them."""
+    await bot.store.run(store_db.forget_member, frame["user_id"])
 
 
 @draw.command(name="undo", help="Remove your latest drawing in your call, all of it at once")

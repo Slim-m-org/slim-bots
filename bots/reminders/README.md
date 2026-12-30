@@ -54,6 +54,7 @@ DST-safe weekly recomputation via `zoneinfo`.
 - **A floor on recurring intervals** (`MIN_RECUR_SECONDS`), against a typo
   like `every 1s`.
 - **A length cap on reminder text** (`MAX_TEXT_LEN`).
+- **The list shows the start of each text**, so a full list fits in one message.
 - **Delivered text is always backtick-quoted.** This is the fix for a real
   misfire this repo hit: a reminder whose text was `!daily` used to make
   bot-casino credit the *reminders bot's own account*, because balances
@@ -69,7 +70,10 @@ DST-safe weekly recomputation via `zoneinfo`.
   reminder; any other failure leaves it due and it is tried again on the next
   pass. Only a revoked token stops the bot.
 - **Moderation reaches reminders.** A member who is removed, or whose account
-  is deleted, has every pending reminder cancelled. A timed-out member's
+  is deleted, has every pending reminder cancelled; a removal that is undone
+  does not bring them back, and a deleted account's reminders and timezone are
+  removed from the database. A deleted channel's reminders are cancelled too.
+  A timed-out member's
   reminders are not posted: a one-off is closed and a recurring one skips
   that firing. Someone with Manage Messages can cancel every reminder a member
   set with `!reminders clear <@member>`.

@@ -17,7 +17,7 @@ python3 bot.py
 
 | Kind | Protocol | Gives |
 | --- | --- | --- |
-| `a2s` | Steam A2S_INFO over UDP, including the challenge round trip. Covers Valheim, CS2 and most Source and Steam games. | up/down, players/max, map, game name |
+| `a2s` | Steam A2S_INFO over UDP, including the challenge round trip. Covers Valheim, CS2 and most Source and Steam games. | up/down, players/max (the game's own bots not counted), map, game name |
 | `minecraft` | Java Server List Ping over TCP (VarInt framed handshake and status request). | up/down, players/max, version and MOTD |
 | `tcp` | A plain TCP connect. | up/down only |
 
@@ -32,9 +32,9 @@ Only the standard library is used (asyncio sockets); no dependency was added.
 
 - `!gamestatus` - anyone: a live check, answered privately (public if the server cannot do private replies).
 - `!gameserver add <a2s|minecraft|tcp> <host> <port> <name>` - add or replace a server. Manage Server only.
-- `!gameserver remove <name>`, `!gameserver list` - Manage Server only.
+- `!gameserver remove <name>`, `!gameserver list` - Manage Server only; the list is shown to you alone.
 - `!gameserver board` - Manage Server only: post the live status message in this channel.
-  `!gameserver unboard` stops updating it.
+  `!gameserver unboard` deletes it and stops updating this channel, also when `GAMESTATUS_CHANNELS` names it; `board` brings it back.
 
 ## Configuration
 
@@ -49,6 +49,7 @@ Only the standard library is used (asyncio sockets); no dependency was added.
 
 At most 25 servers can be added (the cap the on-demand embed needs).
 A config entry that already exists by name is overwritten at start; one removed with `!gameserver remove` comes back on restart while it is still in `GAMESTATUS_SERVERS`.
+Taking an entry out of `GAMESTATUS_SERVERS` does not remove it from the stored list; use `!gameserver remove` for that.
 
 ## The status message
 

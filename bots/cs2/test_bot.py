@@ -34,7 +34,7 @@ class Rig:
         cs2.get = self.get
         self.clear_cooldowns()
 
-    def get(self, url):
+    async def get(self, url):
         self.urls.append(url)
         if "ResolveVanityURL" in url:
             name = url.split("vanityurl=")[1]
@@ -158,7 +158,9 @@ def test_lfg_pings_the_role_when_one_is_set():
     rig = Rig(LFG_ROLE="cs2-crew")
     rig.link_all()
     rig.say("!cs2 lfg")
-    assert rig.client.sent[-1]["content"].startswith("@[cs2-crew] ")
+    text = rig.client.sent[-1]["content"]
+    assert text.startswith("@[cs2-crew] ")
+    assert "@ann" not in text and "@bob" not in text and "Free now: Ann Bob" in text
 
 
 def test_a_refused_lfg_leaves_the_cooldown_unspent_and_a_sent_one_spends_it():
@@ -198,7 +200,7 @@ def test_server_status_reads_a_query_and_degrades_without_one():
     assert "CS2_SERVER" in rig.say("!cs2 server")
     cs2.SERVER = "10.0.0.5:27015"
     seen = []
-    cs2.query_server = lambda host, port: (seen.append((host, port)), {"name": "Friends", "players": 4, "max_players": 10, "map": "de_dust2"})[1]
+    cs2.query_server = lambda host, port: (seen.append((host, port)), {"name": "Friends", "players": 6, "bots": 2, "max_players": 10, "map": "de_dust2"})[1]
     rig.say("!cs2 server")
     assert seen == [("10.0.0.5", 27015)] and "4/10 players on de_dust2" in rig.client.sent[-1]["content"]
 

@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import bot as deals  # noqa: E402
 import datetime  # noqa: E402
+import httpx  # noqa: E402
 import db  # noqa: E402
 import fixtures  # noqa: E402
 from slimbots.authors import AuthorFilter  # noqa: E402
@@ -52,16 +53,17 @@ class Rig:
         deals.STEAM_DELAY = 0
         self.web = {STEAM: (200, fixtures.raw("gamerpower_steam"))}
         self.calls = []
-        deals.transport = self.transport
+        deals.transport = httpx.MockTransport(self.transport)
 
-    def transport(self, url, headers):
+    def transport(self, request):
+        url = str(request.url)
         self.calls.append(url)
         for key, answer in self.web.items():
             if key in url:
                 if isinstance(answer, Exception):
                     raise answer
-                return answer
-        return 404, b""
+                return httpx.Response(answer[0], content=answer[1])
+        return httpx.Response(404)
 
     def price(self, app_id, **kwargs):
         self.web[f"appids={app_id}&"] = (200, price_body(app_id, **kwargs))
@@ -616,6 +618,54 @@ def test_a_member_the_server_cannot_look_up_has_no_mention():
     rig = Rig()
     rig.client.respond("GET", "/users/u-zed", ApiError(503, "unavailable"))
     assert asyncio.run(deals.mention_for("u-zed")) is None
+
+
+def test_one_odd_giveaway_entry_does_not_stop_the_others():
+    rig = Rig()
+    rig.setup()
+    steam = fixtures.load("gamerpower_steam")
+    odd = {key: value for key, value in steam[0].items() if key != "title"}
+    rig.web[STEAM] = (200, json.dumps([odd, "nonsense", *steam]).encode())
+    assert rig.freebies() == (1, "")
+
+
+def test_a_ping_whose_answer_was_lost_is_sent_again_under_the_same_id():
+    rig = Rig()
+    rig.setup()
+    rig.price(620, cents=999)
+    rig.say("!pricewatch 620 5", user="u-ann", permissions=0)
+    rig.price(620, cents=400)
+    rig.client.respond("POST", "/channels/c1/messages", ApiError(None, "answer lost"))
+    rig.watches()
+    rig.client._responses.pop(("POST", "/channels/c1/messages"))
+    rig.watches()
+    first, second = [m["id"] for m in rig.client.sent if "target" in m.get("content", "")]
+    assert first == second
+
+
+def test_the_same_price_after_a_rise_is_a_new_ping():
+    rig = Rig()
+    rig.setup()
+    rig.price(620, cents=999)
+    rig.say("!pricewatch 620 5", user="u-ann", permissions=0)
+    for cents in (400, 999, 400):
+        rig.price(620, cents=cents)
+        rig.watches()
+    first, second = [m["id"] for m in rig.client.sent if "target" in m.get("content", "")]
+    assert first != second
+
+
+def test_each_check_runs_on_its_own_so_one_that_fails_leaves_the_others():
+    assert {"deals-freebies", "deals-watches", "deals-digest"} <= set(deals.bot._periodic)
+
+
+def test_a_deleted_deals_channel_is_forgotten():
+    rig = Rig()
+    rig.setup()
+    asyncio.run(feed_frame(deals.bot, {"type": "channel.deleted", "channel_id": "other"}))
+    assert rig.sql(db.get_config, "channel_id") == "c1"
+    asyncio.run(feed_frame(deals.bot, {"type": "channel.deleted", "channel_id": "c1"}))
+    assert rig.sql(db.get_config, "channel_id") is None
 
 
 if __name__ == "__main__":

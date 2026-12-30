@@ -55,7 +55,8 @@ def parse_a2s_info(packet):
     game, offset = read_cstring(packet, offset)
     if len(packet) < offset + 5:
         raise ProtocolError("truncated A2S_INFO")
-    players, max_players = packet[offset + 2], packet[offset + 3]
+    max_players = packet[offset + 3]
+    players = max(packet[offset + 2] - packet[offset + 4], 0)
     return Status(up=True, players=players, max_players=max_players, map=map_name or None, detail=game or name or None)
 
 

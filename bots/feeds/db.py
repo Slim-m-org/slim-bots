@@ -7,7 +7,7 @@ from slimbots.migrations import ensure_columns
 
 KEEP_SEEN = 1000
 FAILING_AFTER = 3
-FEED_COLUMNS = "id, channel_id, url, name, keywords, interval, etag, last_modified, next_due, failures, last_error, ping"
+FEED_COLUMNS = "id, channel_id, url, name, keywords, interval, etag, last_modified, next_due, failures, last_error, ping, first_due"
 
 
 def init_db(conn):
@@ -22,7 +22,7 @@ def init_db(conn):
         CREATE TABLE IF NOT EXISTS seen (feed_id INTEGER NOT NULL, entry_key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (feed_id, entry_key));
         """
     )
-    ensure_columns(conn, "feeds", {"ping": "TEXT NOT NULL DEFAULT ''"})
+    ensure_columns(conn, "feeds", {"ping": "TEXT NOT NULL DEFAULT ''", "first_due": "INTEGER NOT NULL DEFAULT 0"})
 
 
 def _feed(row):
@@ -33,7 +33,7 @@ def add_feed(conn, channel_id, url, name, keywords, interval, created_by):
     """Returns the new id, or None when this channel already follows the URL."""
     now = int(time.time())
     cur = conn.execute(
-        "INSERT OR IGNORE INTO feeds (channel_id, url, name, keywords, interval, next_due, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO feeds (channel_id, url, name, keywords, interval, next_due, created_by, created_at, first_due) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)",
         (channel_id, url, name, keywords, interval, now + interval, created_by, now),
     )
     conn.commit()
@@ -60,8 +60,28 @@ def remove_feed(conn, feed_id):
     return bool(removed)
 
 
+def first_post_done(conn, feed_id):
+    """Until this, a check posts the latest item only, so a first post the channel refused does not turn into a backlog."""
+    conn.execute("UPDATE feeds SET first_due = 0 WHERE id = ?", (feed_id,))
+    conn.commit()
+
+
+def remove_channel_feeds(conn, channel_id):
+    for (feed_id,) in conn.execute("SELECT id FROM feeds WHERE channel_id = ?", (channel_id,)).fetchall():
+        remove_feed(conn, feed_id)
+
+
+def set_interval(conn, feed_id, seconds):
+    """Also brings the next check forward when the new interval ends sooner than the one already waiting."""
+    updated = conn.execute(
+        "UPDATE feeds SET interval = ?, next_due = MIN(next_due, ?) WHERE id = ?", (seconds, int(time.time()) + seconds, feed_id)
+    ).rowcount
+    conn.commit()
+    return bool(updated)
+
+
 def set_field(conn, feed_id, column, value):
-    assert column in ("keywords", "interval", "ping"), "only these are member-editable"
+    assert column in ("keywords", "ping"), "only these are member-editable"
     updated = conn.execute(f"UPDATE feeds SET {column} = ? WHERE id = ?", (value, feed_id)).rowcount
     conn.commit()
     return bool(updated)

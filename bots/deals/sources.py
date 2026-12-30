@@ -1,10 +1,9 @@
-"""Free-to-keep Steam offers from GamerPower, fetched through an injectable transport."""
+"""Free-to-keep Steam offers from GamerPower; `get_json` is the one fetch every source in this bot goes through."""
 
-import json
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
+
+from slimbots.web import JsonService, ServiceError, ServiceTooLarge
 
 TIMEOUT = 20
 MAX_BODY = 2 * 1024 * 1024
@@ -29,31 +28,21 @@ class Offer:
     image: str = ""
 
 
-def urllib_transport(url, headers):
-    """One GET returning (status, body); a non-2xx answer is a result, an oversized body a SourceError."""
-    request = urllib.request.Request(url, headers=headers)
+async def get_json(transport, url):
+    """One GET of a JSON answer; `transport` is None for the network, or the httpx transport a test passes in."""
+    service = JsonService(
+        "the source", user_agent=USER_AGENT, headers={"accept": "application/json"}, timeout=TIMEOUT, max_bytes=MAX_BODY, transport=transport,
+    )
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
-            body = response.read(MAX_BODY + 1)
-            status = response.status
-    except urllib.error.HTTPError as err:
-        return err.code, b""
-    if len(body) > MAX_BODY:
-        raise SourceError("the answer is larger than 2 MB")
-    return status, body
-
-
-def get_json(transport, url):
+        response = await service.send("GET", url)
+    except ServiceTooLarge:
+        raise SourceError("the answer is larger than 2 MB") from None
+    except ServiceError as err:
+        raise SourceError(str(err)) from err
+    if response.status != 200 and not (response.status == 201 and response.body):
+        raise SourceError(f"http {response.status}")
     try:
-        status, body = transport(url, {"user-agent": USER_AGENT, "accept": "application/json"})
-    except SourceError:
-        raise
-    except Exception as err:
-        raise SourceError(f"could not connect ({type(err).__name__})") from err
-    if status != 200 and not (status == 201 and body):
-        raise SourceError(f"http {status}")
-    try:
-        return json.loads(body)
+        return response.json()
     except ValueError as err:
         raise SourceError("the answer is not JSON") from err
 
@@ -71,6 +60,13 @@ def parse_time(text):
     return None
 
 
+def _is_offer(item):
+    """An active game with what a post needs; any other entry is skipped, so one odd one never stops the rest."""
+    if not isinstance(item, dict) or item.get("type") != "Game" or item.get("status") != "Active":
+        return False
+    return item.get("id") is not None and all(isinstance(item.get(key), str) and item[key] for key in ("title", "open_giveaway_url"))
+
+
 def parse_gamerpower(data):
     if isinstance(data, dict):
         return []
@@ -78,7 +74,7 @@ def parse_gamerpower(data):
         raise SourceError("unexpected GamerPower answer")
     offers = []
     for item in data:
-        if item.get("type") != "Game" or item.get("status") != "Active" or not item.get("open_giveaway_url"):
+        if not _is_offer(item):
             continue
         offers.append(Offer(
             STORE, str(item["id"]), item["title"], item["open_giveaway_url"], parse_time(item.get("end_date")),
@@ -87,9 +83,9 @@ def parse_gamerpower(data):
     return offers
 
 
-def fetch_offers(transport=urllib_transport):
+async def fetch_offers(transport=None):
     """Returns (offers, error); a failed fetch is a message safe to show, never an exception."""
     try:
-        return parse_gamerpower(get_json(transport, GAMERPOWER_URL)), ""
+        return parse_gamerpower(await get_json(transport, GAMERPOWER_URL)), ""
     except SourceError as err:
         return [], str(err)

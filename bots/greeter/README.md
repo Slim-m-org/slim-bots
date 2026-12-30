@@ -38,15 +38,16 @@ First match wins:
 3. `GREETER_CHANNEL` (no default): a `category/channel` path, or a bare
    channel name, matched case-insensitively.
 
+A channel chosen with `!welcome here` that no longer exists gives way to `GREETER_CHANNEL`.
+
 If none of those resolves, a join posts nothing and logs why, rather than
 guessing a channel.
 
 ## Settings
 
 - `GREETER_MESSAGE` (default `Welcome, {member}! Make yourself at home.`) -
-  the message text. `{member}` becomes an `@mention` of whoever joined; any
-  other `{...}` is left alone and would raise on a genuine typo, logged by
-  the framework's own `guard_dispatch` rather than crashing the bot.
+  the message text. `{member}` becomes an `@mention` of whoever joined; a
+  message with any other `{...}` in it is sent with that part as typed.
 - `GREETER_CHANNEL` (no default) - see above.
 
 ## Why there is no embed
@@ -66,8 +67,8 @@ An embed repeating the same text showed the welcome twice, and its body does not
   events arrive.
 - **Remember who it already greeted.** There is nothing to deduplicate
   against: the event fires exactly once per real join (registration, or an
-  invite redemption), never again for the same member, so this bot keeps
-  no database of its own.
+  invite redemption), never again for the same member; the one thing the
+  bot stores is the channel chosen with `!welcome here`.
 - **Direct-message the new member.** v1 DMs are same-deployment only and
   this bot has no reason to open one; the welcome goes to the configured
   channel, the same as every other bot's output here.

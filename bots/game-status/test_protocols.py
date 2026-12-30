@@ -213,5 +213,11 @@ def test_a_protocol_error_keeps_its_own_fixed_wording():
     assert failing_with(queries.ProtocolError("not an A2S packet")).error == "not an A2S packet"
 
 
+def test_the_games_own_bots_are_not_counted_as_players():
+    packet = bytearray(a2s_info(players=7))
+    packet[-5] = 4
+    assert queries.parse_a2s_info(bytes(packet)).players == 3
+
+
 if __name__ == "__main__":
     run_module_tests(globals())

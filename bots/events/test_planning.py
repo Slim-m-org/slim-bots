@@ -63,5 +63,13 @@ def test_an_at_sign_in_the_title_is_escaped_so_it_cannot_ping():
     assert planning.parse_event("@everyone fri 8pm", NOW)[0] == "\\@everyone"
 
 
+def test_a_title_keeps_its_apostrophes():
+    assert planning.parse_event("let's eat bob's pizza fri 8pm", NOW)[0] == "let's eat bob's pizza"
+
+
+def test_quotes_around_a_title_go_whether_straight_or_curly():
+    for quoted in ('"movie night"', "\u201cmovie night\u201d", "\u201emovie night\u201c", "'movie night'"):
+        assert planning.parse_event(f"{quoted} fri 8pm", NOW)[0] == "movie night"
+
 if __name__ == "__main__":
     run_module_tests(globals())
