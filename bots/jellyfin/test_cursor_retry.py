@@ -85,7 +85,7 @@ def test_a_post_slim_m_refuses_for_good_is_skipped_and_the_rest_still_go_out():
     async def send_post(entry):
         if entry["item_ids"] == ["m1"]:
             refusals.append(entry["item_ids"])
-            raise ApiError(403, {"error": "missing_permission"})
+            raise ApiError(400, {"error": "that message is not allowed"})
         feed.sent.append(entry["item_ids"])
 
     saved = (core.items_since, jellyfin.send_post, jellyfin.bot.store)
@@ -99,6 +99,50 @@ def test_a_post_slim_m_refuses_for_good_is_skipped_and_the_rest_still_go_out():
         core.items_since, jellyfin.send_post, jellyfin.bot.store = saved
     assert feed.sent == [["m2"]] and refusals == [["m1"]]
     assert core.get_cursor(feed.conn) == "2024-01-05T00:00:00Z"
+
+
+def poll_with_refused_channel(feed, status, reason, routes=None):
+    """Cycle one refuses every post to `c-closed`, cycle two takes it; returns what landed after each cycle."""
+    state = {"closed": True}
+
+    async def send_post(entry):
+        if state["closed"] and core.target_channel(jellyfin.bot, entry.get("library_id")) == "c-closed":
+            raise ApiError(status, {"error": reason})
+        feed.sent.append(entry["item_ids"])
+
+    saved = (core.items_since, jellyfin.send_post, jellyfin.bot.store, core.JELLYFIN_LIBRARY_ROUTES)
+    core.items_since = asynced(lambda cursor: [i for i in feed.items if i["DateCreated"] >= cursor])
+    core.JELLYFIN_LIBRARY_ROUTES = routes or {}
+    jellyfin.send_post = send_post
+    jellyfin.bot.store = d.FakeStore(feed.conn)
+    try:
+        asyncio.run(jellyfin.poll_once())
+        first = list(feed.sent)
+        state["closed"] = False
+        asyncio.run(jellyfin.poll_once())
+    finally:
+        core.items_since, jellyfin.send_post, jellyfin.bot.store, core.JELLYFIN_LIBRARY_ROUTES = saved
+    return first, feed.sent
+
+
+def test_films_added_while_the_bot_may_not_write_are_announced_once_it_may_again():
+    d.with_settings()
+    for status, reason in ((403, "missing permission"), (404, "channel not found")):
+        feed = d.Feed()
+        feed.items = [d.movie("m1", created="2024-01-01T00:00:00Z")]
+        first, after = poll_with_refused_channel(feed, status, reason, routes={None: "c-closed"})
+        assert first == [] and after == [["m1"]], (status, after)
+
+
+def test_one_closed_library_channel_does_not_hold_up_the_others():
+    d.with_settings()
+    feed = d.Feed()
+    feed.items = [
+        {**d.movie("m1", created="2024-01-01T00:00:00Z"), "_library_id": "films"},
+        {**d.movie("m2", created="2024-01-05T00:00:00Z", name="Heat", year=1995), "_library_id": "other"},
+    ]
+    first, after = poll_with_refused_channel(feed, 403, "missing permission", routes={"films": "c-closed", "other": "c-open"})
+    assert first == [["m2"]] and after == [["m2"], ["m1"]]
 
 
 def test_a_refusal_without_slim_ms_error_body_is_retried_next_cycle():

@@ -6,8 +6,9 @@ import asyncio
 import sys
 
 from slimbots import ApiError, Bot, style
-from slimbots.http import is_token_revoked
+from slimbots.http import is_refusal, is_token_revoked
 
+import accounts
 import jellyfin_core
 import playback_progress
 
@@ -63,8 +64,8 @@ async def bootstrap():
 
 
 def refused_for_good(err):
-    """slim-m's own JSON refusal of a post, such as a channel the bot cannot post in: sending it again fails the same way."""
-    return err.status is not None and 400 <= err.status < 500 and err.status not in (408, 429) and err.reason is not None
+    """slim-m refused the post itself. A 403 or 404 is about the channel, which an admin can put right, so that post waits."""
+    return is_refusal(err) and err.status not in (403, 404)
 
 
 @bot.every(lambda: jellyfin_core.JELLYFIN_POLL_SECONDS, name="jellyfin-poll", fatal=(jellyfin_core.JellyfinAuthError,), before=bootstrap)
@@ -82,21 +83,39 @@ async def poll_once():
         await bot.store.run(jellyfin_core.mark_posted, [item["Id"] for item in excluded], quiet=True)
         newest = max(item["DateCreated"] for item in excluded)
         await bot.store.run(jellyfin_core.advance_cursor, jellyfin_core.cursor_below_unsent(newest, postable))
+    waiting = []  # items of posts left for a later cycle, which the cursor must not pass
+    closed = set()  # channels that refused a post in this cycle
     for index, entry in enumerate(posts):
+        channel_id = jellyfin_core.target_channel(bot, entry.get("library_id"))
+        entry_items = [by_id[i] for i in entry["item_ids"] if i in by_id]
+        if channel_id in closed:
+            waiting += entry_items
+            continue
         try:
             await send_post(entry)
         except ApiError as err:
             if is_token_revoked(err):
                 raise
-            if not refused_for_good(err):
+            if refused_for_good(err):
+                print(f"slim-m refused the post {entry['title']!r}, skipping it: {err}", file=sys.stderr)
+                await bot.store.run(jellyfin_core.mark_posted, entry["item_ids"], quiet=True)
+            elif is_refusal(err):
+                print(f"no post in {channel_id} for now, will retry next cycle: {err}", file=sys.stderr)
+                closed.add(channel_id)
+                waiting += entry_items
+                continue
+            else:
                 print(f"send failed, will retry next cycle: {err}", file=sys.stderr)
                 break
-            print(f"slim-m refused the post {entry['title']!r}, skipping it: {err}", file=sys.stderr)
-            await bot.store.run(jellyfin_core.mark_posted, entry["item_ids"], quiet=True)
         else:
-            await bot.store.run(jellyfin_core.mark_posted, entry["item_ids"], items=[by_id[i] for i in entry["item_ids"] if i in by_id])
-        still_unsent = [by_id[i] for later in posts[index + 1:] for i in later["item_ids"] if i in by_id]
-        await bot.store.run(jellyfin_core.advance_cursor, jellyfin_core.cursor_below_unsent(entry["max_created"], still_unsent))
+            await bot.store.run(jellyfin_core.mark_posted, entry["item_ids"], items=entry_items)
+        later = [by_id[i] for post in posts[index + 1:] for i in post["item_ids"] if i in by_id]
+        await bot.store.run(jellyfin_core.advance_cursor, jellyfin_core.cursor_below_unsent(entry["max_created"], waiting + later))
+
+
+@bot.event
+async def on_member_deleted(frame):
+    await bot.store.run(accounts.forget_member, frame["user_id"])
 
 
 def check_shared_account():

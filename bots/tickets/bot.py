@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tickets: a button opens a private channel for one member and staff, who claim and close it; see README.md."""
 
+import contextlib
 import logging
 import uuid
 
@@ -42,6 +43,9 @@ async def is_staff(user_id):
     member = await find_member(user_id)
     if member is None:
         return False
+    if bot.space.roles_readable is False:
+        with contextlib.suppress(ApiError):
+            await bot.space.refresh_permissions(member)
     role_id = staff_role_id()
     return member.has_permission(Permissions.MANAGE_SERVER) or (role_id is not None and role_id in member.role_ids)
 
@@ -90,7 +94,7 @@ async def ticket_transcript(ctx, number: int, page: int = 1):
     pages = max(1, -(-len(body) // PAGE_SIZE))
     page = min(max(page, 1), pages)
     start = (page - 1) * PAGE_SIZE
-    note = " (cut at the size limit when saved)" if truncated else ""
+    note = " (parts were cut when it was saved)" if truncated else ""
     head = f"ticket {number} from {opener}, page {page} of {pages}{note}"
     await ctx.reply_ephemeral(f"{head}\n{body[start:start + PAGE_SIZE] or '(empty)'}")
 
@@ -260,8 +264,8 @@ async def close_ticket(interaction):
         return
     number = found[0]
     try:
-        messages = await fetch_history(interaction.channel_id)
-        body, truncated = ticketdb.build_transcript(messages, MAX_TRANSCRIPT)
+        messages, older_missing = await fetch_history(interaction.channel_id)
+        body, truncated = ticketdb.build_transcript(messages, MAX_TRANSCRIPT, older_missing=older_missing)
         await bot.store.run(ticketdb.finish_close, number, interaction.user_id, body, truncated)
     except ApiError as err:
         await bot.store.run(ticketdb.abort_close, number)
@@ -285,6 +289,7 @@ async def delete_closed_channel(interaction):
 
 
 async def fetch_history(channel_id):
+    """The newest messages, and True when older ones were left unread."""
     collected = []
     before = None
     for _ in range(MAX_HISTORY_PAGES):
@@ -292,9 +297,9 @@ async def fetch_history(channel_id):
         page = await bot.client.call("GET", f"/channels/{channel_id}/messages", params=params)
         collected.extend(page)
         if len(page) < HISTORY_PAGE:
-            break
+            return collected, False
         before = min(m["seq"] for m in page)
-    return collected
+    return collected, True
 
 
 if __name__ == "__main__":

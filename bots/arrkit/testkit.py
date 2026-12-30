@@ -16,14 +16,16 @@ class FakeApi:
 
     def __init__(self, **routes):
         self.calls = []
+        self.headers = []  # per call, in step with `calls`
         self.routes = routes
         self.fail_with = None
         self.refuse_posts = None
         self.post_result = {"id": 99}
         self.fallback = None
 
-    async def __call__(self, method, path, params=None, body=None):
+    async def __call__(self, method, path, params=None, body=None, headers=None):
         self.calls.append((method, path, params, body))
+        self.headers.append(headers)
         if self.fail_with:
             raise self.fail_with
         if method == "POST":

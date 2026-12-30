@@ -3,7 +3,9 @@
 See README.md; this is the entry point and the status loop, pelican_core.py and pelican_panel.py hold the rest."""
 
 import asyncio
+import logging
 import uuid
+from datetime import datetime, timezone
 
 from slimbots import ApiError, Bot, KeyValueTable, Run, RunError
 from slimbots.bot import env_cursor_path
@@ -17,6 +19,7 @@ LIST_COOLDOWN_SECONDS = 10
 POWER_COOLDOWN_SECONDS = 15
 
 STATE = KeyValueTable("state")
+log = logging.getLogger("pelican")
 
 
 def init_db(conn):
@@ -30,6 +33,7 @@ bot = Bot(
 )
 core.configure(bot)
 _last_status_text = None
+_down_since = None
 
 
 async def snapshot(servers):
@@ -64,8 +68,18 @@ async def resolve(ctx, query):
     return matches[0]
 
 
+async def may_list(ctx):
+    """A connector's members read the servers with `/servers` and the panel; the typed commands there are for control."""
+    if not bot.connector or core.may_control(ctx.author):
+        return True
+    await ctx.reply("use `/servers` or the Game servers panel to see the servers here.")
+    return False
+
+
 @bot.command(name="servers", help="List game servers with state, CPU and RAM", cooldown=LIST_COOLDOWN_SECONDS)
 async def servers_cmd(ctx):
+    if not await may_list(ctx):
+        return
     try:
         servers = await core.list_servers()
         rows = await snapshot(servers)
@@ -101,6 +115,8 @@ async def server_panel_run(run: Run):
 
 @bot.command(name="server", help="Show one game server in detail", usage="<name>", cooldown=LIST_COOLDOWN_SECONDS)
 async def server_cmd(ctx, name: str):
+    if not await may_list(ctx):
+        return
     server = await resolve(ctx, name)
     if server is None:
         return
@@ -208,8 +224,19 @@ def _remember(conn, key, value):
 
 @bot.every(lambda: core.PELICAN_STATUS_INTERVAL, name="pelican-status", fatal=(core.PelicanAuthError,), enabled=lambda: bool(core.PELICAN_STATUS_CHANNEL))
 async def status_once():
-    servers = await core.list_servers()
-    await publish_status(status_text(await snapshot(servers)))
+    global _down_since
+    try:
+        text = status_text(await snapshot(await core.list_servers()))
+    except core.PelicanAuthError:
+        raise
+    except core.PelicanError as err:
+        if _down_since is None:
+            _down_since = datetime.now(timezone.utc)
+            log.warning("no server states for the status message: %s", err)
+        text = f"**Game servers**\nthe panel has not answered since {_down_since:%H:%M} UTC."
+    else:
+        _down_since = None
+    await publish_status(text)
 
 
 if __name__ == "__main__":

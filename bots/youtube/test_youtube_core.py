@@ -5,7 +5,7 @@ import asyncio
 
 import youtube_core
 from slimbots.testing import run_module_tests
-from slimbots.web import ServiceAuthError, WebResponse
+from slimbots.web import ServiceAuthError, ServiceHTTPError, WebResponse
 
 
 def test_every_link_shape_gives_the_id_and_start():
@@ -88,6 +88,18 @@ def test_a_refused_api_key_logs_once_and_falls_back_to_oembed():
             video = asyncio.run(lookup.video("jNQXAC9IVRw"))
             assert (video.title, video.duration_seconds) == ("A Clip", 19)
     assert service.data_api_calls == 3
+    assert len(records) == 1 and "YOUTUBE_API_KEY" in records[0]
+
+
+def test_a_key_google_calls_invalid_falls_back_to_oembed_too():
+    class BadKeyService(FakeService):
+        async def get(self, url, **_kwargs):
+            raise ServiceHTTPError("youtube answered HTTP 400", 400)
+
+    lookup = youtube_core.Lookup(user_agent="t", api_key="mistyped", service=BadKeyService(page='<meta itemprop="duration" content="PT19S">'))
+    with _captured_warnings() as records:
+        video = asyncio.run(lookup.video("jNQXAC9IVRw"))
+    assert (video.title, video.duration_seconds) == ("A Clip", 19)
     assert len(records) == 1 and "YOUTUBE_API_KEY" in records[0]
 
 

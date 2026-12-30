@@ -5,6 +5,10 @@ import time
 from datetime import datetime, timezone
 
 
+MIDDLE_CUT = "\n[... the middle was cut here, at the size limit ...]\n"
+OLDER_MISSING = "[older messages were not copied]"
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS tickets ("
@@ -134,12 +138,21 @@ def format_line(message):
     stamp = datetime.fromtimestamp((message.get("created_at") or 0) / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     who = message.get("author_display_name") or "deleted user"
     content = (message.get("content") or "").replace("\r", "").replace("\n", "\n    ")
+    files = len(message.get("attachments") or ())
+    if files:
+        content = f"{content} [{files} attachment{'s' if files > 1 else ''}]".lstrip()
     return f"[{stamp} UTC] {who}: {content}"
 
 
-def build_transcript(messages, max_chars):
-    """Oldest first, plain text; the text and whether `max_chars` cut it short."""
-    text = "\n".join(format_line(m) for m in sorted(messages, key=lambda m: m.get("seq") or 0))
+def build_transcript(messages, max_chars, *, older_missing=False):
+    """Oldest first, plain text; the text and whether anything is missing from it.
+    Over `max_chars` the middle goes: the question is at the beginning and the answer at the end."""
+    lines = [format_line(m) for m in sorted(messages, key=lambda m: m.get("seq") or 0)]
+    if older_missing:
+        lines.insert(0, OLDER_MISSING)
+    text = "\n".join(lines)
     if len(text) <= max_chars:
-        return text, False
-    return text[:max_chars], True
+        return text, older_missing
+    room = max(max_chars - len(MIDDLE_CUT), 0)
+    head, tail = room // 2, room - room // 2
+    return (text[:head] + MIDDLE_CUT + text[len(text) - tail:])[:max_chars], True

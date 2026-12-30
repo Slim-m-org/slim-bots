@@ -4,9 +4,12 @@ import secrets
 import time
 
 from slimbots import Member, style
+from slimbots.limits import Cooldown
 from slimbots.text import format_duration
 
 import casino_core
+
+give_ping = Cooldown(60)  # one ping a minute for each sender and receiver, however many gifts
 
 
 def _txn_daily(conn, request_id, user_id):
@@ -47,7 +50,7 @@ def _txn_flip(conn, request_id, user_id, amount_spec, guess):
     amount = casino_core.resolve_amount(conn, user_id, amount_spec)
     if amount < 1:
         conn.execute("ROLLBACK")
-        return {"error": "you have no chips to flip - `!daily` first"}
+        return {"error": "you have no chips to flip - `{p}daily` first"}
     if amount > casino_core.MAX_AMOUNT:
         conn.execute("ROLLBACK")
         return {"error": f"keep a single flip under {casino_core.MAX_AMOUNT} chips"}
@@ -81,21 +84,20 @@ def setup(bot):
         if result is None:
             return
         if "error" in result:
-            await ctx.reply(result["error"])
+            await ctx.reply(result["error"].format(p=bot.prefix))
             return
         await ctx.reply(f"claimed {casino_core.DAILY_AMOUNT} chips. balance: {result['balance']}")
 
     @bot.command(aliases=["top"], help="Top 10 balances")
     async def leaderboard(ctx):
         rows = await bot.store.run(_fetch_leaderboard)
-        if not rows:
-            await ctx.reply("nobody has any chips yet - `!daily` to start")
+        found = [(await bot.space.find_member(user_id), bal) for user_id, bal in rows]
+        ranked = [(member, bal) for member, bal in found if member is not None]
+        if not ranked:
+            await ctx.reply(f"nobody has any chips yet - `{bot.prefix}daily` to start")
             return
         lines = ["chip leaderboard:"]
-        for i, (user_id, bal) in enumerate(rows, 1):
-            member = bot.space.members.get(user_id)
-            name = member.display_name if member else user_id[:8]
-            lines.append(f"{i}. {name} - {bal}")
+        lines += [f"{i}. {member.display_name} - {bal}" for i, (member, bal) in enumerate(ranked, 1)]
         await ctx.reply("\n".join(lines))
 
     @bot.command(help="Send chips to someone", usage="<amount> <username>")
@@ -116,9 +118,11 @@ def setup(bot):
         if result is None:
             return
         if "error" in result:
-            await ctx.reply(result["error"])
+            await ctx.reply(result["error"].format(p=bot.prefix))
             return
-        await ctx.reply(f"sent {amount} chips to @{member.username}. your balance: {result['balance']}", mentions=[member.mention()])
+        pings = [] if give_ping.check((ctx.author.id, member.id)) else [member.mention()]
+        name = f"@{member.username}" if pings else member.username
+        await ctx.reply(f"sent {amount} chips to {name}. your balance: {result['balance']}", mentions=pings)
 
     @bot.command(help="Coinflip, about a 5% house edge", usage="<amount|all> <heads|tails>")
     async def flip(ctx, amount_spec: str, guess: str):
@@ -128,7 +132,7 @@ def setup(bot):
         if result is None:
             return
         if "error" in result:
-            await ctx.reply(result["error"])
+            await ctx.reply(result["error"].format(p=bot.prefix))
             return
         landed, amount, payout, bal = result["landed"], result["amount"], result["payout"], result["balance"]
         if payout:

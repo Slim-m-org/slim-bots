@@ -57,8 +57,8 @@ def permission_problem(permissions):
     return None
 
 
-async def api(method, path, params=None, body=None):
-    return await SERVICE.call(method, path, params, body)
+async def api(method, path, params=None, body=None, headers=None):
+    return await SERVICE.call(method, path, params, body, headers)
 
 
 def is_announced(conn, key):
@@ -91,6 +91,7 @@ def set_link(conn, slimm_user_id, seerr_user_id, seerr_name):
 
 
 def remove_link(conn, slimm_user_id):
+    """True when the member had a link to drop."""
     removed = conn.execute("DELETE FROM user_links WHERE slimm_user_id = ?", (slimm_user_id,)).rowcount
     conn.commit()
     return removed > 0
@@ -221,13 +222,13 @@ def result_title(item):
 
 
 async def create_request(item, user_id):
-    """Files a request for a search result as `user_id`, all seasons for a show."""
+    """Files a request for a search result as `user_id`, all seasons for a show.
+    The call is made as that user, so Seerr's own rules for them apply."""
     body = {"mediaType": item["mediaType"], "mediaId": item["id"]}
     if item["mediaType"] == "tv":
         body["seasons"] = "all"
-    if user_id is not None:
-        body["userId"] = user_id
-    return await api("POST", "/request", body=body)
+    headers = {"x-api-user": str(user_id)} if user_id is not None else None
+    return await api("POST", "/request", body=body, headers=headers)
 
 
 async def set_request_state(request_id, action):

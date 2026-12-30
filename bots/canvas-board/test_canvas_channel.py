@@ -7,6 +7,7 @@ import bot as board
 from slimbots.models import Channel
 from slimbots.space import Space
 from slimbots.testing import FakeAsyncClient, run_module_tests
+from test_bot import setup as connected_setup
 
 
 def voice_channel(channel_id, name):
@@ -114,6 +115,29 @@ def test_a_voice_channel_is_accepted_with_the_canvas_on_or_the_flags_absent():
 def test_a_voice_channel_with_the_canvas_off_is_refused_naming_the_setting():
     setup(channels=[kinded("voice", canvas_enabled=False, voice_enabled=True)], watched_channel_ids={"c1"}, canvas_channel_setting="c1")
     expect_runtime_error("The canvas is off in design; turn it on in that channel's settings.")
+
+
+def test_a_canvas_that_is_off_or_gone_keeps_the_bot_up_and_is_picked_up_again():
+    off = kinded("voice", canvas_enabled=False, voice_enabled=True)
+    for channels in ([off], []):
+        client = connected_setup()
+        board.CANVAS_CHANNEL = "c1"
+        board.bot.space.channels = {c.id: c for c in channels}
+        client.respond("GET", "/channels/c1/canvas/objects", {"objects": [], "has_more": False})
+        board.bot._fatal_error = None
+        board.canvas = None
+
+        async def run():
+            await board.bot._dispatch_event("on_connect")
+            await asyncio.gather(*board.bot._background_tasks, return_exceptions=True)
+            await board.bot.process_message({"id": "m1", "author_id": "u1", "channel_id": "c1", "content": "!board"})
+            assert "not available" in client.sent[-1]["content"], client.sent
+            board.bot.space.channels = {"c1": kinded("voice", canvas_enabled=True, voice_enabled=True)}
+            await board.bot._dispatch_event("on_channel_updated", None)
+
+        asyncio.run(run())
+        assert board.bot._fatal_error is None
+        assert board.canvas is not None and board.canvas.channel_id == "c1"
 
 
 def test_a_thread_and_an_unknown_kind_are_refused():

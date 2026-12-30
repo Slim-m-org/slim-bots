@@ -20,6 +20,11 @@ bot.load_extension("seerr_cog")
 bot.button(prefix=approvals.ID_PREFIX)(approvals.on_decision_press)
 
 
+@bot.event
+async def on_member_deleted(frame):
+    await bot.store.run(seerr_core.remove_link, frame["user_id"])
+
+
 async def send_post(post):
     assert bot.client is not None, "send_post runs only once connected"
     text = seerr_core.render_text(post)

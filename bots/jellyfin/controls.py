@@ -6,6 +6,7 @@ import contextlib
 
 from slimbots import ApiError
 from slimbots.voice import VoiceError
+from slimbots.web import ServiceError
 
 import jellyfin_core
 import languages
@@ -77,7 +78,10 @@ async def _next_episode(session):
 
 
 async def _play_next(session):
-    upcoming = session.waiting_next or await _next_episode(session)
+    try:
+        upcoming = session.waiting_next or await _next_episode(session)
+    except ServiceError:
+        return "jellyfin is unavailable right now."
     if upcoming is None:
         return "that was the last episode."
     await session.play_item(upcoming)

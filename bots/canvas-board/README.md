@@ -80,16 +80,17 @@ read the board back), and the three canvas events on the wire
 
 Two things that turned out to matter:
 
-- **A note's text cannot be edited**, ever - only its position can. There is
-  no route for it. `!board move` exists because a position change has one;
-  an `!board edit` command does not, because it would need one that is not
-  there.
+- **There is no `!board edit`.** The server can edit a note's text, but
+  `slimbots` has no call for it yet, so only `move` changes a note in place.
 - **A bulk `canvas.cleared` frame carries no object ids**, on purpose - a
   clear can wipe a channel's whole live ceiling and the broadcast frame is
   bounded. Telling a clear apart from noise requires this bot to have kept
   each of its own notes' `seq` from the moment it placed them, so it can
   compare that against the clear's `before_seq` itself; nothing on the wire
   will do that comparison for it.
+
+While the canvas is turned off or its channel is deleted the bot stays up, says so to `!board`, and picks the board up again when the channel changes back.
+A deleted account's removed notes are forgotten, and its notes still on the canvas lose its name here.
 
 ## Safeguards
 

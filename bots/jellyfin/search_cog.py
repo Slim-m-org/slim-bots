@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 
 from slimbots.limits import require_int, require_len
+from slimbots.web import ServiceError
 
 import accounts
 import jellyfin_core
@@ -17,7 +18,7 @@ async def run_search(ctx, query):
     try:
         user_id = await accounts.user_for(ctx.bot, ctx.author.id)
         items = await jellyfin_core.search_items(query, jellyfin_core.MAX_SEARCH_RESULTS, user_id)
-    except jellyfin_core.JellyfinAuthError:
+    except ServiceError:
         await ctx.reply("jellyfin search is unavailable right now.")
         return
     if not items:
@@ -42,7 +43,7 @@ async def run_recent(ctx, days_text):
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%S.0000000Z")
     try:
         items = await jellyfin_core.items_since(cutoff)
-    except jellyfin_core.JellyfinAuthError:
+    except ServiceError:
         await ctx.reply("jellyfin is unavailable right now.")
         return
     if not items:

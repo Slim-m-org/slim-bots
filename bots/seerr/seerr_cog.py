@@ -4,6 +4,7 @@ from arrkit.guard import UNREACHABLE, Guard
 from slimbots import ApiError
 from slimbots.chooser import Chooser, Pick
 from slimbots.limits import require_len
+from slimbots.web import ServiceUnreachable
 
 import approvals
 import seerr_core as core
@@ -18,6 +19,8 @@ async def _tell(ctx, text, fallback):
     try:
         await ctx.reply_ephemeral(text)
     except ApiError as err:
+        if err.status == 404 and err.reason == "message not found":
+            return  # the member deleted their command, so there is nobody to answer privately
         if err.status not in (404, 405):
             raise
         await ctx.reply(fallback)
@@ -64,8 +67,12 @@ async def _file_request(bot, slimm_user_id, item):
         return "you are not linked to a seerr user any more - ask a member who can approve requests to link you."
     try:
         await core.create_request(item, user_id)
-    except core.AuthError:
+    except core.AuthError as err:
+        if err.status == 403:
+            return f"seerr refused **{core.result_title(item)}**: your seerr account may not request this, or has no requests left."
         return "seerr rejected the bot's api key - an admin needs to fix it."
+    except ServiceUnreachable:
+        return f"could not request **{core.result_title(item)}**: seerr is unavailable right now."
     except UNREACHABLE:
         return f"could not request **{core.result_title(item)}**: seerr did not accept it (it may already be requested)."
     return f"requested **{core.result_title(item)}**."

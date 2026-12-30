@@ -2,6 +2,7 @@
 """Tests against FakeAsyncClient, no server needed; run directly: python3 test_bot.py."""
 
 import asyncio
+import contextlib
 
 import bot as tickets
 import ticketdb
@@ -238,9 +239,45 @@ def test_a_closed_member_can_open_a_new_ticket():
     assert client.sent[-1]["channel_id"] == "t-2"
 
 
-def test_the_transcript_is_cut_at_the_configured_size():
-    text, truncated = ticketdb.build_transcript(history(("Sam", "x" * 500)), 100)
-    assert truncated and len(text) == 100
+def test_a_transcript_over_the_size_keeps_its_beginning_and_its_end():
+    messages = history(("Sam", "it is broken"), *[("Sam", "x" * 100)] * 20, ("Kai", "restart the router"))
+    text, truncated = ticketdb.build_transcript(messages, 600)
+    assert truncated and len(text) <= 600
+    assert "it is broken" in text and text.endswith("restart the router") and "cut here" in text
+
+
+def test_attachments_are_named_in_the_transcript():
+    messages = history(("Sam", ""), ("Kai", "like this"))
+    messages[0]["attachments"] = [{"id": "a1"}]
+    messages[1]["attachments"] = [{"id": "a2"}, {"id": "a3"}]
+    text, _ = ticketdb.build_transcript(messages, 1000)
+    first, second = text.split("\n")
+    assert first.endswith("Sam: [1 attachment]") and second.endswith("Kai: like this [2 attachments]")
+
+
+def test_a_history_longer_than_the_bot_reads_is_marked_as_cut():
+    client = setup()
+    open_one(client)
+    client.respond("GET", "/channels/t-1/messages", history(*[("Sam", "hi")] * tickets.HISTORY_PAGE))
+    saved, tickets.MAX_HISTORY_PAGES = tickets.MAX_HISTORY_PAGES, 2
+    try:
+        press("ticket:close", "s-1", "t-1")
+    finally:
+        tickets.MAX_HISTORY_PAGES = saved
+    body, truncated = rows_of("SELECT body, truncated FROM transcripts")[0]
+    assert truncated == 1 and body.startswith("[older messages were not copied]")
+
+
+def test_a_manage_server_member_may_press_claim_when_the_bot_cannot_read_roles():
+    client = setup()
+    open_one(client)
+    client.respond("GET", "/roles", ApiError(403, {"error": "missing permission"}))
+    with contextlib.suppress(ApiError):
+        asyncio.run(tickets.bot.space.refresh_roles())
+    client.respond("GET", "/members/u-2/permissions", {"permissions": Permissions.MANAGE_SERVER})
+    tickets.STAFF_ROLE = ""
+    press("ticket:claim", "u-2", "t-1")
+    assert rows_of("SELECT claimed_by FROM tickets") == [("u-2",)]
 
 
 def test_transcript_lookup_is_staff_only_paged_and_private():
