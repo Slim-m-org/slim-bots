@@ -1,6 +1,5 @@
 """Parsing `"movie night" fri 8pm` into a title and a start time; pure, so tests pin the clock."""
 
-import shlex
 from datetime import datetime, time, timedelta
 
 from slimbots.text import escape_mentions
@@ -8,6 +7,8 @@ from slimbots.text import escape_mentions
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 MAX_DAYS_AHEAD = 60
 MAX_TITLE = 80
+# Straight and curly double quotes, and a pair of single ones: a phone writes the curly kind.
+QUOTE_PAIRS = (('"\u201c\u201d\u201e', '"\u201c\u201d'), ("'", "'"))
 
 
 def parse_time(token):
@@ -44,15 +45,20 @@ def parse_day(token, today):
         return None
 
 
+def unquoted(title):
+    """`title` without the quotes around it; a quote or apostrophe inside it stays."""
+    for opening, closing in QUOTE_PAIRS:
+        if len(title) > 1 and title[0] in opening and title[-1] in closing:
+            return title[1:-1].strip()
+    return title
+
+
 def parse_event(text, now):
     """(title, start) from `[title] <day> <time>`, `now` being timezone-aware; a ValueError carries a sentence for the member."""
-    try:
-        tokens = shlex.split(text)
-    except ValueError:
-        tokens = text.split()
+    tokens = text.split()
     if len(tokens) < 3:
         raise ValueError('say it like `"movie night" fri 8pm`: a title, a day and a time.')
-    when, day_token, title = parse_time(tokens[-1]), tokens[-2], " ".join(tokens[:-2]).strip()
+    when, day_token, title = parse_time(tokens[-1]), tokens[-2], unquoted(" ".join(tokens[:-2]))
     day = parse_day(day_token, now.date())
     if when is None or day is None:
         raise ValueError("I could not read the day and time; use a weekday, `today`, `tomorrow` or YYYY-MM-DD, then 8pm or 20:00.")
