@@ -3,7 +3,7 @@
 A slim-m bot that turns monitoring webhooks into alerts in a channel, with Acknowledge and Silence buttons.
 It speaks Uptime Kuma, Grafana alerting and Healthchecks.io out of the box, plus a small generic shape anything can post.
 
-Needs `slim-m>=0.13.0`.
+Needs `slim-m>=0.30.0`.
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 It keeps its state in its own sqlite file (`SLIMM_DB_PATH`, default `uptime-relay.db`).
 The webhook listener is a few dozen lines of `asyncio`, so there is no web framework to pin.
@@ -55,9 +55,13 @@ Alerts for one service stay in order, so a recovery never overtakes the outage i
 - An at-sign in a service name or a monitor message is escaped, so a webhook cannot ping anyone.
 - Only an operator may press Acknowledge or Silence: a member with Manage Server, or with the role `UPTIME_RELAY_OPERATOR_ROLE` names.
   Anyone else is told so privately, and nothing changes.
+  The bot does not need Manage Roles for this check.
 - Acknowledge records the display name of whoever pressed it on the message and drops its own button.
 - Silence holds new posts for that service for `UPTIME_RELAY_SILENCE_MINUTES`, and says who silenced it until when.
   An alert that is already open keeps updating while silenced, so the channel never shows a stale state.
+  An outage that begins during a silence is posted when the silence ends, if the service is still down then; one that also ends during it is not posted at all.
+- Uptime Kuma's Test button and its certificate warnings are posted as `NOTICE (kuma) - <message>`.
+- An address is shown as scheme, host, port and path only.
 - A service is identified by its source and name, so a Kuma monitor and a Grafana alert with the same name stay separate.
 - A Grafana alert is identified by its fingerprint, so each instance of one rule is its own alert and recovers on its own.
   Its name carries the first of the `instance`, `host`, `hostname`, `pod`, `job` or `service` labels it has, as in `HostDown on 10.0.0.5:9100`.

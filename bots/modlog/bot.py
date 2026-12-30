@@ -23,6 +23,8 @@ GAP_NOTICE_COOLDOWN_SECONDS = 3600
 MAX_GAPS_SHOWN = 10
 # A moderation frame at or below the hello head can still land just after it, so a hole is judged only after this wait.
 MODERATION_SETTLE_SECONDS = 5
+# How often the bot notes that it is still connected, so an outage is timed from the socket's end and not from the last event.
+HEARTBEAT_SECONDS = 10
 MODERATION_FRAMES = frozenset({"member.timeout", "member.removed", "member.restored", "member.role_changed", "role.changed"})
 # Names a moderation post after its frame, so posting a frame twice is the same message.
 POST_NAMESPACE = uuid.UUID("6c1d2f48-93a7-4b05-8e6d-0f5a7c3b9e21")
@@ -57,6 +59,8 @@ def init_db(conn):
         """
     )
     conn.executescript(outbox.SCHEMA)
+    # Earlier versions kept member names here, which nothing reads and which outlived a deleted account.
+    conn.execute("UPDATE events SET text = kind WHERE kind LIKE 'member.%' AND instr(text, '@') > 0")
     conn.commit()
 
 
@@ -68,12 +72,14 @@ _last_roles = {}
 _role_names = {}
 # role_id -> permission bits last read, only while this bot can read the role list.
 _role_bits = {}
-# Wall-clock time this bot last knew for certain it was connected - None until the first successful connect.
+# Monotonic time this bot last knew it was connected, so a wrong wall clock cannot bend an outage; None before the first connect.
 _last_seen_at = None
 # The gap notice that is still the newest post in the channel, as [message_id, notices_so_far, total_downtime].
 _open_gap_notice: "list | None" = None
-# When a gap notice was last posted, for the cooldown.
+# Monotonic time of the last gap notice, for the cooldown.
 _last_notice_at = None
+# The moderation seq as stored before this connection delivered anything.
+_seq_before_connect = None
 
 
 def format_until(until_ms):
@@ -100,7 +106,8 @@ def post_id(frame):
 
 
 async def post(kind, title, fields=(), *, tone="info", description=None, frame=None):
-    """Posts an embed for the event; two different events can produce identical text, so only a frame's own retry is deduplicated."""
+    """Posts an embed for the event; two different events can produce identical text, so only a frame's own retry is deduplicated.
+    The local transcript leaves the member out: it only counts events, and must not keep a deleted account's name."""
     global _open_gap_notice
     _open_gap_notice = None
     embed = style.card(tone, title=title, description=description, timestamp=int(time.time() * 1000))
@@ -108,12 +115,12 @@ async def post(kind, title, fields=(), *, tone="info", description=None, frame=N
         embed.add_field(name, value, inline=True)
     text = render.plain_text(title, fields)
     await bot.client.send(bot.channel, text, message_id=post_id(frame), **style.send_kwargs(embed, text))
-    await bot.store.run(record_event, kind, text)
+    await bot.store.run(record_event, kind, render.plain_text(title, [f for f in fields if f[0] != "Member"]))
 
 
 def note_alive():
     global _last_seen_at
-    _last_seen_at = time.time()
+    _last_seen_at = time.monotonic()
 
 
 def _record_gap(conn, downtime):
@@ -141,6 +148,11 @@ def _store_moderation_seq(conn, seq):
 
 def _store_build(conn, build):
     conn.execute("UPDATE moderation_state SET build = ? WHERE id = 1", (build,))
+    conn.commit()
+
+
+def _restart_moderation_seq(conn, seq):
+    conn.execute("UPDATE moderation_state SET last_seq = ? WHERE id = 1", (seq,))
     conn.commit()
 
 
@@ -184,16 +196,16 @@ async def confirm_moderation_gap(last_seq, head, after_restart):
     received = await bot.store.run(_load_moderation_seq)
     if received >= head:
         return
-    if after_restart:
-        text = "server restarted, events may have been missed"
-    else:
-        text = (
-            "moderation events were missed on an unchanged server build: the moderation cursor is ahead of "
-            "the last event this bot recorded, and nothing can replay them"
-        )
+    cause = "the server version changed" if after_restart else "the server's moderation count is ahead of this log"
+    text = f"{cause}, events may have been missed"
     await bot.store.run(_record_moderation_gap, received, head, text, after_restart)
     await bot.store.run(_store_moderation_seq, head)
     print(f"gap marker: {text} (last seen {last_seq}, server head {head})", flush=True)
+
+
+async def remember_moderation_seq():
+    global _seq_before_connect
+    _seq_before_connect = await bot.store.run(_load_moderation_seq)
 
 
 async def check_moderation_cursor():
@@ -205,6 +217,9 @@ async def check_moderation_cursor():
     build = await current_build()
     if state is None:
         await bot.store.run(_store_moderation_seq, head)
+    elif _seq_before_connect is not None and head < _seq_before_connect:
+        # The server numbers by its clock: going back means that clock was ahead, and keeping the old value would hide every later hole.
+        await bot.store.run(_restart_moderation_seq, head)
     elif head > state[0]:
         after_restart = build is not None and state[1] is not None and build != state[1]
         bot.background(confirm_moderation_gap(state[0], head, after_restart), name="modlog-moderation-gap")
@@ -224,7 +239,7 @@ async def report_reconnect_gap():
     client, channel = bot.client, bot.channel
     if _last_seen_at is None:
         return
-    downtime = int(time.time() - _last_seen_at)
+    downtime = int(time.monotonic() - _last_seen_at)
     if downtime < GAP_RECORD_THRESHOLD_SECONDS:
         return
     await bot.store.run(_record_gap, downtime)
@@ -240,14 +255,14 @@ async def report_reconnect_gap():
         else:
             _open_gap_notice = [message_id, count, total]
             return
-    if _last_notice_at is not None and time.time() - _last_notice_at < GAP_NOTICE_COOLDOWN_SECONDS:
+    if _last_notice_at is not None and time.monotonic() - _last_notice_at < GAP_NOTICE_COOLDOWN_SECONDS:
         return
     text = gap_notice_text(1, downtime)
     message_id = str(uuid.uuid4())
     await client.send(channel, text, message_id=message_id)
     await bot.store.run(record_event, "gap", text)
     _open_gap_notice = [message_id, 1, downtime]
-    _last_notice_at = time.time()
+    _last_notice_at = time.monotonic()
 
 
 async def resolve_member(user_id):
@@ -360,13 +375,16 @@ async def show_gaps(ctx):
         when = datetime.fromtimestamp(reconnected_at, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         lines.append(f"- reconnected {when} after ~{format_duration(downtime, 'compact')} offline")
     if plain_gaps:
-        lines.append(f"the moderation cursor was ahead of this log {plain_gaps} time(s) on an unchanged server build, so events were missed then.")
+        lines.append(
+            f"the server's moderation count was ahead of this log {plain_gaps} time(s) with no new server version. "
+            "A server restart alone does that, so events may or may not have been missed."
+        )
     if restart_gaps:
-        lines.append(f"{restart_gaps} more time(s) it was ahead after the server restarted, so events may have been missed.")
+        lines.append(f"{restart_gaps} more time(s) it was ahead after the server version changed, so events may have been missed.")
     if unposted:
         lines.append(f"{unposted} moderation event(s) could not be posted yet; I keep trying, so check that I can still send messages here.")
     if rows or plain_gaps or restart_gaps:
-        lines.append("moderation events during any of these gaps are permanently missing from this log.")
+        lines.append("this log cannot read back what happened during those times.")
     await ctx.reply("\n".join(lines))
 
 
@@ -393,6 +411,13 @@ async def modlog_cmd(ctx, sub: str):
 async def on_frame(frame):
     note_alive()
     await note_moderation_seq(frame)
+
+
+@bot.every(HEARTBEAT_SECONDS, name="modlog-heartbeat", delay_first=True)
+async def heartbeat():
+    # The library has no public way to ask whether the socket is open.
+    if bot._gateway is not None:
+        note_alive()
 
 
 @bot.event
@@ -499,6 +524,7 @@ async def announce_catchup_capability():
 
 @bot.event
 async def on_connect():
+    await remember_moderation_seq()
     await announce_catchup_capability()
     await report_reconnect_gap()
     note_alive()

@@ -277,6 +277,38 @@ def test_roles_post_puts_a_dismissed_listing_back_under_a_fresh_id():
     assert len(client.sent) == 2 and client.calls[-1][1].endswith(second_id)
 
 
+def test_a_listing_whose_first_post_was_refused_appears_once_the_bot_may_write():
+    client = setup_menu()
+    client.respond("PATCH", f"/channels/c1/messages/{roles.listing_message_id()}", ApiError(404, {"error": "message not found"}))
+    client.respond("POST", "/channels/c1/messages", ApiError(403, {"error": "missing permission"}))
+    for _ in range(2):
+        try:
+            asyncio.run(roles.post_listing())
+        except ApiError as err:
+            assert err.status == 403
+    del client._responses[("POST", "/channels/c1/messages")]
+    asyncio.run(roles.post_listing())
+    assert len({sent["id"] for sent in client.sent}) == 1, "every try uses one id, so a doubtful send cannot post twice"
+    listing_id = client.sent[-1]["id"]
+    client.respond("PATCH", f"/channels/c1/messages/{listing_id}", None)
+    before = len(client.sent)
+    asyncio.run(roles.post_listing())
+    assert len(client.sent) == before and client.calls[-1][:2] == ("PATCH", f"/channels/c1/messages/{listing_id}")
+
+
+def test_a_proxy_404_does_not_dismiss_the_listing():
+    client = setup_menu()
+    first_id = post_first_listing(client)
+    client.respond("PATCH", f"/channels/c1/messages/{first_id}", ApiError(404, "404 page not found"))
+    try:
+        asyncio.run(roles.post_listing())
+    except ApiError:
+        pass
+    client.respond("PATCH", f"/channels/c1/messages/{first_id}", None)
+    asyncio.run(roles.post_listing())
+    assert client.calls[-1][:2] == ("PATCH", f"/channels/c1/messages/{first_id}")
+
+
 def test_roles_post_needs_manage_roles():
     client = setup_menu(manager=False)
     client.respond("GET", "/members/u1/permissions", {"user_id": "u1", "channel_id": "c1", "permissions": int(Permissions.SEND_MESSAGES)})

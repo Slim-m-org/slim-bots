@@ -5,10 +5,11 @@ import time
 
 from slimbots import ApiError, Bot, Duration, Member, Permissions, style
 from slimbots.http import is_forbidden
-from slimbots.text import escape_mentions
+from slimbots.text import escape_mentions, format_duration
 
 MAX_REASON = 300
-MAX_SHOWN = 15
+# The server refuses a longer private answer, so the list shows as many of the latest warns as fit.
+MAX_LIST_LENGTH = 3800
 MAX_RULES = 10
 SECONDS_PER_DAY = 86400
 MAX_TIMEOUT_SECONDS = 28 * SECONDS_PER_DAY
@@ -78,9 +79,15 @@ def clear_warns(conn, user_id):
     return cur.rowcount
 
 
+def forget_member(conn, user_id):
+    """Drops a deleted account's own warns, and its id from the warns it gave."""
+    conn.execute("UPDATE warns SET moderator_id = '' WHERE moderator_id = ?", (user_id,))
+    clear_warns(conn, user_id)
+
+
 @bot.event
 async def on_member_deleted(frame):
-    await bot.store.run(clear_warns, frame["user_id"])
+    await bot.store.run(forget_member, frame["user_id"])
 
 
 def rule_at(conn, warn_count):
@@ -109,14 +116,7 @@ def delete_rule(conn, warn_count):
 def describe_rule(action, seconds):
     if action == "kick":
         return "remove them from the space"
-    return f"time them out for {style_duration(seconds)}"
-
-
-def style_duration(seconds):
-    for unit, size in (("d", SECONDS_PER_DAY), ("h", 3600), ("m", 60)):
-        if seconds % size == 0 and seconds >= size:
-            return f"{seconds // size}{unit}"
-    return f"{seconds}s"
+    return f"time them out for {format_duration(seconds, 'exact')}"
 
 
 def parse_action(tokens):
@@ -244,12 +244,22 @@ async def warns(ctx, member: Member = None):
     if not rows:
         await ctx.reply_ephemeral(f"{target.display_name} has no active warns.", public_fallback=True)
         return
-    lines = [f"{target.display_name} has {len(rows)} active warn{'s' if len(rows) != 1 else ''}:"]
-    for warn_id, _moderator, reason, created in rows[-MAX_SHOWN:]:
-        lines.append(f"- #{warn_id} {time.strftime('%Y-%m-%d', time.gmtime(created))}: {reason}")
-    if len(rows) > MAX_SHOWN:
-        lines.append(f"(the latest {MAX_SHOWN} of {len(rows)})")
-    await ctx.reply_ephemeral("\n".join(lines))
+    await ctx.reply_ephemeral(list_text(target.display_name, rows))
+
+
+def list_text(name, rows):
+    """The member's warns, oldest first; when they do not all fit, the latest ones."""
+    shown, length = [], 0
+    for warn_id, _moderator, reason, created in reversed(rows):
+        line = f"- #{warn_id} {time.strftime('%Y-%m-%d', time.gmtime(created))}: {reason}"
+        length += len(line) + 1
+        if length > MAX_LIST_LENGTH:
+            break
+        shown.append(line)
+    lines = [f"{name} has {len(rows)} active warn{'s' if len(rows) != 1 else ''}:", *reversed(shown)]
+    if len(shown) < len(rows):
+        lines.append(f"(the latest {len(shown)} of {len(rows)})")
+    return "\n".join(lines)
 
 
 @bot.command(name="unwarn", help="Remove one warn by its number, or all of a member's with `clear @member`", usage="<number> | clear <@member>", requires=Permissions.KICK_MEMBERS, requires_message=NEEDS_KICK)
@@ -263,7 +273,7 @@ async def unwarn(ctx, first: str, member: Member = None):
         await write_log(f"{ctx.author.mention()} cleared {removed} warn(s) for {member.mention()}", ctx.author, member)
         await ctx.reply_ephemeral(f"cleared {removed} warn{'s' if removed != 1 else ''} for {member.display_name}.", public_fallback=True)
         return
-    if not first.isdigit():
+    if not (first.isdecimal() and len(first) <= 12):
         await ctx.reply_ephemeral(style.usage_text(f"{bot.prefix}unwarn <number>", f"{bot.prefix}unwarn clear @member"), public_fallback=True)
         return
     owner_id = await bot.store.run(warn_owner, int(first))
@@ -318,7 +328,7 @@ async def warnrule_add(ctx, args: str = ""):
     if action is None:
         p = bot.prefix
         usage = style.usage_text(f"{p}warnrule add 3 timeout 1h", f"{p}warnrule add 5 kick")
-        await ctx.reply_ephemeral(f"{usage} A timeout can be at most {style_duration(MAX_TIMEOUT_SECONDS)}.", public_fallback=True)
+        await ctx.reply_ephemeral(f"{usage} A timeout can be at most {format_duration(MAX_TIMEOUT_SECONDS, 'exact')}.", public_fallback=True)
         return
     if len(await bot.store.run(all_rules)) >= MAX_RULES and await bot.store.run(rule_at, int(tokens[0])) is None:
         await ctx.reply_ephemeral(f"keep it to {MAX_RULES} rules; remove one first.", public_fallback=True)
