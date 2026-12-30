@@ -21,6 +21,10 @@ PERMISSION_LABELS = {
     17: "Run code",
     18: "View moderation history",
     19: "Move members",
+    20: "View transcripts",
+    21: "Use the soundboard",
+    22: "Change own nickname",
+    23: "Read debug logs",
 }
 
 # The client's role palette, in order; a role with no colour takes one derived from its id.

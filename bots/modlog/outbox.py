@@ -26,10 +26,11 @@ def forget(conn, seq):
 
 
 def due(conn, now):
-    """(seq, frame) for every frame whose next attempt is not in the future, oldest first."""
+    """(seq, frame) for every frame whose next attempt is not in the future, oldest first.
+    A last try dated ahead of `now` means the clock was wrong then, so that frame is due too."""
     rows = conn.execute(
-        "SELECT seq, frame FROM unposted WHERE tried_at + ? * (1 << MIN(attempts, ?)) <= ? ORDER BY seq",
-        (RETRY_BASE_SECONDS, MAX_DOUBLINGS, now),
+        "SELECT seq, frame FROM unposted WHERE tried_at + ? * (1 << MIN(attempts, ?)) <= ? OR tried_at > ? ORDER BY seq",
+        (RETRY_BASE_SECONDS, MAX_DOUBLINGS, now, now),
     ).fetchall()
     return [(seq, json.loads(frame)) for seq, frame in rows]
 

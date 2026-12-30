@@ -35,9 +35,8 @@ command traffic - never a substitute for `GET /reports/history`.
 - `!modlog stats` - counts of every event this bot has logged locally, by
   kind, since its database was created. Explicitly labelled as this bot's
   own transcript, not an audit trail.
-- `!modlog gaps` - the last several reconnect gaps this bot noticed, each a
-  permanent hole in the log rather than something a later event fills in.
-  It also says how many times the server's moderation cursor was ahead of this log.
+- `!modlog gaps` - the last several reconnect gaps this bot noticed.
+  It also says how many times the server's moderation count was ahead of this log.
 - `!modlog permissions` - what View moderation history would add, on demand.
 
 ## What this proves about permissions
@@ -83,34 +82,15 @@ showing what a permission-poor bot can and cannot do, not asking for more.
   either, the post still names the role and what else changed, and leaves
   the permissions line out.
 
-## The gap that cannot be closed - now visible, not just documented
+## The gap that cannot be closed - visible, not just documented
 
-None of these five events carry a `seq`, so there is no cursor to persist
-and no `/sync` scope that could ever replay one. A moderation action during
-a dropped socket is gone from the log for good - `GET /reports/history`,
-gated behind `MANAGE_MESSAGES`, is the only route that could ever answer
-"what happened while I was gone."
+No route lets this bot read back a moderation event it was not connected for, unless it holds View moderation history or Manage messages.
+On every reconnect (never the first connect, which is not a gap) it records how long it was away for `!modlog gaps`,
+and posts it in the log only when that was at least five minutes, as one plain line, at most once an hour.
+Back-to-back notices with no other log line between them are merged by editing the earlier one.
+The time is counted from the end of the connection, give or take ten seconds, not from the last event, and on a clock that only runs forward.
 
-What changed: this bot used to note that fact once, to its own stdout, at
-startup. Now, on every reconnect after a previous successful connection
-(never the very first connect, which is not a gap), it records the downtime
-for `!modlog gaps` to answer later, and posts it in the log only when it was
-at least five minutes, as one plain line, at most once an hour. Back-to-back
-notices with no other log line between them are merged by editing the earlier one. The downtime estimate runs from the last frame this bot actually saw
-(via the framework's `on_frame`, which fires for any frame at all, not just
-the five watched types) to the moment the new connection is confirmed live -
-a decent estimate, never exact, since nothing on the wire says precisely
-when the drop happened.
-
-This is different from `bots/reminders/`'s reconnect story. There, a
-dropped socket is invisible to the *bot* precisely because `seq` and
-`/sync` make it invisible - the feature never notices. Here it is invisible
-to the bot too, but there is no later event that could ever fill the hole
-in. A moderation log built on these events is a live feed with a silent,
-permanent gap on every reconnect, not an eventually-consistent one. A
-deployment that needs a true audit trail should read
-`GET /reports/history` with a moderator's own credential, not trust a
-bot's transcript of what it happened to be connected for.
+A deployment that needs a true audit trail should read `GET /reports/history` with a moderator's own credential.
 
 ## A found edge case: logging your own timeout
 
@@ -152,12 +132,7 @@ decision 0028, not something to route around here.
 - **Say why.** A timeout or removal's reason lives in
   `moderation_audit_log`, reachable only via `GET /reports/history`
   (`MANAGE_MESSAGES`). This bot logs who and when, never why.
-- **Distinguish a role create from a rename from a permission edit from a
-  delete.** `role.changed` fires for all four and says only the id. Naming
-  which one happened would need `GET /roles` (`MANAGE_ROLES`) plus a
-  before/after diff, and this bot does not hold that permission on purpose.
-- **Persist the name and role-name caches.** Only `events`, `gaps`, `unposted` and the moderation cursor tables live
-  in `SLIMM_DB_PATH`; the in-memory lookups are cheap to rebuild from the
+- **Persist the name and role-name caches.** The database holds event kinds and times, role names, gaps and unposted frames, never a member's name; the in-memory lookups are cheap to rebuild from the
   next few events and simply start cold again after a restart.
 - **Watch more than these five events.** Reactions, threads, polls, pins,
   and canvas activity all have their own event types and are out of scope
@@ -166,14 +141,12 @@ decision 0028, not something to route around here.
 ## Moderation cursor
 
 The five moderation frames carry a deployment-wide `seq`, and the server's `hello` carries the current head as `moderation_seq`.
-This bot persists the largest `seq` it has seen, and on every connect compares it with the head (`bot.moderation_head`, needs `slim-m>=0.9.2`).
+This bot persists the largest `seq` it has seen, and on every connect compares it with the head (`bot.moderation_head`).
 The first connect only seeds it.
-A head still ahead of everything received after a short wait is logged as a gap marker in the transcript and the bot's stdout, and counted by `!modlog gaps`.
-The cursor is clock-seeded, so the first reconnect after a server restart always reads as a possible gap, which is the safe direction.
-To keep that apart from a real hole, the bot also reads `/version` on each connect and remembers a build fingerprint (the release version, its capability list and the `build_id` git sha when the server sends one).
-A gap where the fingerprint changed is recorded as "server restarted, events may have been missed"; one on an unchanged fingerprint is a plain gap, and `!modlog gaps` counts them separately.
-A server too old to send `build_id` falls back to version and capabilities, where two deploys of `main` look identical and still read as plain gaps.
-The first connect seeds the seq and the fingerprint and records nothing.
+A head still ahead of everything received after a short wait is noted in the transcript and the bot's output, and counted by `!modlog gaps`.
+The number is taken from the server's clock, so a plain server restart can look the same as a real hole, and the bot only ever says that events may have been missed.
+A head lower than what the bot had stored means that clock went back; the bot takes the lower number over, so that later holes are still seen.
+It also reads `/version` on each connect and remembers a fingerprint (release version, capability list and `build_id`), and counts the gaps after a changed fingerprint separately.
 
 ## An entry that cannot be posted is kept and retried
 
@@ -185,7 +158,7 @@ A post goes out under an id made from the frame (its type, seq, member and role)
 
 ## Output
 
-Every log line's `content` is still the plain-text sentence a reader can
+Every post's `content` is still the plain-text sentence a reader can
 skim; a real `Embed` (footer only, naming the event kind, e.g.
 `member.removed`) rides alongside it, for a client that wants to group or
 filter the feed by kind without parsing the sentence. See
