@@ -2,12 +2,12 @@
 """The per-command log line, the public ack, the logged exception and the time cap; run directly: python3 test_runs.py."""
 
 import asyncio
-import contextlib
 import io
 import json
 import os
 import sys
 import time
+import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -21,10 +21,9 @@ from slimbots.testing import run_module_tests  # noqa: E402
 
 
 def lines_for(rig, text, **kw):
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
+    with unittest.TestCase().assertLogs("draw", "INFO") as seen:
         rig.say(text, **kw)
-    return [line for line in out.getvalue().splitlines() if line.startswith("draw ")]
+    return seen.output
 
 
 def rig_with(planner):
@@ -38,7 +37,7 @@ def test_a_drawing_logs_one_line_with_command_channel_outcome_and_stages_and_not
     rig = rig_with(FakePlanner())
     long_prompt = "a cat " + "x" * 100
     (line,) = lines_for(rig, f"!draw {long_prompt}")
-    assert line.startswith("draw command=draw channel=c-voice outcome=\"drew 3\"")
+    assert line.startswith("INFO:draw:command=draw channel=c-voice outcome=\"drew 3\"")
     for stage in ("canvas=", "model=", "place=", "total="):
         assert stage in line
     assert "a cat" not in line and "xxx" not in line
@@ -162,7 +161,7 @@ def test_an_unexpected_exception_is_logged_with_a_traceback_and_the_invoker_is_t
         lines = lines_for(rig, "!draw a cat")
     finally:
         draw.place_all = original
-    assert any("traceback" in line and "RuntimeError: kaboom" in line for line in lines) or any("RuntimeError" in line for line in lines)
+    assert "Traceback" in lines[0] and "RuntimeError: kaboom" in lines[0]
     assert 'outcome="error RuntimeError"' in lines[-1]
     assert "something went wrong drawing that (RuntimeError)" in rig.client.ephemerals[-1]["content"]
     assert "c-voice" not in draw.busy
@@ -191,13 +190,14 @@ def test_the_ack_defuses_mentions():
 
 
 def test_the_log_line_is_emitted_once():
-    out = []
-    log = runlog.RunLog("draw", "c1", emit=lambda text, flush=False: out.append(text))
-    with log.stage("model"):
-        pass
-    log.done("drew 5")
-    log.done("later")
-    assert len(out) == 1 and "model=" in out[0]
+    log = runlog.RunLog("draw", "c1")
+    with unittest.TestCase().assertLogs("draw", "INFO") as seen:
+        with log.stage("model"):
+            pass
+        log.done("drew 5")
+        log.done("later")
+    (line,) = seen.output
+    assert "model=" in line
 
 
 def test_the_time_cap_places_what_the_model_has_and_stops_asking():

@@ -424,7 +424,7 @@ def test_a_404_that_is_not_the_servers_own_does_not_place_a_second_tile():
 
     async def proxy(method, path, body=None, **kw):
         if path.endswith("/canvas/ops"):
-            raise ApiError(404, {"error": "not found"})
+            raise ApiError(404, "not found")
         return await original(method, path, body, **kw)
 
     rig.client.call = proxy

@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 
 from slimbots import ApiError, Bot, style
-from slimbots.http import is_forbidden, is_token_revoked
+from slimbots.http import is_forbidden, is_not_found, is_token_revoked
 from slimbots.text import format_duration
 
 import outbox
@@ -64,7 +64,7 @@ def init_db(conn):
     conn.commit()
 
 
-bot = Bot(prefix="!", require_channels=True, default_data_path="modlog.db", store_migrate=init_db, ordered_events=True)
+bot = Bot(prefix="!", one_channel=True, default_data_path="modlog.db", store_migrate=init_db, ordered_events=True)
 
 # user_id -> set of role_ids last observed, used to infer a member.role_changed event's direction.
 _last_roles = {}
@@ -200,7 +200,7 @@ async def confirm_moderation_gap(last_seq, head, after_restart):
     text = f"{cause}, events may have been missed"
     await bot.store.run(_record_moderation_gap, received, head, text, after_restart)
     await bot.store.run(_store_moderation_seq, head)
-    print(f"gap marker: {text} (last seen {last_seq}, server head {head})", flush=True)
+    bot.log.warning("%s (last seen %s, server head %s)", text, last_seq, head)
 
 
 async def remember_moderation_seq():
@@ -270,7 +270,7 @@ async def resolve_member(user_id):
     try:
         member = await bot.space.fetch_member(user_id)
     except ApiError as err:
-        if err.status == 404:
+        if is_not_found(err):
             return None
         raise
     for role_id, name in zip(member.role_ids, member.roles):
@@ -415,8 +415,7 @@ async def on_frame(frame):
 
 @bot.every(HEARTBEAT_SECONDS, name="modlog-heartbeat", delay_first=True)
 async def heartbeat():
-    # The library has no public way to ask whether the socket is open.
-    if bot._gateway is not None:
+    if bot.connected:
         note_alive()
 
 
@@ -454,7 +453,7 @@ async def retry_unposted():
         except Exception as err:
             if is_token_revoked(err):
                 raise
-            print(f"could not post moderation event {seq} yet ({type(err).__name__}); trying again later", flush=True)
+            bot.log.warning("could not post moderation event %s yet, trying again later: %s", seq, type(err).__name__)
 
 
 @moderation_event("member.timeout")
@@ -511,15 +510,11 @@ async def announce_catchup_capability():
     """Proves, out loud, whether this bot could ever backfill a reconnect gap - rather than silently having no opinion."""
     try:
         await bot.client.call("GET", "/reports/history?limit=1")
-        print("catch-up available: /reports/history is readable", flush=True)
+        bot.log.info("catch-up available: /reports/history is readable")
     except ApiError as err:
         if not is_forbidden(err):
             raise
-        print(
-            "no catch-up available: /reports/history needs MANAGE_MESSAGES, which this bot does not hold - "
-            "a reconnect gap in the moderation log is permanent",
-            flush=True,
-        )
+        bot.log.info("no catch-up: /reports/history needs MANAGE_MESSAGES, which this bot does not hold, so what happens while it is away stays unrecorded")
 
 
 @bot.event

@@ -136,7 +136,7 @@ async def write_log(text, *members):
     try:
         await bot.client.send(LOG_CHANNEL, text, mentions=[member.mention() for member in members])
     except ApiError as err:
-        print(f"warns: the log channel refused a post (http {err.status})")
+        bot.log.warning("could not post in the log channel: %s", err)
 
 
 async def escalate(member, count, rule):

@@ -43,7 +43,7 @@ Only the standard library is used (asyncio sockets); no dependency was added.
 | `GAMESTATUS_SERVERS` | none | Comma-separated `name=kind:host:port` entries, added to the stored list at start. |
 | `GAMESTATUS_CHANNELS` | none | Channel ids that get a live status message. `!gameserver board` adds more. |
 | `GAMESTATUS_INTERVAL` | `60` | Seconds between polls. |
-| `GAMESTATUS_MIN_INTERVAL` | `15` | The floor `GAMESTATUS_INTERVAL` is clamped to, never below 5. |
+| `GAMESTATUS_MIN_INTERVAL` | `15` | The floor `GAMESTATUS_INTERVAL` is raised to, at least 5. |
 | `GAMESTATUS_TIMEOUT` | `5` | Seconds each query may take before the server counts as down. |
 | `SLIMM_DB_PATH` | `game-status.db` | Where the server list and status message ids are kept. |
 

@@ -2,7 +2,7 @@
 
 import asyncio
 import contextlib
-import sys
+import logging
 
 from slimbots.web import ServiceError, ServiceUnreachable
 
@@ -11,6 +11,8 @@ import music_core
 RECONNECTS = 5  # drops in a row that delivered nothing before a live stream is given up on
 RECONNECT_DELAY_SECONDS = 2
 RAW_AUDIO = {"accept-encoding": "identity"}
+
+log = logging.getLogger("music")
 
 
 class _Dropped(Exception):
@@ -50,13 +52,13 @@ async def feed(url, stdin):
             except _Dropped as dropped:
                 barren = 0 if dropped.carried else barren + 1
                 if barren > RECONNECTS:
-                    print("music stream feed gave up on a stream that keeps dropping", file=sys.stderr)
+                    log.warning("gave up on a stream that keeps dropping")
                     return
                 await asyncio.sleep(RECONNECT_DELAY_SECONDS)
     except (BrokenPipeError, ConnectionResetError):
         pass  # ffmpeg is already gone, from a skip or a stop
     except Exception as err:
-        print(f"music stream feed ended: {type(err).__name__}: {err}", file=sys.stderr)
+        log.warning("a stream ended: %s: %s", type(err).__name__, err)
     finally:
         with contextlib.suppress(Exception):
             stdin.close()

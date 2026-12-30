@@ -28,9 +28,9 @@ bot = Bot(prefix="!", default_data_path="cs2.db", store_migrate=init_db)
 STEAM_API_KEY = bot.setting("STEAM_API_KEY")
 ANNOUNCE_CHANNEL = bot.setting("CS2_CHANNEL")
 LFG_ROLE = bot.setting("CS2_ROLE")
-LFG_MIN = max(bot.setting("CS2_LFG_MIN", 3, type=int), 1)
+LFG_MIN = bot.setting("CS2_LFG_MIN", 3, type=int, minimum=1)
 SERVER = bot.setting("CS2_SERVER")
-POLL_SECONDS = max(bot.setting("CS2_POLL", 90, type=int), 60)
+POLL_SECONDS = bot.setting("CS2_POLL", 90, type=int, minimum=60)
 
 get = steam.http_get
 query_server = steam.query_server
@@ -280,9 +280,7 @@ async def poll():
     try:
         await announce(players, await summaries(players))
     except steam.SteamError as err:
-        print(f"cs2: Steam poll failed: {err}")
-    except ApiError as err:
-        print(f"cs2: the announcement channel refused a post (http {err.status})")
+        bot.log.warning("could not ask Steam who plays: %s", err)
 
 
 if __name__ == "__main__":

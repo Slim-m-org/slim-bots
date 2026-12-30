@@ -3,7 +3,6 @@
 
 import asyncio
 import functools
-import sys
 import time
 import uuid
 
@@ -32,12 +31,12 @@ def init_db(conn):
     ensure_columns(conn, "alerts", {"posted": "INTEGER NOT NULL DEFAULT 1", "silenced": "INTEGER NOT NULL DEFAULT 0"})
 
 
-bot = Bot(prefix="!", require_channels=True, default_data_path="uptime-relay.db", store_migrate=init_db)
+bot = Bot(prefix="!", one_channel=True, default_data_path="uptime-relay.db", store_migrate=init_db)
 
 SECRET = bot.setting("UPTIME_RELAY_SECRET", required=True)
 HOST = bot.setting("UPTIME_RELAY_HOST", "0.0.0.0")
 PORT = bot.setting("UPTIME_RELAY_PORT", 8790, type=int)
-SILENCE_SECONDS = max(60, bot.setting("UPTIME_RELAY_SILENCE_MINUTES", 60, type=int) * 60)
+SILENCE_SECONDS = bot.setting("UPTIME_RELAY_SILENCE_MINUTES", 60, type=int, minimum=1) * 60
 OPERATOR_ROLE = bot.setting("UPTIME_RELAY_OPERATOR_ROLE", "")
 RETRY_SECONDS = 30
 HOLD_SECONDS = 24 * 3600
@@ -192,11 +191,6 @@ def buttons(row, silence=None):
     return rows(found) if found else []
 
 
-def post_is_gone(err):
-    """slim-m said the message is not there; a proxy's bare 404 while the server restarts says nothing about it."""
-    return is_not_found(err) and err.reason is not None
-
-
 async def _tolerate(row, call):
     """Awaits an edit of the alert's post; False when the post is gone, and any other failure is logged and swallowed."""
     try:
@@ -204,9 +198,9 @@ async def _tolerate(row, call):
     except ApiError as err:
         if is_token_revoked(err):
             raise
-        if post_is_gone(err):
+        if is_not_found(err):
             return False
-        print(f"could not edit the alert for {row['key']}: {err}", file=sys.stderr)
+        bot.log.warning("could not edit the alert for %s: %s", row["key"], err)
     return True
 
 
@@ -219,7 +213,7 @@ async def _gone(call):
     try:
         await call
     except ApiError as err:
-        if post_is_gone(err):
+        if is_not_found(err):
             return True
         raise
     return False
@@ -317,7 +311,7 @@ async def _announce_after_silence():
         except ApiError as err:
             if is_token_revoked(err):
                 raise
-            print(f"could not post the alert for {row['key']}, will retry: {err}", file=sys.stderr)
+            bot.log.warning("could not post the alert for %s, trying later: %s", row["key"], err)
 
 
 async def _deliver_held():
@@ -330,7 +324,7 @@ async def _deliver_held():
             undelivered.add(entry["id"])
             continue
         if now - entry["at"] > HOLD_SECONDS:
-            print(f"gave up on the alert for {entry['key']} held since {clock(entry['at'])}", file=sys.stderr)
+            bot.log.warning("gave up on the alert for %s held since %s", entry["key"], clock(entry["at"]))
             await bot.store.run(close_unposted, entry["key"])
             outcome = "dropped"
         else:
@@ -352,30 +346,17 @@ async def _deliver_one(entry):
     except ApiError as err:
         if is_token_revoked(err):
             raise
-        print(f"could not deliver the alert for {entry['key']}, will retry: {err}", file=sys.stderr)
+        bot.log.warning("could not deliver the alert for %s, trying later: %s", entry["key"], err)
         return "unreachable" if err.status is None or err.status >= 500 else "refused"
     except Exception as err:
-        print(f"{type(err).__name__} handling {entry['key']}, dropped: {err}", file=sys.stderr)
+        bot.log.error("dropped the alert for %s", entry["key"], exc_info=err)
         return "dropped"
     return "sent"
 
 
-async def is_operator(user_id):
-    """Manage Server, or the role UPTIME_RELAY_OPERATOR_ROLE names."""
-    try:
-        member = await bot.space.find_member(user_id)
-        if member is None:
-            return False
-        if bot.space.roles_readable is False:
-            # Without Manage Roles the role table is empty, so the server is asked what this member may do.
-            await bot.space.refresh_permissions(member)
-    except ApiError:
-        return False
-    return member.has_permission(Permissions.MANAGE_SERVER) or holds_operator_role(member)
-
-
-def holds_operator_role(member):
-    if not OPERATOR_ROLE:
+async def holds_operator_role(user_id):
+    member = await bot.space.find_member(user_id) if OPERATOR_ROLE else None
+    if member is None:
         return False
     role = bot.space.get_role(OPERATOR_ROLE)
     if (role.id if role else OPERATOR_ROLE) in member.role_ids:
@@ -389,7 +370,7 @@ async def on_press(interaction):
     if action not in ("ack", "silence"):
         await interaction.ack()
         return
-    if not await is_operator(interaction.user_id):
+    if not await holds_operator_role(interaction.user_id) and not await interaction.author_can(Permissions.MANAGE_SERVER):
         await interaction.reply_ephemeral("only someone with Manage Server or the operator role can acknowledge or silence alerts.")
         return
     row = await bot.store.run(alert_by_id, int(raw_id)) if raw_id.isdigit() else None
@@ -410,20 +391,14 @@ async def on_press(interaction):
 async def serve():
     handler = functools.partial(relay.handle_connection, secret=SECRET, on_alerts=handle_all)
     server = await asyncio.start_server(handler, HOST, PORT)
-    print(f"uptime-relay listening on {HOST}:{PORT}", file=sys.stderr)
+    bot.log.info("listening on %s:%s", HOST, PORT)
     async with server:
         await server.serve_forever()
 
 
-started = []
-
-
 @bot.event
 async def on_connect():
-    if started:
-        return
-    started.append(True)
-    bot.background(serve(), name="uptime-relay-http")
+    bot.background(serve(), name="uptime-relay-http", once=True)
 
 
 if __name__ == "__main__":

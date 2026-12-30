@@ -3,7 +3,7 @@
 A slim-m bot (directory `bots/memories`) with two small, friendly commands that look back at the public channels: a quote from this date months or years ago, and a monthly "wrapped".
 Neither ranks people: the recap has channel, day and emoji totals and one message, never a per-member count.
 
-Needs `slim-m>=0.30.0`.
+Needs `slim-m>=0.32.0`.
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 It keeps only its own "already posted" markers in a sqlite file (`SLIMM_DB_PATH`, default `memories.db`); it reads history from the server when asked and stores none.
 

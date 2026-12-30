@@ -2,6 +2,9 @@
 """Event-layer tests against FakeAsyncClient; run directly: python3 test_bot.py."""
 
 import asyncio
+import os
+import subprocess
+import sys
 import time
 
 import bot as automod
@@ -482,13 +485,19 @@ def test_a_setting_that_would_switch_a_rule_off_stops_the_start():
         ("AUTOMOD_LINK_POLICY", {"LINK_POLICY": "block"}),
         ("AUTOMOD_LINK_DOMAINS", {"LINK_POLICY": "deny"}),
         ("AUTOMOD_LINK_DOMAINS", {"LINK_POLICY": "deny", "LINK_DOMAINS": ["https://"]}),
-        ("AUTOMOD_FLOOD_SECONDS", {"FLOOD_MESSAGES": 5, "FLOOD_SECONDS": 0}),
-        ("AUTOMOD_MENTION_LIMIT", {"MENTION_LIMIT": -1}),
-        ("AUTOMOD_FLOOD_TIMEOUT", {"FLOOD_TIMEOUT": 40 * 86400}),
         ("AUTOMOD_WORDS", {"WORDS": ["!!!"]}),
     ):
         problem = configured(**config)
         assert problem and name in problem, (config, problem)
+
+
+def test_a_number_that_would_switch_a_rule_off_stops_the_start_and_every_one_is_named():
+    wrong = {"AUTOMOD_FLOOD_SECONDS": "0", "AUTOMOD_MENTION_LIMIT": "-1", "AUTOMOD_FLOOD_TIMEOUT": str(40 * 86400)}
+    env = {**os.environ, "SLIMM_URL": "http://127.0.0.1:9", "SLIMM_BOT_TOKEN": "t", **wrong}
+    ended = subprocess.run([sys.executable, automod.__file__], env=env, capture_output=True, text=True, timeout=60)
+    assert ended.returncode == 1
+    for name in wrong:
+        assert f"{name} must be" in ended.stderr, ended.stderr
 
 
 def test_a_domain_written_as_an_address_still_matches():

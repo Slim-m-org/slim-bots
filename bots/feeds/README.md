@@ -3,7 +3,7 @@
 A slim-m bot that follows RSS, Atom, YouTube, Reddit, Mastodon and Forgejo/Gitea release feeds and posts each new item into a channel as an embed.
 It generalizes the poll loop in `bots/github-releases` to any number of feeds chosen from chat.
 
-Needs `slim-m>=0.30.0`.
+Needs `slim-m>=0.32.0`.
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 It keeps its state in its own sqlite file (`SLIMM_DB_PATH`, default `feeds.db`).
 It fetches through the library's `JsonService` and parses with the standard library (`xml.etree`), so there is no feed-parser dependency to pin.
@@ -96,7 +96,7 @@ The role is remembered by name, so set it again after renaming it.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `FEEDS_MIN_INTERVAL` | `600` | shortest per-feed interval, seconds (floor 60) |
+| `FEEDS_MIN_INTERVAL` | `600` | shortest per-feed interval, seconds, at least 60 |
 | `FEEDS_DEFAULT_INTERVAL` | `1800` | interval given to a new feed, seconds |
 | `FEEDS_MAX` | `50` | feeds the bot will follow in total |
 | `FEEDS_MAX_POSTS_PER_POLL` | `5` | most items posted from one feed per check |

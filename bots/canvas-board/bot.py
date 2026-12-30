@@ -2,7 +2,6 @@
 """bot-canvas-board: a todo board on a channel's Voice Canvas - `!board add/done/move/clear/list`; see README.md."""
 
 import asyncio
-import sys
 
 from slimbots import ApiError, Bot, Permissions, limit_mentions
 from slimbots.migrations import ensure_columns
@@ -81,10 +80,9 @@ def resolve_canvas_channel():
             "set CANVAS_CHANNEL to the voice or canvas channel this board draws on - SLIMM_CHANNELS names more "
             "than one channel here, so there is no single one to fall back to"
         )
-    print(
-        "warning: CANVAS_CHANNEL is not set - drawing on the one SLIMM_CHANNELS channel like before 0.3.1; "
-        "set CANVAS_CHANNEL to take commands from a separate text channel instead",
-        file=sys.stderr,
+    bot.log.warning(
+        "CANVAS_CHANNEL is not set, so the board is drawn in the one SLIMM_CHANNELS channel; "
+        "set CANVAS_CHANNEL to take commands from a separate text channel instead"
     )
     return _validated_canvas_channel(fallback, source="SLIMM_CHANNELS")
 
@@ -370,7 +368,7 @@ async def attach_canvas():
     try:
         channel = resolve_canvas_channel()
     except CanvasUnavailable as err:
-        print(f"{err} Staying up; the board comes back when the channel does.", file=sys.stderr)
+        bot.log.warning("%s The board comes back when the channel does.", err)
         return
     except RuntimeError as err:
         bot.background(_refuse_to_start(err), name="canvas-board-config")

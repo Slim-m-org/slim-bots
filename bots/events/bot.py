@@ -36,7 +36,7 @@ def init_db(conn):
 bot = Bot(prefix="!", default_data_path="events.db", store_migrate=init_db)
 
 TZ_NAME = bot.setting("EVENTS_TZ", "UTC")
-REMIND_MINUTES = max(bot.setting("EVENTS_REMIND_MINUTES", 15, type=int), 0)
+REMIND_MINUTES = bot.setting("EVENTS_REMIND_MINUTES", 15, type=int, minimum=0)
 
 # Event states: 0 open, 1 reminded, 2 started, 3 cancelled.
 OPEN, REMINDED, STARTED, CANCELLED = 0, 1, 2, 3

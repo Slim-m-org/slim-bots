@@ -26,9 +26,9 @@ _config_errors = []
 
 def configure(bot):
     global GAMESTATUS_SERVERS, GAMESTATUS_CHANNELS, GAMESTATUS_INTERVAL, GAMESTATUS_MIN_INTERVAL, GAMESTATUS_TIMEOUT
-    GAMESTATUS_MIN_INTERVAL = max(5, bot.setting("GAMESTATUS_MIN_INTERVAL", 15, type=int))
+    GAMESTATUS_MIN_INTERVAL = bot.setting("GAMESTATUS_MIN_INTERVAL", 15, type=int, minimum=5)
     GAMESTATUS_INTERVAL = max(GAMESTATUS_MIN_INTERVAL, bot.setting("GAMESTATUS_INTERVAL", 60, type=int))
-    GAMESTATUS_TIMEOUT = max(1.0, bot.setting("GAMESTATUS_TIMEOUT", 5.0, type=float))
+    GAMESTATUS_TIMEOUT = bot.setting("GAMESTATUS_TIMEOUT", 5.0, type=float, minimum=1)
     GAMESTATUS_CHANNELS = bot.setting("GAMESTATUS_CHANNELS", [], type=list)
     GAMESTATUS_SERVERS = []
     _config_errors.clear()

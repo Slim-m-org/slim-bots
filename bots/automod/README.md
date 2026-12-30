@@ -4,7 +4,7 @@ A slim-m bot: rules a moderator writes (message flood, links, listed words, ment
 Every action is posted to a log channel when one is configured, and a timeout can be undone by a person with `!automod lift @member`.
 
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
-It needs `slim-m>=0.30.0`.
+It needs `slim-m>=0.32.0`.
 
 ```bash
 pip install -r requirements.txt

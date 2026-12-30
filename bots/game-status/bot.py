@@ -4,7 +4,6 @@ Split per docs/framework.md: this is the entry point and the poll loop, gs_core.
 
 import asyncio
 import datetime
-import sys
 import uuid
 
 from slimbots import ApiError, Bot, Permissions, style
@@ -64,7 +63,7 @@ async def publish_all(rows, stamp):
         except ApiError as err:
             if is_token_revoked(err):
                 raise
-            print(f"game-status: channel {channel_id}: {type(err).__name__}: {err}", file=sys.stderr)
+            bot.log.warning("could not update the status in channel %s: %s", channel_id, err)
 
 
 async def seed_servers():

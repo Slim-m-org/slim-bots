@@ -2,8 +2,8 @@
 """A direct stream reaches ffmpeg on stdin through the same public-only policy that vetted it; run directly: python3 test_stream_feed.py."""
 
 import asyncio
-import contextlib
 import io
+import logging
 import shutil
 import subprocess
 import tempfile
@@ -74,12 +74,16 @@ def serving(handler):
 
 
 def run_feed(url=PUBLIC_URL, stdin=None):
-    """The fed input, with what the feed printed to stderr on `.stderr`."""
+    """The fed input, with what the feed logged on `.log`."""
     stdin = stdin or FakeStdin()
-    stderr = io.StringIO()
-    with contextlib.redirect_stderr(stderr):
+    written = io.StringIO()
+    handler = logging.StreamHandler(written)
+    stream_feed.log.addHandler(handler)
+    try:
         asyncio.run(asyncio.wait_for(stream_feed.feed(url, stdin), timeout=5))
-    stdin.stderr = stderr.getvalue()
+    finally:
+        stream_feed.log.removeHandler(handler)
+    stdin.log = written.getvalue()
     return stdin
 
 
@@ -100,7 +104,7 @@ def test_the_body_goes_to_ffmpegs_stdin_after_the_redirects_and_the_input_is_clo
 def test_a_redirect_into_the_lan_at_play_time_is_refused_and_never_requested():
     seen = serving(lambda request: httpx.Response(302, headers={"location": LAN}))
     stdin = run_feed()
-    assert len(seen) == 1 and stdin.written == [] and stdin.closed and "not publicly routable" in stdin.stderr
+    assert len(seen) == 1 and stdin.written == [] and stdin.closed and "not publicly routable" in stdin.log
 
 
 def test_a_host_that_turns_private_after_it_was_vetted_is_refused_when_playback_opens_it():
@@ -118,13 +122,13 @@ def test_a_host_that_turns_private_after_it_was_vetted_is_refused_when_playback_
         stdin = run_feed(track.url)
     finally:
         music_core.RESOLVER = None
-    assert len(seen) == 1 and stdin.written == [] and stdin.closed and "not publicly routable" in stdin.stderr
+    assert len(seen) == 1 and stdin.written == [] and stdin.closed and "not publicly routable" in stdin.log
 
 
 def test_a_stream_that_stops_answering_well_closes_the_input_without_writing():
     seen = serving(lambda request: httpx.Response(404))
     stdin = run_feed()
-    assert len(seen) == 1 and stdin.written == [] and stdin.closed and "HTTP 404" in stdin.stderr
+    assert len(seen) == 1 and stdin.written == [] and stdin.closed and "HTTP 404" in stdin.log
 
 
 def test_a_live_stream_that_drops_is_opened_again_and_carries_on():
@@ -154,13 +158,13 @@ def test_a_live_stream_that_keeps_dropping_before_a_byte_is_given_up_on():
     finally:
         stream_feed.RECONNECT_DELAY_SECONDS = original
     assert stdin.written == [] and stdin.closed and len(seen) == stream_feed.RECONNECTS + 1
-    assert "gave up" in stdin.stderr
+    assert "gave up" in stdin.log
 
 
 def test_an_ffmpeg_that_has_gone_ends_the_feed_quietly_and_closes_the_input():
     serving(lambda request: httpx.Response(200, stream=Body(b"abc", b"def")))
     stdin = run_feed(stdin=FakeStdin(gone=True))
-    assert stdin.closed and stdin.stderr == ""
+    assert stdin.closed and stdin.log == ""
 
 
 def test_cancelling_the_feed_closes_the_input_even_in_the_middle_of_a_body():

@@ -3,7 +3,6 @@
 
 import asyncio
 import datetime
-import sys
 import time
 import uuid
 
@@ -22,8 +21,8 @@ RETRY_SECONDS = 600
 
 bot = Bot(prefix="!", default_data_path="deals.db", store_migrate=db.init_db)
 
-FREEBIES_INTERVAL = max(bot.setting("DEALS_FREEBIES_INTERVAL", 10800, type=int), 900)
-WATCH_INTERVAL = max(bot.setting("DEALS_WATCH_INTERVAL", 86400, type=int), 3600)
+FREEBIES_INTERVAL = bot.setting("DEALS_FREEBIES_INTERVAL", 10800, type=int, minimum=900)
+WATCH_INTERVAL = bot.setting("DEALS_WATCH_INTERVAL", 86400, type=int, minimum=3600)
 STEAM_CC = bot.setting("DEALS_CC", "us").lower()
 STEAM_DELAY = bot.setting("DEALS_STEAM_DELAY", 1.5, type=float)
 TICK_SECONDS = bot.setting("DEALS_TICK_SECONDS", 60, type=int)
@@ -71,7 +70,7 @@ async def post(channel_id, content, *, message_id, embed=None, fallback=None, me
     except ApiError as err:
         if is_token_revoked(err):
             raise
-        print(f"deals: could not post (http {err.status})", file=sys.stderr)
+        bot.log.warning("could not post in the deals channel: %s", err)
         last_refusal[:] = [refusal_text(err)]
         return False
     return True
@@ -316,11 +315,11 @@ async def deals_now(ctx):
     except ApiError as err:
         if is_token_revoked(err):
             raise
-        print(f"deals: check failed (http {err.status})", file=sys.stderr)
+        bot.log.warning("the check failed: %s", err)
         await ctx.reply_ephemeral(f"the check failed (http {err.status}); try again in a minute.", public_fallback=True)
         return
     except Exception as err:
-        print(f"deals: check failed ({type(err).__name__})", file=sys.stderr)
+        bot.log.error("the check failed", exc_info=err)
         await ctx.reply_ephemeral("the check failed; try again in a minute, and ask whoever runs the bot to read its log if it keeps failing.", public_fallback=True)
         return
     problems = (f" Steam giveaways failed: {error}." if error else "") + "".join(f" {why}" for why in last_refusal)

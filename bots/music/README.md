@@ -15,6 +15,7 @@ python3 bot.py
 
 `ffmpeg` must be on `PATH`: it decodes whatever the source serves to raw PCM, and the bot pushes that into LiveKit at the room's own pace.
 `JELLYFIN_URL` and `JELLYFIN_API_KEY` are optional, and must be set together.
+`JELLYFIN_ALLOW_HTTP=1` allows a plaintext `http` address in your own network; a public host always needs https.
 Without them the bot only plays direct stream URLs.
 
 Built on the `slimbots` `Bot` framework, see `../../docs/framework.md`.

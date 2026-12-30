@@ -3,13 +3,11 @@
 
 import asyncio
 import functools
-import sys
 import time
-import uuid
 
 import sources
 from slimbots import ApiError, Bot, Permissions
-from slimbots.http import is_unexplained_refusal
+from slimbots.http import is_not_found
 from slimbots.urlpolicy import service_url_problem
 
 TILE_W = 260.0
@@ -25,7 +23,7 @@ def init_db(conn):
 bot = Bot(prefix="!", default_data_path="homelab.db", store_migrate=init_db)
 
 CANVAS_CHANNEL = bot.setting("HOMELAB_CHANNEL")
-INTERVAL = max(bot.setting("HOMELAB_INTERVAL", 30, type=int), 10)
+INTERVAL = bot.setting("HOMELAB_INTERVAL", 30, type=int, minimum=10)
 ORIGIN_X = bot.setting("HOMELAB_X", 400.0, type=float)
 ORIGIN_Y = bot.setting("HOMELAB_Y", 0.0, type=float)
 PROXMOX_URL = bot.setting("HOMELAB_PROXMOX_URL")
@@ -118,12 +116,6 @@ def all_tiles(conn):
     return [r[0] for r in conn.execute("SELECT object_id FROM tiles")]
 
 
-async def edit_text(object_id, text):
-    """Replaces a note's text in place; the canvas has no Canvas.edit yet, so this posts the op itself."""
-    body = {"id": str(uuid.uuid4()), "kind": "edit", "object_id": object_id, "props": {"text": text}}
-    return await bot.client.call("POST", f"/channels/{canvas.channel_id}/canvas/ops", body)
-
-
 async def draw(name, text):
     """Updates the tile in place, or places it when it was never drawn or someone removed it."""
     row = await bot.store.run(get_tile, name)
@@ -131,9 +123,9 @@ async def draw(name, text):
         return
     if row:
         try:
-            done = await edit_text(row[0], text)
+            done = await canvas.edit(row[0], {"text": text})
         except ApiError as err:
-            if err.status != 404 or is_unexplained_refusal(err):
+            if not is_not_found(err):
                 raise
             done = {"affected": 0}
         if (done or {}).get("affected", 1) != 0:
@@ -198,7 +190,7 @@ def use_channel():
         canvas, problem = bot.canvas(resolve_channel().id), None
     except RuntimeError as err:
         if str(err) != problem:
-            print(f"homelab: {err}", file=sys.stderr, flush=True)
+            bot.log.warning("%s", err)
         canvas, problem = None, str(err)
 
 

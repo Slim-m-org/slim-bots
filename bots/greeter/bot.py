@@ -62,9 +62,9 @@ async def welcome_channel():
 async def on_member_join(member):
     channel_id = await welcome_channel()
     if channel_id is None:
-        print(f"no welcome channel (GREETER_CHANNEL={GREETER_CHANNEL!r}); run {bot.prefix}welcome here or set GREETER_CHANNEL")
+        bot.log.warning("nobody was welcomed, there is no channel for it (GREETER_CHANNEL=%r); run %swelcome here or set GREETER_CHANNEL", GREETER_CHANNEL, bot.prefix)
         return
-    await bot.client.send(channel_id, welcome_text(member), mentions=welcome_mentions(member))
+    await bot.client.try_send(channel_id, welcome_text(member), mentions=welcome_mentions(member))
 
 
 async def invoker_can_view(ctx, channel):

@@ -23,7 +23,7 @@ import store_db
 import tracer
 import where
 from slimbots import ApiError, BatchUnavailable, Bot, Permissions
-from slimbots.http import ResponseTooLarge, is_not_found, is_rate_limited, is_unexplained_refusal
+from slimbots.http import ResponseTooLarge, is_not_found, is_rate_limited
 from store_db import SLOTS, add_stroke, add_strokes, latest_live, live_drawings, new_drawing, retire, stroke_ids, take_ai_call
 
 REMOVE_BATCH = 64  # the server's most object ids in one remove op
@@ -47,24 +47,24 @@ bot = Bot(prefix="!", default_data_path="draw.db", store_migrate=store_db.init_d
 ORIGIN_X = bot.setting("DRAW_X", 900.0, type=float)
 ORIGIN_Y = bot.setting("DRAW_Y", 600.0, type=float)
 SIZE = bot.setting("DRAW_SIZE", 480.0, type=float)
-MAX_STROKES = min(max(bot.setting("DRAW_MAX_STROKES", 150, type=int), 10), 300)
-PACE_SECONDS = max(bot.setting("DRAW_PACE", 0.15, type=float), 0.1)
+MAX_STROKES = bot.setting("DRAW_MAX_STROKES", 150, type=int, minimum=10, maximum=300)
+PACE_SECONDS = bot.setting("DRAW_PACE", 0.15, type=float, minimum=0.1)
 GOOGLE_KEY = bot.setting("GOOGLE_CSE_KEY")
 GOOGLE_ENGINE = bot.setting("GOOGLE_CSE_ID")
 GOOGLE = (GOOGLE_KEY, GOOGLE_ENGINE) if GOOGLE_KEY and GOOGLE_ENGINE else None
 SERPAPI_KEY = bot.setting("SERPAPI_KEY")
 VIEW_X = bot.setting("DRAW_VIEW_X", 0.0, type=float)
 VIEW_Y = bot.setting("DRAW_VIEW_Y", 0.0, type=float)
-SHADED_MAX = min(max(bot.setting("DRAW_SHADED_MAX", bot.setting("DRAW_DOTS_MAX", 1500, type=int), type=int), 200), 4000)
-PHOTO_MAX = min(max(bot.setting("DRAW_PHOTO_MAX", 300, type=int), 20), 1500)
-COLOR_MAX = min(max(bot.setting("DRAW_COLOR_MAX", 2000, type=int), 200), 4000)
+SHADED_MAX = bot.setting("DRAW_SHADED_MAX", bot.setting("DRAW_DOTS_MAX", 1500, type=int, minimum=200, maximum=4000), type=int, minimum=200, maximum=4000)
+PHOTO_MAX = bot.setting("DRAW_PHOTO_MAX", 300, type=int, minimum=20, maximum=1500)
+COLOR_MAX = bot.setting("DRAW_COLOR_MAX", 2000, type=int, minimum=200, maximum=4000)
 PHOTO_SHADING = bot.setting("DRAW_PHOTO_SHADING", False, type=bool)
 BOARD = "light" if str(bot.setting("DRAW_BOARD", "dark")).lower() == "light" else "dark"
-AI_TIME_CAP = max(bot.setting("DRAW_AI_TIME_CAP", 180, type=int), 30)
-AI_REQUEST_TIMEOUT = max(bot.setting("DRAW_AI_REQUEST_TIMEOUT", 90, type=int), 10)
+AI_TIME_CAP = bot.setting("DRAW_AI_TIME_CAP", 180, type=int, minimum=30)
+AI_REQUEST_TIMEOUT = bot.setting("DRAW_AI_REQUEST_TIMEOUT", 90, type=int, minimum=10)
 AI_COOLDOWN = bot.setting("DRAW_AI_COOLDOWN", 120, type=int)
 AI_DAILY_CAP = bot.setting("DRAW_AI_DAILY_CAP", 100, type=int)
-AI_MAX_TOKENS = min(max(bot.setting("DRAW_AI_MAX_TOKENS", 16000, type=int), 1536), 32000)
+AI_MAX_TOKENS = bot.setting("DRAW_AI_MAX_TOKENS", 16000, type=int, minimum=1536, maximum=32000)
 AI_THINKING_BUDGET = bot.setting("DRAW_AI_THINKING_BUDGET", 2048, type=int)
 GRID = 96
 
@@ -202,7 +202,7 @@ async def remove_each(canvas, ids, gate):
         try:
             await remove_batch(canvas, [object_id], gate)
         except ApiError as err:
-            if not is_not_found(err) or is_unexplained_refusal(err):
+            if not is_not_found(err):
                 raise
 
 
@@ -210,7 +210,7 @@ async def remove_chunk(canvas, ids, gate):
     try:
         await remove_batch(canvas, ids, gate)
     except ApiError as err:
-        if not is_not_found(err) or is_unexplained_refusal(err):
+        if not is_not_found(err):
             raise
         await remove_each(canvas, ids, gate)
 

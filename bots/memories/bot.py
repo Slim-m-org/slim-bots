@@ -2,17 +2,16 @@
 """bot-memories: `!onthisday` quotes a public message from months or years ago, `!recap` is a monthly "wrapped"; see README.md."""
 
 import asyncio
-import sys
 from datetime import datetime, timezone
 
 import history
-from slimbots import ApiError, Bot, delivery_id
+from slimbots import Bot, delivery_id
 from slimbots.text import escape_mentions
 
 bot = Bot(prefix="!", default_data_path="memories.db")
 
 POST_CHANNEL = bot.setting("MEMORIES_CHANNEL")
-POST_HOUR = min(max(bot.setting("MEMORIES_HOUR", 15, type=int), 0), 23)
+POST_HOUR = bot.setting("MEMORIES_HOUR", 15, type=int, minimum=0, maximum=23)
 MONTHLY = bot.setting("MEMORIES_MONTHLY", False, type=bool)
 AGES = [a for a in map(history.parse_age, bot.setting("MEMORIES_AGES", "1y,6m,3m,1m", type=list)) if a]
 EXTRA_PUBLIC = bot.setting("MEMORIES_CHANNELS", [], type=list)
@@ -188,19 +187,16 @@ async def daily():
         found, _ = await find_memory(today)
         return (memory_text(found), found[2]["author_id"]) if found else ""
 
-    try:
-        await post_once(kv, f"day:{today.isoformat()}", memory)
-        if MONTHLY and today.day == 1:
-            year, month = previous_month(today)
-            await post_once(kv, f"month:{year}-{month}", lambda: recap_text(year, month))
-    except ApiError as err:
-        print(f"memories: could not read the channels for the daily post (http {err.status})")
+    await post_once(kv, f"day:{today.isoformat()}", memory)
+    if MONTHLY and today.day == 1:
+        year, month = previous_month(today)
+        await post_once(kv, f"month:{year}-{month}", lambda: recap_text(year, month))
 
 
 @bot.event
 async def on_connect():
     for warning in channel_list_warnings():
-        print(f"warning: {warning}", file=sys.stderr, flush=True)
+        bot.log.warning(warning)
 
 
 if __name__ == "__main__":

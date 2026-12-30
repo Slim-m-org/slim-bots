@@ -4,7 +4,7 @@ A slim-m bot (directory `bots/cs2`, command `!cs2`) for a group that plays Count
 Members opt in with their Steam id; the bot then says when one of them starts CS2, answers `!cs2 lfg` and shows the group's own game server.
 This is the sanctioned place for game status: slim-m core deliberately has no rich presence, and this bot is opt-in and easy to leave.
 
-Needs `slim-m>=0.30.0`.
+Needs `slim-m>=0.32.0`.
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 It keeps its state in its own sqlite file (`SLIMM_DB_PATH`, default `cs2.db`): a member id, the Steam id they gave, and two flags.
 

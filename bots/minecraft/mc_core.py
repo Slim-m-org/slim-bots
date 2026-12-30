@@ -60,11 +60,11 @@ def configure(bot):
     MC_RCON_PORT = bot.setting("MC_RCON_PORT", 25575, type=int)
     MC_RCON_PASSWORD = bot.setting("MC_RCON_PASSWORD", "")
     MC_ANNOUNCE = bot.setting("MC_ANNOUNCE", list(EVENT_KINDS), type=list)
-    MC_BATCH_SECONDS = max(1.0, bot.setting("MC_BATCH_SECONDS", 3.0, type=float))
-    MC_MAX_LINES_PER_POST = max(1, bot.setting("MC_MAX_LINES_PER_POST", 20, type=int))
-    MC_MAX_POSTS_PER_MINUTE = max(1, bot.setting("MC_MAX_POSTS_PER_MINUTE", 10, type=int))
-    MC_QUEUE_MAX = max(1, bot.setting("MC_QUEUE_MAX", 200, type=int))
-    MC_TO_GAME_PER_MINUTE = max(1, bot.setting("MC_TO_GAME_PER_MINUTE", 30, type=int))
+    MC_BATCH_SECONDS = bot.setting("MC_BATCH_SECONDS", 3.0, type=float, minimum=1)
+    MC_MAX_LINES_PER_POST = bot.setting("MC_MAX_LINES_PER_POST", 20, type=int, minimum=1)
+    MC_MAX_POSTS_PER_MINUTE = bot.setting("MC_MAX_POSTS_PER_MINUTE", 10, type=int, minimum=1)
+    MC_QUEUE_MAX = bot.setting("MC_QUEUE_MAX", 200, type=int, minimum=1)
+    MC_TO_GAME_PER_MINUTE = bot.setting("MC_TO_GAME_PER_MINUTE", 30, type=int, minimum=1)
 
 
 def check_config():

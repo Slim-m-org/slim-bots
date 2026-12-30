@@ -2,7 +2,7 @@
 
 A slim-m bot (directory `bots/warns`) that keeps a strike history per member and acts when the count reaches a number you pick: a timeout, or removal from the space.
 
-Needs `slim-m>=0.30.0`.
+Needs `slim-m>=0.32.0`.
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 It keeps its state in its own sqlite file (`SLIMM_DB_PATH`, default `warns.db`).
 

@@ -592,6 +592,11 @@ def test_config_needs_both_jellyfin_settings_or_neither():
     assert music_core.check_config() is None
     music_core.JELLYFIN_URL = "http://jf.example"
     assert "plaintext" in music_core.check_config()
+    music_core.JELLYFIN_URL = "http://192.168.1.2:8096"
+    assert "JELLYFIN_ALLOW_HTTP=1" in music_core.check_config()
+    music_core.JELLYFIN_ALLOW_HTTP = True
+    assert music_core.check_config() is None
+    music_core.JELLYFIN_ALLOW_HTTP = False
 
 
 if __name__ == "__main__":

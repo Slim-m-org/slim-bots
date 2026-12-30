@@ -7,7 +7,7 @@ import uuid
 
 from slimbots import ApiError, Bot, Button, Permissions, rows, style
 from slimbots.hidden_chars import has_hidden_char
-from slimbots.http import is_token_revoked
+from slimbots.http import is_not_found, is_token_revoked
 from slimbots.mentions import written_mentions
 
 import ticketdb
@@ -204,7 +204,7 @@ async def delete_channel(channel_id, number):
         if is_token_revoked(err):
             raise
         log.warning("the channel of ticket %s was not deleted: %s", number, err)
-        return err.status == 404 and err.reason is not None
+        return is_not_found(err)
     return True
 
 

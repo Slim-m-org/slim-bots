@@ -374,7 +374,7 @@ def test_a_member_without_the_operator_role_cannot_acknowledge_or_silence():
 
 def test_a_member_with_manage_server_may_acknowledge_without_the_role():
     client = setup()
-    relay_bot.bot.space.members["u-2"]._base_permissions = Permissions.MANAGE_SERVER
+    client.respond("GET", "/members/u-2/permissions", {"permissions": Permissions.MANAGE_SERVER})
     handle(DOWN, now=1_000_000)
     allow_edits(client)
     [ack_id, _] = button_ids(client.sent[-1]["components"])

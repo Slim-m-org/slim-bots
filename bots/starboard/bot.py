@@ -267,17 +267,12 @@ def leaks(origin_id):
     return not (origin_public or target_restricted)
 
 
-def is_gone(err):
-    """slim-m said the message is not there; a proxy's bare 404 while the server restarts says nothing about it."""
-    return is_not_found(err) and err.reason is not None
-
-
 async def read_message(channel_id, message_id):
     """The message as the server has it now, or None when it is gone."""
     try:
         return await bot.client.call("GET", f"/channels/{channel_id}/messages/{message_id}")
     except ApiError as err:
-        if not is_gone(err):
+        if not is_not_found(err):
             raise
         return None
 
@@ -302,18 +297,18 @@ async def send_highlight(message_id, body, hl_id, ids, author_id):
     except ApiError as err:
         if not ids:
             raise
-        print(f"starboard: sending {message_id} with its attachments failed ({err}); sending text only", flush=True)
+        bot.log.warning("the highlight of %s did not go out with its attachments (%s); sending the text only", message_id, err)
         await bot.client.send(STARBOARD_CHANNEL, body, message_id=hl_id, repost_of_author_id=author_id)
 
 
 async def post_highlight(channel_id, message_id, count):
     if leaks(channel_id):
-        print(f"starboard: {message_id} is in a channel that may be restricted, and the highlights channel is not, so it is not mirrored", flush=True)
+        bot.log.info("%s is in a channel that may be restricted, and the highlights channel is not, so it is not mirrored", message_id)
         return
     try:
         message = await bot.client.call("GET", f"/channels/{channel_id}/messages/{message_id}")
     except ApiError as err:
-        print(f"starboard: {message_id} reached the threshold but could not be fetched: {err}", flush=True)
+        bot.log.warning("%s reached the threshold but could not be fetched: %s", message_id, err)
         return
     author_id = message.get("author_id")
     if not author_id or await is_automated(author_id):
@@ -392,7 +387,7 @@ async def remove_highlight(message_id, hl_id):
     try:
         await bot.client.delete_message(STARBOARD_CHANNEL, hl_id)
     except ApiError as err:
-        if not is_gone(err):
+        if not is_not_found(err):
             raise
     await strike_from_digest(message_id)
     await bot.store.run(forget_message, message_id)

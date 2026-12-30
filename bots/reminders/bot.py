@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """bot-reminders: `!remind in/at/every ...`, `!reminders`, `!timezone`; see README.md."""
 
-import sys
 import time
 import uuid
 
 from slimbots import Bot, Duration, Member, Permissions, RateLimiter, TimeOfDay, style
 from slimbots.http import delivery_id, is_refusal
-from slimbots.lifecycle import guard_dispatch
+from slimbots.lifecycle import guard_dispatch, log_failure
 from slimbots.limits import ValidationError, require_len, require_range
 from slimbots.migrations import ensure_columns
 from slimbots.text import clip, format_duration, one_line
@@ -469,7 +468,7 @@ async def finish_firing(row):
 
 async def park_undeliverable(row, err):
     """A refusal never heals on a retry every few seconds, so a one-off row is closed and a recurring one skips just this firing; a 429, a 5xx, a network error or a proxy's bodiless 4xx retries."""
-    print(f"reminder {row[0]} not delivered: {type(err).__name__}: {err}", file=sys.stderr)
+    log_failure(bot.log, err, "reminder %s was not delivered", row[0])
     if is_refusal(err):
         await finish_firing(row)
 

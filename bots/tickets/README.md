@@ -3,7 +3,7 @@
 A slim-m bot for support tickets: a button opens a private channel for one member and your staff, staff claim and close it, and a plain-text transcript is kept in the bot's own sqlite.
 
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
-It needs `slim-m>=0.15.0`.
+It needs `slim-m>=0.32.0`.
 
 ```bash
 pip install -r requirements.txt
@@ -23,7 +23,7 @@ A channel can be private, so each ticket is a channel, not a thread:
 1. `POST /channels` with `restricted: true`, which denies `@everyone` the right to view it from the first instant.
 2. `PUT /channels/{id}/overwrites` grants view, send, attach and react to the opener and to the staff role only.
 
-The bot needs Manage Channels and Manage Roles, and it can only grant bits it holds itself.
+The bot needs Manage Channels and Manage Roles, and it can only grant bits it holds itself, so `ATTACH_FILES` and `ADD_REACTIONS` too.
 Anyone with Administrator can still see every ticket, because Administrator bypasses overwrites.
 If either call fails the bot deletes the half-made channel, frees the member's slot, and says so.
 

@@ -38,7 +38,7 @@ With no log channel configured, the power commands are off.
 | `PELICAN_CONTROL_PERMISSION` | `MANAGE_SERVER` | A `slimbots` permission name that also grants control. `ADMINISTRATOR` always passes. |
 | `PELICAN_LOG_CHANNEL` | none | Channel id for the power-action log. |
 | `PELICAN_STATUS_CHANNEL` | none | Channel id for the status message. Unset means no status message. |
-| `PELICAN_STATUS_INTERVAL` | `60` | Seconds between status refreshes, never below 30. |
+| `PELICAN_STATUS_INTERVAL` | `60` | Seconds between status refreshes, at least 30. |
 
 The key is only ever sent as the `Authorization` header to `PELICAN_URL`.
 It is not logged, and error replies never contain it.

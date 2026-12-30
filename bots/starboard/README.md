@@ -3,7 +3,7 @@
 A slim-m bot: when a message collects enough of one reaction, it is reposted to a highlights channel with a link back.
 Once a week it posts a digest of the top highlights.
 
-Needs `slim-m>=0.30.0`.
+Needs `slim-m>=0.32.0`.
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 It uses `on_reactions_changed`, `on_message_edited`, `on_message_deleted` and `on_ready`, and keeps its state in its own sqlite file (`SLIMM_DB_PATH`, default `starboard.db`): ids, counts and times, never a message's text.
 

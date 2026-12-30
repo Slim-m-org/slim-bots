@@ -4,12 +4,14 @@ import asyncio
 import hashlib
 import hmac
 import json
+import logging
 import re
-import sys
 import urllib.parse
 from dataclasses import dataclass
 
 from slimbots.text import clip, one_line
+
+log = logging.getLogger("uptime-relay")
 
 MAX_BODY = 64 * 1024
 MAX_HEADER_LINES = 64
@@ -160,7 +162,7 @@ async def _deliver(on_alerts, alerts):
     try:
         delivered = await on_alerts(alerts)
     except Exception as err:
-        print(f"{type(err).__name__} handing over {len(alerts)} alert(s): {err}", file=sys.stderr)
+        log.error("could not hand over %d alert(s)", len(alerts), exc_info=err)
         return 503
     return 503 if delivered is False else 204
 

@@ -22,20 +22,20 @@ def init_db(conn: sqlite3.Connection) -> None:
 
 bot = Bot(prefix="!", default_data_path="automod.db", store_migrate=init_db)
 
-FLOOD_MESSAGES = bot.setting("AUTOMOD_FLOOD_MESSAGES", 0, type=int)
-FLOOD_SECONDS = bot.setting("AUTOMOD_FLOOD_SECONDS", 10, type=int)
-FLOOD_TIMEOUT = bot.setting("AUTOMOD_FLOOD_TIMEOUT", 300, type=int)
-MENTION_LIMIT = bot.setting("AUTOMOD_MENTION_LIMIT", 0, type=int)
-MENTION_TIMEOUT = bot.setting("AUTOMOD_MENTION_TIMEOUT", 300, type=int)
+LONGEST_TIMEOUT = 28 * 86400
+FLOOD_MESSAGES = bot.setting("AUTOMOD_FLOOD_MESSAGES", 0, type=int, minimum=0)
+FLOOD_SECONDS = bot.setting("AUTOMOD_FLOOD_SECONDS", 10, type=int, minimum=1)
+FLOOD_TIMEOUT = bot.setting("AUTOMOD_FLOOD_TIMEOUT", 300, type=int, minimum=0, maximum=LONGEST_TIMEOUT)
+MENTION_LIMIT = bot.setting("AUTOMOD_MENTION_LIMIT", 0, type=int, minimum=0)
+MENTION_TIMEOUT = bot.setting("AUTOMOD_MENTION_TIMEOUT", 300, type=int, minimum=0, maximum=LONGEST_TIMEOUT)
 LINK_POLICY = bot.setting("AUTOMOD_LINK_POLICY", "off").lower()
 LINK_DOMAINS = bot.setting("AUTOMOD_LINK_DOMAINS", [], type=list)
-NEW_MEMBER_HOURS = bot.setting("AUTOMOD_NEW_MEMBER_LINK_HOURS", 0, type=int)
+NEW_MEMBER_HOURS = bot.setting("AUTOMOD_NEW_MEMBER_LINK_HOURS", 0, type=int, minimum=0)
 WORDS = [w.lower() for w in bot.setting("AUTOMOD_WORDS", [], type=list)]
 WORD_CHANNELS = [c.lower() for c in bot.setting("AUTOMOD_WORD_CHANNELS", [], type=list)]
 LOG_CHANNEL = bot.setting("AUTOMOD_LOG_CHANNEL", "")
 
 EXEMPT_PERMISSIONS = Permissions.MANAGE_MESSAGES
-LONGEST_TIMEOUT = 28 * 86400
 # A backlog message older than this is history people have long read, so it is left alone.
 CATCH_UP_SECONDS = 86400
 
@@ -78,14 +78,6 @@ def settings_problem():
         return "AUTOMOD_LINK_POLICY is deny, so AUTOMOD_LINK_DOMAINS must name what to block"
     if bad := [d for d in LINK_DOMAINS if not listed_host(d)]:
         return f"AUTOMOD_LINK_DOMAINS has entries that are not domains: {', '.join(bad)}"
-    if FLOOD_MESSAGES > 0 and FLOOD_SECONDS < 1:
-        return "AUTOMOD_FLOOD_SECONDS must be at least 1"
-    counts = {"AUTOMOD_FLOOD_MESSAGES": FLOOD_MESSAGES, "AUTOMOD_MENTION_LIMIT": MENTION_LIMIT, "AUTOMOD_NEW_MEMBER_LINK_HOURS": NEW_MEMBER_HOURS}
-    if negative := [name for name, value in counts.items() if value < 0]:
-        return f"{', '.join(negative)} cannot be below 0"
-    timeouts = {"AUTOMOD_FLOOD_TIMEOUT": FLOOD_TIMEOUT, "AUTOMOD_MENTION_TIMEOUT": MENTION_TIMEOUT}
-    if wrong := [name for name, value in timeouts.items() if not 0 <= value <= LONGEST_TIMEOUT]:
-        return f"{', '.join(wrong)} must be between 0 and {LONGEST_TIMEOUT} seconds"
     if unmatchable := [word for word in WORDS if not words_of(word).strip()]:
         return f"AUTOMOD_WORDS has entries with no letters, digits or emoji: {', '.join(unmatchable)}"
     return None
@@ -146,7 +138,7 @@ def _log_action(conn, rule):
 
 
 async def write_modlog(text, *members):
-    """Posts to `AUTOMOD_LOG_CHANNEL` when set; a bad path is reported on stdout once per call, never fatal."""
+    """Posts to `AUTOMOD_LOG_CHANNEL` when set; a bad path is only logged."""
     global _log_channel_id
     if not LOG_CHANNEL:
         return
@@ -156,7 +148,7 @@ async def write_modlog(text, *members):
         if _log_channel_id is None:
             _log_channel_id = await bot.space.find_channel_by_path(LOG_CHANNEL)
         if _log_channel_id is None:
-            print(f"no log channel: nothing matches AUTOMOD_LOG_CHANNEL={LOG_CHANNEL!r}", flush=True)
+            bot.log.warning("nothing was written to the log channel: there is no channel called AUTOMOD_LOG_CHANNEL=%r", LOG_CHANNEL)
             return
         try:
             await bot.client.send(_log_channel_id, text, message_id=message_id, mentions=mentions)
@@ -320,7 +312,7 @@ def unknown_word_channels():
 @bot.event
 async def on_ready():
     if WORDS and (unknown := unknown_word_channels()):
-        print(f"AUTOMOD_WORD_CHANNELS: no channel called {', '.join(unknown)}", flush=True)
+        bot.log.warning("AUTOMOD_WORD_CHANNELS: no channel called %s", ", ".join(unknown))
 
 
 async def lift_refusal(invoker, target):

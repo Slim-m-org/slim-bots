@@ -9,7 +9,7 @@ import contextlib
 import logging
 
 from slimbots import ApiError, Bot, Permissions
-from slimbots.http import is_not_found, is_token_revoked
+from slimbots.http import is_token_revoked
 from slimbots.limits import Cooldown
 from slimbots.media import format_hms, parse_hms
 from slimbots.registration import RegistrationRejected
@@ -28,28 +28,21 @@ lookup = youtube_core.Lookup(user_agent="slimbots-youtube/1.0", api_key=API_KEY)
 
 LINK_HINT = "give a YouTube link, like `{p}yt https://youtu.be/dQw4w9WgXcQ`."
 NOT_PLAYING = "nothing is playing."
+NOT_PRIVATE = "i could not answer you privately - type that again."
 PLAYPAUSE_ID = "yt-playpause"
 _start_locks: dict[str, asyncio.Lock] = {}
 link_cooldown = Cooldown(5.0)
 
 
 async def tell(ctx, text):
-    """Answers only the invoker, falling back to a public reply once the server refuses a private one.
-    A command the member deleted gets no answer at all: the channel is no place for a private one."""
-    try:
-        await ctx.reply_ephemeral(text, public_fallback=True)
-    except ApiError as err:
-        if not is_not_found(err):
-            await ctx.reply(text)
+    """Answers only the invoker; the channel hears no more than that it did not work, such as past the server's 15 minutes."""
+    await ctx.reply_ephemeral(text, public_fallback=NOT_PRIVATE)
 
 
-def may_control(user_id, member, party):
-    if user_id == party.started_by_id:
-        return True
-    if member is not None and member.has_permission(Permissions.MANAGE_CHANNELS):
-        return True
+def is_theirs(user_id, party):
+    """Whether this member started the party or queued what plays now."""
     current = party.current
-    return current is not None and current.queued_by_id == user_id
+    return user_id == party.started_by_id or (current is not None and current.queued_by_id == user_id)
 
 
 def plain(text, limit):
@@ -111,7 +104,7 @@ async def controlled(ctx, verb):
     party = await resolve(ctx)
     if party is None:
         return None
-    if not may_control(ctx.author.id, ctx.author, party):
+    if not is_theirs(ctx.author.id, party) and not ctx.author.has_permission(Permissions.MANAGE_CHANNELS):
         await tell(ctx, f"only the person who started this party, whoever queued this video, or a channel manager can {verb} it.")
         return None
     return party
@@ -302,24 +295,12 @@ async def np_cmd(ctx):
         await tell(ctx, f"{state} {describe(party.current)} at {format_hms(party.position_seconds)}: {party.current.url}")
 
 
-async def _member_for_press(user_id):
-    """The presser with their permissions, read one by one when the bot may not read roles, as a typed command does."""
-    if bot.space is None:
-        return None
-    member = await bot.space.find_member(user_id)
-    if member is not None and bot.space.roles_readable is False:
-        with contextlib.suppress(ApiError):
-            await bot.space.refresh_permissions(member)
-    return member
-
-
 async def _party_for_press(interaction):
     party = parties.party_in(interaction.channel_id) or parties.party_in(await bot.voice.find_member(interaction.user_id))
     if party is None:
         await interaction.reply_ephemeral("nothing is playing in your call.")
         return None
-    member = await _member_for_press(interaction.user_id)
-    if not may_control(interaction.user_id, member, party):
+    if not is_theirs(interaction.user_id, party) and not await interaction.author_can(Permissions.MANAGE_CHANNELS):
         await interaction.reply_ephemeral("only the person who started this party, whoever queued this video, or a channel manager can steer it.")
         return None
     await interaction.ack()

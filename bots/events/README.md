@@ -3,7 +3,7 @@
 A slim-m bot (directory `bots/events`, command `!event`) for small plans like a movie night: it posts the plan with Going and Not going buttons, and reminds the people who said they are going.
 It is deliberately not a calendar: no recurring events, no invitations, no per-person timezones.
 
-Needs `slim-m>=0.30.0`.
+Needs `slim-m>=0.32.0`.
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 It keeps its state in its own sqlite file (`SLIMM_DB_PATH`, default `events.db`).
 

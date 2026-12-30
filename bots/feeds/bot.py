@@ -2,7 +2,6 @@
 """bot-feeds: follows RSS, Atom, YouTube, Reddit, Mastodon and Forgejo release feeds into channels; see README.md."""
 
 import functools
-import sys
 import time
 import urllib.parse
 import uuid
@@ -13,6 +12,7 @@ import source
 import youtube
 from slimbots import ApiError, Bot, Duration, Permissions, style
 from slimbots.http import is_forbidden, is_token_revoked
+from slimbots.lifecycle import log_failure
 from slimbots.text import escape_mentions, format_duration
 
 POST_NAMESPACE = uuid.UUID("b2f4e1a6-7c35-4d0e-8a19-6f3c9d2e5b47")
@@ -22,12 +22,12 @@ LIST_BUDGET = 1800
 
 bot = Bot(prefix="!", default_data_path="feeds.db", store_migrate=db.init_db)
 
-MIN_INTERVAL = max(bot.setting("FEEDS_MIN_INTERVAL", 600, type=int), 60)
+MIN_INTERVAL = bot.setting("FEEDS_MIN_INTERVAL", 600, type=int, minimum=60)
 DEFAULT_INTERVAL = min(max(bot.setting("FEEDS_DEFAULT_INTERVAL", 1800, type=int), MIN_INTERVAL), MAX_INTERVAL)
 SLID_IN_MS = 2 * 24 * 3600 * 1000
 YOUTUBE_INTERVAL = max(MIN_INTERVAL, min(600, DEFAULT_INTERVAL))
 MAX_FEEDS = bot.setting("FEEDS_MAX", 50, type=int)
-MAX_POSTS_PER_POLL = max(bot.setting("FEEDS_MAX_POSTS_PER_POLL", 5, type=int), 0)
+MAX_POSTS_PER_POLL = bot.setting("FEEDS_MAX_POSTS_PER_POLL", 5, type=int, minimum=0)
 TICK_SECONDS = bot.setting("FEEDS_TICK_SECONDS", 60, type=int)
 ALLOW_PRIVATE = bot.setting("FEEDS_ALLOW_PRIVATE", False, type=bool)
 
@@ -128,17 +128,14 @@ async def poll_due():
     for feed in await bot.store.run(db.due_feeds, int(time.time())):
         try:
             await poll_feed(feed)
-        except ApiError as err:
-            if is_token_revoked(err):
-                print("slimm bot token rejected - exiting", file=sys.stderr)
-                raise
-            await note_unexpected(feed, err)
         except Exception as err:
+            if is_token_revoked(err):
+                raise
             await note_unexpected(feed, err)
 
 
 async def note_unexpected(feed, err):
-    print(f"feed {feed['id']} failed: {type(err).__name__}, retrying later", file=sys.stderr)
+    log_failure(bot.log, err, "feed %s failed, trying later", feed["id"])
     await bot.store.run(db.record_failure, feed["id"], f"internal error ({type(err).__name__})", feed["interval"])
 
 

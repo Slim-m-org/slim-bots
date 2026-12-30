@@ -11,7 +11,7 @@ from slimbots.http import ApiError, is_forbidden, is_not_found
 LISTING_NAMESPACE = uuid.UUID("d1f6a9d0-0f0f-4b6a-9b0f-2f6b6f0f9a10")
 
 
-bot = Bot(prefix="!", require_channels=True, default_data_path="roles.db", store_migrate=menu_store.init_db)
+bot = Bot(prefix="!", one_channel=True, default_data_path="roles.db", store_migrate=menu_store.init_db)
 ROLES = bot.setting("SLIMM_ROLES", {}, type=dict)
 
 # The server allows 5 rows of 5 buttons per message (components.rs MAX_ROWS * MAX_BUTTONS_PER_ROW).
@@ -94,8 +94,7 @@ async def post_listing():
     try:
         await bot.client.edit_message(bot.channel, stored or listing_message_id(), listing_text())
     except ApiError as err:
-        # A proxy's bare 404 while the server restarts does not mean the listing was deleted.
-        if not (is_not_found(err) and err.reason):
+        if not is_not_found(err):
             raise
         if stored:
             await store.run(_dismiss_listing, bot.channel)

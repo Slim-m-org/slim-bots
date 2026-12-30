@@ -3,10 +3,8 @@
 Split per docs/framework.md: this is the entry point and the pump loops, mc_core.py and its siblings hold the rest."""
 
 import asyncio
-import sys
 
-from slimbots import ApiError, Bot
-from slimbots.http import is_token_revoked
+from slimbots import Bot
 
 import mc_core as core
 from flow import Batcher, Bridge, MinuteCap
@@ -58,12 +56,7 @@ async def pump_once():
     channel = bridge_channel()
     if post is None or channel is None:
         return
-    try:
-        await bot.client.send(channel, post)
-    except ApiError as err:
-        if is_token_revoked(err):
-            raise
-        print(f"{type(err).__name__}: {err}, dropped one post", file=sys.stderr)
+    await bot.client.try_send(channel, post)
 
 
 @bot.every(ROSTER_SYNC_SECONDS, name="minecraft-roster", enabled=lambda: rcon is not None)
@@ -72,11 +65,11 @@ async def sync_roster():
     try:
         reply = await rcon.command("list")
     except RconError as err:
-        print(f"{err}, keeping the log-derived roster", file=sys.stderr)
+        bot.log.warning("%s, keeping the player list read from the log", err)
         return
     names = core.parse_player_list(reply)
     if names is None:
-        print("rcon `list` gave a reply that is not a player list, keeping the log-derived roster", file=sys.stderr)
+        bot.log.warning("rcon `list` gave a reply that is not a player list, keeping the one read from the log")
         return
     bridge.online = set(names)
 
@@ -95,7 +88,7 @@ async def relay_to_game(message):
     try:
         await rcon.command(command)
     except RconError as err:
-        print(f"{err}, dropped one message for the game", file=sys.stderr)
+        bot.log.warning("%s, dropped one message for the game", err)
 
 
 @bot.event
@@ -125,6 +118,8 @@ async def online_cmd(ctx):
 def prepare():
     """Builds the run state once the settings pass; returns the settings problem, if any."""
     problem = core.check_config()
+    if problem is None and bot.channels and bridge_channel() is None:
+        problem = f"SLIMM_CHANNELS names {len(bot.channels)} channels, so MC_CHANNEL must say which one is the bridge"
     if problem is None:
         setup_state()
     return problem

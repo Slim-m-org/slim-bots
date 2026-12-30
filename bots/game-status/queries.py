@@ -4,9 +4,9 @@ Parsers are pure functions; the query_* coroutines add the socket and always run
 import asyncio
 import errno
 import json
+import logging
 import socket
 import struct
-import sys
 from dataclasses import dataclass
 
 KINDS = ("a2s", "minecraft", "tcp")
@@ -16,6 +16,8 @@ A2S_INFO = 0x49
 MC_PROTOCOL_VERSION = 47
 MAX_MC_PACKET = 1 << 20
 MAX_MOTD = 80
+
+log = logging.getLogger("game-status")
 
 
 class ProtocolError(Exception):
@@ -218,10 +220,10 @@ def reason(err):
 
 
 async def check(kind, host, port, timeout):
-    """Never raises (cancellation aside): any failure, including a hung peer, is a down Status."""
+    """Never raises (cancellation aside): any failure, including a hung peer, is a down Status that says why."""
     try:
         return await asyncio.wait_for(QUERIES[kind](host, port), timeout)
     except Exception as err:
-        if not isinstance(err, (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionRefusedError, ProtocolError)):
-            print(f"game-status: {kind} check of {host}:{port}: {type(err).__name__}: {err}", file=sys.stderr)
+        if not isinstance(err, (asyncio.TimeoutError, asyncio.IncompleteReadError, OSError, ProtocolError)):
+            log.error("unexpected error in a %s check", kind, exc_info=err)
         return down(reason(err))
