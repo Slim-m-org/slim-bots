@@ -31,7 +31,7 @@ If either call fails the bot deletes the half-made channel, frees the member's s
 
 - `TICKETS_STAFF_ROLE` (required): the staff role, by name or id. Members with this role, or Manage Server, can see tickets, claim, close and read transcripts. With it unset the Open button answers that tickets are not set up.
 - `TICKETS_CATEGORY`: a category name or id to file tickets under. Empty, or a name that matches nothing, files them uncategorised.
-- `TICKETS_MAX_TRANSCRIPT`: characters kept per transcript (default 100000). A longer ticket is cut and the transcript says so.
+- `TICKETS_MAX_TRANSCRIPT`: characters kept per transcript (default 100000). A longer ticket keeps its beginning and its end, and the transcript says what was cut.
 - `TICKETS_MAX_REASON`: longest reason text (default 200).
 
 ## Commands and buttons
@@ -55,7 +55,8 @@ That is on purpose: answering tickets is a staff duty.
 
 - **Use threads.** They cannot be made private here, see above.
 - **Keep closed channels.** Close deletes the channel (a soft delete on the server); the transcript in sqlite is the record. The ephemeral confirmation to the person who pressed Close may not be shown once its channel is gone.
-- **Save attachments.** A transcript has message text only; an attachment is not copied.
+- **Save attachments.** An attachment is not copied; its line says how many there were (`[2 attachments]`).
+- **Read an endless history.** Only the newest 10,000 messages of a ticket are read, and the transcript says so when there were more.
 - **Let the opener close their own ticket.** Close is staff only, as asked.
 - **Resume a half-made ticket after a crash.** A restart drops unfinished reservations, and puts a ticket that was mid-close back to open.
 - **Post a transcript to a log channel.** It stays in sqlite and is read with the command.
