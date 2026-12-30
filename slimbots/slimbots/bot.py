@@ -321,7 +321,7 @@ class Bot:
         def decorator(func: Callable[[], Awaitable[Any]]) -> Callable[[], Awaitable[Any]]:
             if name in self._periodic:
                 raise ValueError(f"a periodic task called `{name}` is already registered")
-            self._periodic[name] = Periodic(func, seconds, tuple(fatal), delay_first)
+            self._periodic[name] = Periodic(func, seconds, tuple(fatal), delay_first, before)
 
             async def start() -> None:
                 if name in self._periodic_started:
@@ -329,8 +329,6 @@ class Bot:
                 if enabled is not None and not enabled():
                     self._say_once(logging.INFO, name, "`%s` does not run: this bot's settings leave it switched off", name)
                     return
-                if before is not None:
-                    await before()
                 self._periodic_started.add(name)
                 self.background(self.periodic(name), name=name)
 

@@ -5,6 +5,7 @@ import pytest
 
 from slimbots import ApiError, Bot
 from slimbots.lifecycle import Periodic, run_periodic
+from slimbots.web import ServiceUnreachable
 
 
 class StopLoop(Exception):
@@ -172,28 +173,29 @@ async def test_every_stays_off_while_enabled_is_false_and_says_so_once(caplog):
         task.cancel()
 
 
-async def test_before_runs_first_and_a_failure_leaves_the_task_for_the_next_connect():
+async def test_before_runs_once_and_a_failure_is_tried_again_without_waiting_for_a_new_connect(caplog):
     bot = Bot()
     order = []
-    fail = [True]
 
     async def setup():
         order.append("before")
-        if fail:
-            raise RuntimeError("not yet")
+        if len(order) == 1:
+            raise ServiceUnreachable("the film server could not be reached")
 
-    @bot.every(60, name="tick", before=setup)
+    @bot.every(0.001, name="tick", before=setup)
     async def tick():
         order.append("tick")
 
     await bot._dispatch_event("on_connect")
-    assert not bot._background_tasks
-    fail.clear()
-    await bot._dispatch_event("on_connect")
-    await asyncio.sleep(0)
-    assert order == ["before", "before", "tick"]
+    for _ in range(500):
+        if len(order) >= 4:
+            break
+        await asyncio.sleep(0.001)
     for task in list(bot._background_tasks):
         task.cancel()
+    assert order[:4] == ["before", "before", "tick", "tick"]
+    assert [r.getMessage() for r in caplog.records] == [
+        "tick failed, retrying next cycle: ServiceUnreachable: the film server could not be reached"]
 
 
 def test_a_name_can_only_be_registered_once():

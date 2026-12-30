@@ -84,6 +84,7 @@ class Periodic:
     seconds: float | Callable[[], float]
     fatal: tuple[type[BaseException], ...] = ()
     delay_first: bool = False
+    before: Callable[[], Awaitable[Any]] | None = None
 
     def interval(self) -> float:
         return self.seconds() if callable(self.seconds) else self.seconds
@@ -97,9 +98,13 @@ async def run_periodic(name: str, spec: Periodic) -> None:
     """Runs `spec.func` forever; a failure is logged and retried next cycle unless it is a revoked token or `fatal`."""
     if spec.delay_first:
         await asyncio.sleep(spec.interval())
+    before = spec.before
     while True:
         wait = 0.0
         try:
+            if before is not None:
+                await before()
+                before = None
             result = await spec.func()
             if isinstance(result, (int, float)) and not isinstance(result, bool):
                 wait = result

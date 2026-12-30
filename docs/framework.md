@@ -281,7 +281,7 @@ A plain repeat needs none of this; use `every`.
 `@bot.every(seconds, *, name, fatal=(), delay_first=False, on="connect", enabled=None, before=None)` is the loop most bots want: it runs the decorated coroutine every `seconds` as a supervised background task, started once per process rather than once per reconnect.
 A failed cycle is logged and retried on the next one, whatever it raised; a revoked token and any exception type in `fatal` (a rejected service key, say) end the loop and so, as above, the bot.
 `seconds` may be a function, read every cycle; a number the coroutine returns is a minimum wait before the next one, which is how a rate-limited poll backs off.
-`delay_first=True` waits one interval before the first run, `on="ready"` starts it after the backlog replay instead of on connect, `enabled` is a function that keeps it off while false (said once in the log), and `before` is a coroutine awaited at each connect until the task has started (if it raises, the task starts on a later connect).
+`delay_first=True` waits one interval before the first run, `on="ready"` starts it after the backlog replay instead of on connect, `enabled` is a function that keeps it off while false (said once in the log), and `before` is a coroutine awaited once ahead of the first run (if it raises, that cycle failed like any other and the next one tries it again).
 `bot.periodic(name)` returns the loop for a test to drive without a connection.
 
 `Bot(default_data_path="casino.db")` gives `bot.data_path`: `SLIMM_DB_PATH` if set, else that default - the one place a bot's own sqlite file path is derived, instead of every bot re-deriving `os.environ.get("SLIMM_DB_PATH", "...")` by hand.

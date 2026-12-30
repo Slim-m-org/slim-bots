@@ -45,6 +45,7 @@ This project does not yet follow strict semantic versioning - it is pre-1.0, and
 - A web page in place of an answer is named in the log, never quoted.
 - After a restart of the server, bots come back 1 to 10 seconds apart instead of all at once.
 - `@bot.every(0)` waits a second between runs instead of none.
+- A `before=` that fails is tried again on the next cycle. The loop used to stay off until the bot lost its connection, so a bot started before the service it reads never began.
 - That another bot holds `help` is no longer a warning at every start, and no line of the log names a member by id.
 - The examples on the PyPI page run; three of them did not.
 
