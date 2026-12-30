@@ -1,18 +1,17 @@
 # slimbots
 
-A discord.py-shaped bot framework for [slim-m](https://github.com/Slim-m-org/slim-m): a `Bot()` constructor, `@bot.command`, `ctx`, and a live `Space`/`Canvas` model, plus the safeguards seven real bots each used to rebuild by hand (bot-ignore, cooldowns, permission gates, clean lifecycle, a supervised background task).
+A discord.py-shaped bot framework for [slim-m](https://github.com/Slim-m-org/slim-m): a `Bot()` constructor, `@bot.command`, `ctx`, and a live `Space`/`Canvas` model, plus the safeguards every bot needs (ignoring other bots, cooldowns, permission gates, clean start and stop, supervised background tasks).
 
 ```bash
 pip install slim-m
 ```
 
-The distribution is named `slim-m` on PyPI; the import stays `slimbots`. `bot-casino` in the [slim-bots](https://github.com/Slim-m-org/slim-bots) repo is the reference port built on this; `docs/framework.md` there is the deeper reference for everything this page only shows the shape of.
+The distribution is named `slim-m` on PyPI; the import stays `slimbots`.
+The [slim-bots](https://github.com/Slim-m-org/slim-bots) repo holds about thirty bots built on it, `bots/_template` to copy, and `docs/framework.md`, the full reference for everything this page only shows the shape of.
 
 ## A minimal bot
 
 ```python
-import os
-
 from slimbots import Bot
 
 bot = Bot(prefix="!")
@@ -27,144 +26,176 @@ if __name__ == "__main__":
     bot.run_cli()
 ```
 
-`bot.run_cli(check=...)` is the `__main__` entry point: it runs each pre-flight `check` (a function returning a problem string or `None`), exits with the first problem or with a missing-config `RuntimeError`'s message, and otherwise exits with `run()`'s code.
-
-`Bot()` reads `SLIMM_URL`, `SLIMM_BOT_TOKEN`, and `SLIMM_CHANNELS` (comma-separated channel ids) itself - nothing above needs `import os` just to wire those up. Run it with:
+`Bot()` reads `SLIMM_URL`, `SLIMM_BOT_TOKEN` and `SLIMM_CHANNELS` (comma-separated channel ids, all channels the bot can see when unset) itself.
+Save the code above as `bot.py` and run it with:
 
 ```bash
 SLIMM_URL=https://your.space SLIMM_BOT_TOKEN=slimbot_... SLIMM_CHANNELS=<channel-uuid> python3 bot.py
 ```
 
+An admin makes the bot and its token in the Bots section of Space settings.
+The token is shown once; a lost one is replaced there with a new one, and the old one stops working at that moment.
+A bot whose token is refused stops instead of trying again.
+
+`bot.run_cli()` checks every setting first and names all that are wrong in one message, prints a log line for what happens, and stops cleanly on Ctrl-C.
+`run_cli(check=...)` adds your own checks: a function that returns a sentence about what is wrong, or `None`.
+
 `SLIMM_PREFIX` overrides the prefix a script passes, so bots sharing a channel can each answer their own; `@username <command>` also works for any bot.
 `SLIMM_LISTEN_VOICE_CHATS=1` makes a channel-scoped bot read voice channels' chats too.
-
-A bot token is minted by an admin in the Bots section of Space settings, is shown once, and does not rotate. A `401` is terminal - `bot.run()` treats a revoked token as a reason to stop, not retry.
+`SLIMM_LOG_LEVEL=debug` shows more in the log.
 
 ## Commands
 
-`@bot.command` registers `async def name(ctx, *typed_args)`. Arguments convert from the function's own annotations:
+`@bot.command` registers `async def name(ctx, *typed_args)`.
+Arguments convert from the function's own annotations:
 
 ```python
-from slimbots import Member
+from slimbots import Duration, Member
 
 
 @bot.command(help="Say hi to someone")
 async def greet(ctx, member: Member, text: str = "hello"):
     await ctx.reply(f"{text}, {member.display_name}!")
+
+
+@bot.command(help="Keep someone quiet for a while")
+async def quiet(ctx, member: Member, duration: Duration | None = None, *, reason: str = "no reason given"):
+    await ctx.reply(f"{member.display_name}: {int(duration or 600)} seconds, {reason}")
 ```
 
-- `int` / `float` convert one token, or reply with a clear `BadArgument` instead of a traceback.
-- `str` is one token, unless it is the *last* parameter, in which case it consumes the rest of the message (`text` above).
-- `Member` resolves `@username` or a bare username/id against `bot.space`.
-- `Duration` (`10m`, `2h30m`) and `TimeOfDay` (`14:30`) convert a token into seconds or an hour/minute pair - built for exactly the reminder-bot shape.
-- A parameter with a default is optional; a missing required one names itself in the reply.
+- `int` and `float` convert one word, or reply with what was wrong instead of failing.
+- `str` is one word, unless it is the *last* parameter, in which case it takes the rest of the message (`text` and `reason` above).
+- `Member`, `Channel` and `Role` find what a member named; `Duration` (`10m`, `2h30m`) and `TimeOfDay` (`14:30`) read a time.
+- `bool`, an `Enum`, a `Literal` and any function of your own that takes the word work too.
+- A parameter with a default is optional, and so is the `| None` (or `Optional`) form; a missing required one is named in the reply.
 
-`help` is generated automatically from whatever gets registered, unless a bot defines its own `help` command first.
+`help` is generated from whatever gets registered, unless a bot defines its own `help` command first.
 
 ## Command groups
 
-A group dispatches its first argument token to a registered subcommand, the same shape `!remind in 10m <text>` needs:
+A group hands its first word to a registered subcommand, the shape `!remind in 10m <text>` needs:
 
 ```python
 @bot.group(help="Schedule a reminder")
 async def remind(ctx, rest: str = ""):
-    await ctx.reply("try `!remind in <duration> <text>` or `!remind at <HH:MM> <text>`")
+    await ctx.reply("try `!remind in <duration> <text>`")
 
 
 @remind.command(name="in", usage="<duration> <text>")
-async def remind_in(ctx, duration, text: str):
-    await ctx.reply(f"in {int(duration)}s: {text}")
+async def remind_in(ctx, duration: Duration, text: str):
+    await ctx.reply(f"in {int(duration)} seconds: {text}")
 ```
 
-An unrecognised or bare invocation falls back to the group's own function. `bot-reminders` in the templates repo is the worked example.
+An unrecognised or bare call falls back to the group's own function.
+`bots/reminders` is the worked example.
 
 ## Settings
 
-`bot.setting(name, default=None, *, type=str, required=False)` reads one of a bot's *own* env vars the same way `Bot` reads its three, converting via `type` (`int`, `float`, `bool`, `list` for a comma-separated one, or `dict` for comma-separated `key:value` pairs):
+`bot.setting(name, default=None, *, type=str, required=False, minimum=None, maximum=None)` reads one of a bot's *own* environment variables.
+`type` is `int`, `float`, `bool`, `list` for a comma-separated one, or `dict` for comma-separated `key:value` pairs:
 
 ```python
-JELLYFIN_URL = bot.setting("JELLYFIN_URL", required=True)
-JELLYFIN_POLL_SECONDS = bot.setting("JELLYFIN_POLL_SECONDS", 300, type=int)
+WEATHER_URL = bot.setting("WEATHER_URL", required=True)
+WEATHER_POLL_SECONDS = bot.setting("WEATHER_POLL_SECONDS", 300, type=int, minimum=10)
 ```
 
-A missing `required=True` value is never raised at the `setting()` call itself; it is collected and reported together with a missing `SLIMM_URL`/token/channels in one clear error when `bot.start()` runs. `Bot(default_data_path="mybot.db")` gives `bot.data_path` - the one place a bot's own sqlite file lives, derived from `SLIMM_DB_PATH` or that default.
+A missing or wrong value does not raise there; it is reported together with every other one when the bot starts.
+`Bot(default_data_path="mybot.db")` gives `bot.data_path`, the place of a bot's own sqlite file, which `SLIMM_DB_PATH` can move.
 
 ## Background tasks
 
-`bot.background(coro, name=None)` is the only way a bot should start a loop that outlives one command:
+`@bot.every` runs a function again and again for as long as the bot runs:
 
 ```python
-@bot.event
-async def on_ready():
-    bot.background(poll_loop(), name="poll")
-
-
-async def poll_loop():
-    while True:
-        await do_the_poll()
-        await asyncio.sleep(300)
+@bot.every(WEATHER_POLL_SECONDS, name="weather")
+async def look_at_the_weather():
+    bot.log.info("looked at the weather")
 ```
 
-For a loop that just does something every so often, use `bot.every` instead of writing the loop:
+It starts once, not again after a lost connection, and a run that fails is logged and tried again next time.
+`fatal=(ServiceAuthError,)` names errors that should stop the bot, `delay_first=True` waits one interval before the first run, and a number returned from the function is a minimum wait before the next one.
+
+`bot.background(coro, name="...")` is for a task that is not a plain repeat.
+It keeps hold of the task, which a bare `asyncio.create_task(...)` does not, and an error in it stops the bot, so that whatever runs the bot starts it again.
+`on_ready` runs after every reconnect, so a loop started there needs `once=True`, or there are two of them after the first lost connection.
+
+## Buttons, embeds and polls
 
 ```python
-@bot.every(300, name="poll", fatal=(ServiceAuthError,))
-async def poll():
-    await do_the_poll()
+from slimbots import Button, Embed, rows
+
+
+@bot.command(help="Ask who is in")
+async def rsvp(ctx, question: str):
+    await ctx.reply(question, components=rows([Button("I'm in", "rsvp:yes", style="primary"), Button("Not me", "rsvp:no")]))
+
+
+@bot.button(prefix="rsvp:")
+async def on_rsvp(interaction):
+    await interaction.reply_ephemeral("got it, only you can see this.")
+
+
+@bot.command(help="Show a card")
+async def card(ctx):
+    await ctx.reply(embed=Embed(title="Balance").add_field("chips", "120"))
+
+
+@bot.command(help="Ask what to play")
+async def poll(ctx):
+    await ctx.send_poll("what do we play?", ["chess", "go"])
 ```
 
-It starts once per process (not once per reconnect), logs a failed cycle and retries on the next one, and stops the bot on a revoked token or any `fatal` type.
-`seconds` may be a function read every cycle, `delay_first=True` waits one interval before the first run, `on="ready"` starts it after the backlog replay, and a number returned from the function is a minimum wait before the next cycle.
-
-A plain `asyncio.create_task(...)` is only weakly referenced by the event loop and can be silently garbage-collected mid-run; `bot.background` holds a strong reference for as long as it runs. An unhandled exception in it (a `401` included) is treated as fatal: logged, the bot's main loop cancelled, and `bot.run()` exits non-zero so a container restarts it, instead of the loop's failure going unnoticed while the rest of the bot carries on.
-
-## Embeds
-
-```python
-from slimbots import Embed
-
-await ctx.reply(embed=Embed(title="Balance").add_field("chips", str(balance)))
-```
-
-`Embed` serializes to slim-m's real wire shape and sends for real; if an older server rejects the field as unknown, the framework retries once as the embed's own rendered markdown instead, so a bot degrades rather than breaking.
+`ctx.reply_ephemeral(text)` answers a command so that only its author sees it.
+What a bot sends pings nobody unless the bot names them with `mentions=[...]`.
+A text over the 4000 characters a message may have is cut; `slimbots.text.pages(text)` splits it instead.
 
 ## The Space model
 
 `bot.space` is `members`, `channels`, `roles` as live dicts, refreshed on connect:
 
 ```python
-member = bot.space.get_member("nick")
-await bot.space.grant_role(member, role)
+from slimbots import Permissions, Role
+
+
+@bot.command(help="Give someone a role", requires=Permissions.MANAGE_ROLES)
+async def promote(ctx, member: Member, role: Role):
+    await bot.space.grant_role(member, role)
+    await ctx.reply(f"{member.display_name} is {role.name} now.")
 ```
 
-`member.has_permission(permission)` checks the *caller's* base permissions - never the bot's own, which can hold anything a human member can, including `ADMINISTRATOR`.
+`requires=` looks at the member who typed the command, never at the bot, which can hold anything a member can.
+The server still refuses what the bot itself may not do, and the reply then names the permission it lacks.
 
 ## Testing
 
-`slimbots.testing.FakeAsyncClient` never touches the network:
+`slimbots.testing` runs a bot without a server or a token:
 
 ```python
-from slimbots.testing import FakeAsyncClient
+from slimbots.testing import FakeAsyncClient, handle_frame, human, wire_bot
 
-client = FakeAsyncClient(me_id="bot-1")
-bot.client = client
-await bot.process_message({"id": "m1", "author_id": "u1", "channel_id": "c1", "content": "!ping"})
-assert client.sent[-1]["content"] == "pong"
+
+def test_ping_answers():
+    client = FakeAsyncClient(me_id="bot-1")
+    client.respond("GET", "/users/u-1", human("u-1", "sam"))
+    wire_bot(bot, client)
+    message = {"id": "m1", "author_id": "u-1", "channel_id": "c1", "content": "!ping", "seq": 1}
+    handle_frame(bot, {"type": "message.created", "channel_id": "c1", "message": message})
+    assert client.sent[-1]["content"] == "pong"
 ```
 
-Pre-stubbed routes (`/me`, `/channels`, `/members`, `/roles`, `/bots/commands`) work out of the box; stub anything else with `client.respond(method, path, response_or_exception)` - an unstubbed call raises immediately rather than hanging, so a forgotten stub fails the test loudly at the call it forgot, not a confusing assertion three lines later.
+The everyday routes (`/me`, `/channels`, `/members`, `/roles`, sending) answer out of the box; `client.respond(method, path, response_or_exception)` adds any other.
+A call nobody stubbed raises at once, so a forgotten stub fails the test at the call it forgot.
 
 ## Where to go deeper
 
-`docs/framework.md` and the seven bot templates in [slim-bots](https://github.com/Slim-m-org/slim-bots) cover the rest: command registration with the server, channel scoping and durable cursors, cooldowns and permission gates, the Canvas model for the Voice Canvas, typed event dispatch, calling outside services with `JsonService` and the url policy, button choosers, and every safeguard's own reasoning.
+[`docs/getting-started.md`](https://github.com/Slim-m-org/slim-bots/blob/main/docs/getting-started.md) walks from "I want a bot" to "it is running".
+[`docs/framework.md`](https://github.com/Slim-m-org/slim-bots/blob/main/docs/framework.md) covers the rest: storing data, calls and screen shares, the Voice Canvas, typed events, other services over the web, menu entries, the log and the health file, and the reasons behind each safeguard.
 
 ## Installing an unreleased version
 
-```
+```bash
 pip install "slim-m @ git+https://github.com/Slim-m-org/slim-bots.git@main#subdirectory=slimbots"
 ```
-
-Each template's `requirements.txt` pins one of the two install lines above.
 
 ## Licence
 
