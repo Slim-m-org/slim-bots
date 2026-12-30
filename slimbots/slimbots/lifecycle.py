@@ -5,17 +5,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
-import sys
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from websockets.exceptions import WebSocketException
 
 from .http import ApiError, is_token_revoked
+from .web import ServiceError
 
 log = logging.getLogger(__name__)
 
-OUTSIDE_FAILURES = (ApiError, OSError, WebSocketException)
+OUTSIDE_FAILURES = (ApiError, OSError, WebSocketException, ServiceError)
 
 
 def log_failure(logger: logging.Logger, err: BaseException, message: str, *args: Any) -> None:
@@ -31,7 +31,7 @@ async def run_with_shutdown(task: asyncio.Task[Any]) -> Any:
     loop = asyncio.get_running_loop()
 
     def cancel() -> None:
-        print("shutting down", file=sys.stderr)
+        log.info("stopping: asked to by the system")
         task.cancel()
 
     installed = []

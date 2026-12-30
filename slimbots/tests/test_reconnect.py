@@ -6,9 +6,11 @@ import logging
 import pytest
 
 from slimbots import Bot
+from slimbots.bot import TOKEN_REFUSED_EXIT
 from slimbots.http import ApiError
 from slimbots.reconnect import Backoff
 from slimbots.registration import RegistrationRejected
+from slimbots.testing import FakeAsyncClient, wire_bot
 
 NO_JITTER = lambda low, high: 1.0  # noqa: E731
 
@@ -80,6 +82,7 @@ def test_a_connection_that_never_got_ready_never_counts_as_stable():
 
 def a_bot():
     bot = Bot(base_delay=1.0, max_delay=8.0)
+    wire_bot(bot, FakeAsyncClient())
     bot._jitter = NO_JITTER
     return bot
 
@@ -172,7 +175,7 @@ async def test_a_revoked_token_ends_the_run_at_once_without_a_wait(monkeypatch):
         raise ApiError(401, {"error": "revoked"})
 
     monkeypatch.setattr(bot, "_connect_once", connect_once)
-    assert await bot._run_forever() == 1
+    assert await bot._run_forever() == TOKEN_REFUSED_EXIT
     assert waits == []
 
 
@@ -188,7 +191,7 @@ async def test_a_rejected_registration_ends_the_run_at_once_without_a_wait(monke
     assert waits == []
 
 
-async def test_the_failure_log_names_the_wait_that_was_actually_slept(monkeypatch, caplog):
+async def test_a_failure_is_one_line_naming_the_server_and_the_cause(monkeypatch, caplog):
     bot, attempts = a_bot(), []
     bot._jitter = lambda low, high: 1.5
     waits = await slept(monkeypatch)
@@ -203,7 +206,8 @@ async def test_the_failure_log_names_the_wait_that_was_actually_slept(monkeypatc
     with caplog.at_level(logging.WARNING), pytest.raises(asyncio.CancelledError):
         await bot._run_forever()
     assert waits == [1.5]
-    assert "retrying in 1.5s" in caplog.records[0].getMessage()
+    (line,) = [r.getMessage() for r in caplog.records]
+    assert "fake.invalid" in line and "connection refused" in line
 
 
 class FakeGateway:

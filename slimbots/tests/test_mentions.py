@@ -78,7 +78,8 @@ async def test_send_edit_and_the_plain_fallback_are_limited():
 
 @pytest.mark.parametrize(("error", "settled"), [
     (None, True),
-    (ApiError(403, {"error": "forbidden"}), True),
+    (ApiError(403, {"error": "forbidden"}), False),
+    (ApiError(400, {"error": "too long"}), True),
     (ApiError(429, {"error": "slow down"}), False),
     (ApiError(503), False),
     (ApiError(None, "no route"), False),

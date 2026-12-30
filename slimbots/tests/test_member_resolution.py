@@ -2,10 +2,11 @@
 
 import pytest
 
+from slimbots import Bot, Member
 from slimbots.commands import BadArgument, _convert_member
 from slimbots.http import ApiError
 from slimbots.space import Space
-from slimbots.testing import FakeAsyncClient, human
+from slimbots.testing import FakeAsyncClient, human, wire_bot
 
 # Roster order is id order, so the older impostor comes first, as it would from `GET /members`.
 ROSTER = [
@@ -70,3 +71,25 @@ async def test_resolve_member_reads_a_stored_id_and_never_a_name():
     assert (await space.resolve_member("u2")).id == "u2"
     with pytest.raises(ApiError):
         await space.resolve_member("alice")
+
+
+@pytest.mark.parametrize("failure, words", [
+    (ApiError(400, "invalid uuid"), "no member called `ghost` here"),
+    (ApiError(404, {"error": "no such user"}), "no member called `ghost` here"),
+    (ApiError(502, "down"), "could not look up `ghost`; try again in a moment"),
+    (ApiError(None, "connection reset"), "could not look up `ghost`; try again in a moment"),
+    (ApiError(404, "404 page not found"), "could not look up `ghost`; try again in a moment"),
+], ids=["not-an-id", "gone", "bad-gateway", "network", "a-proxys-404"])
+async def test_a_failed_lookup_is_not_told_as_a_missing_member(failure, words):
+    client, bot = FakeAsyncClient(), Bot(prefix="!")
+    wire_bot(bot, client)
+    client.respond("GET", "/members", [human("u1")])
+    await bot.space.refresh_members()
+    client.respond("GET", "/users/ghost", failure)
+
+    @bot.command()
+    async def who(ctx, member: Member):
+        await ctx.reply(member.display_name)
+
+    await bot.process_message({"id": "m1", "author_id": "u1", "channel_id": "c1", "content": "!who ghost"})
+    assert client.ephemerals[-1]["content"] == words

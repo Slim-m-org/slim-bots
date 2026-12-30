@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Sequence
 from .choices import canonical_choice, option_entries, validate_choices
 from .converters import Duration, TimeOfDay
 from .exceptions import BadArgument, CheckFailure, CommandOnCooldown, MissingPermissions, MissingRequiredArgument
-from .http import ApiError
+from .http import ApiError, is_not_found, is_token_revoked
 from .limits import Cooldown
 from .models import Member
 
@@ -104,8 +104,12 @@ async def _convert_member(ctx: Context, token: str) -> Member:
     if member is None:
         try:
             member = await ctx.bot.space.fetch_member(needle)
-        except ApiError:
-            member = None
+        except ApiError as err:
+            if is_token_revoked(err):
+                raise
+            # A name is no id, so the server refuses it with a 400; anything else says nothing about the member.
+            if err.status != 400 and not is_not_found(err):
+                raise BadArgument(f"could not look up `{token}`; try again in a moment") from err
     if member is None:
         raise BadArgument(f"no member called `{token}` here")
     return member

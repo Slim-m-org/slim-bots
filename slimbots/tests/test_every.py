@@ -152,7 +152,8 @@ async def test_every_can_wait_for_ready_instead_of_connect():
         task.cancel()
 
 
-async def test_every_stays_off_while_enabled_is_false():
+async def test_every_stays_off_while_enabled_is_false_and_says_so_once(caplog):
+    caplog.set_level(logging.INFO)
     bot = Bot()
     on = []
 
@@ -161,7 +162,9 @@ async def test_every_stays_off_while_enabled_is_false():
         pass
 
     await bot._dispatch_event("on_connect")
+    await bot._dispatch_event("on_connect")
     assert not bot._background_tasks
+    assert [r.getMessage() for r in caplog.records] == ["`tick` does not run: this bot's settings leave it switched off"]
     on.append(1)
     await bot._dispatch_event("on_connect")
     assert len(bot._background_tasks) == 1

@@ -11,12 +11,12 @@ import logging
 import os
 import random
 import sqlite3
-import sys
 import time
+import urllib.parse
 from types import ModuleType
 from typing import Any, Awaitable, Callable, Coroutine, Iterable, Literal, Mapping, NoReturn, Sequence
 
-from . import catchup, connector, cursor, default_icon, look
+from . import catchup, connector, cursor, default_icon, health, look
 from . import events as ev
 from .authors import AuthorFilter
 from .canvas import Canvas
@@ -28,7 +28,9 @@ from .gateway import Gateway
 from .interactions import ButtonHandler, ButtonRoutes, dispatch_press, dispatch_ui
 from .http import ApiError, AsyncClient, is_forbidden, is_token_revoked
 from .lifecycle import Periodic, guard_dispatch, log_failure, run_periodic, run_with_shutdown
+from .logs import name_nameless, setup_logging
 from .models import Member
+from .outage import Outage, server_restarted
 from .reconnect import Backoff
 from .registration import RegistrationConflict, RegistrationRejected, register_commands
 from .runs import RunHandler, RunRoutes, dispatch_run
@@ -60,6 +62,12 @@ CURSOR_FLUSH_SECONDS = 0.1
 CURSOR_RETRY_SECONDS = 1.0
 # Seconds the cursor connection waits on a lock another connection to the same file holds.
 CURSOR_BUSY_SECONDS = 1.0
+
+# The exit code for a token the server refuses: starting again cannot help, so a supervisor may leave the bot down.
+TOKEN_REFUSED_EXIT = 77
+TOKEN_REFUSED = "the server refuses this bot's token; it was replaced, revoked or mistyped"
+# After a server restart every bot comes back at once, so the first try waits a random time in this range.
+AFTER_RESTART_SECONDS = (1.0, 10.0)
 
 log = logging.getLogger(__name__)
 UNEXPECTED_ERROR_REPLY = "something went wrong running that command; try again in a moment."
@@ -122,6 +130,16 @@ _CHANNEL_EVENT_FRAMES: dict[str, EventFrame] = {
 }
 
 
+def _refused_by_server(err: ApiError) -> str:
+    """What a member reads when the server refused something a command did; the permission the bot lacks, when it is named."""
+    if not is_forbidden(err):
+        return UNEXPECTED_ERROR_REPLY
+    if err.missing:
+        names = ", ".join(name.replace("_", " ").capitalize() for name in err.missing)
+        return f"I can't do that: my account is missing a permission ({names})."
+    return f"I can't do that: {err.reason or 'missing permission'}"
+
+
 class Bot:
     """Owns everything a bot script would otherwise wire up by hand."""
 
@@ -134,6 +152,8 @@ class Bot:
         mention_commands: bool = True, max_replay_age: float | None = DEFAULT_MAX_REPLAY_AGE, ordered_events: bool = False,
         connector: bool | None = None,
     ) -> None:
+        # For the bot's own lines: `bot.log.info("...")`, shown by `run_cli` with time, level and name.
+        self.log = logging.getLogger("bot")
         self.prefix = os.environ.get("SLIMM_PREFIX") or prefix
         self.username: str | None = None
         self.permissions_readable: bool | None = None
@@ -187,6 +207,7 @@ class Bot:
         self._main_task: asyncio.Task[Any] | None = None
         self._gateway: Gateway | None = None
         self._dropped_commands: set[str] = set()
+        self._said: set[str] = set()
         self._held_live: list[tuple[str | None, dict[str, Any]]] | None = None
         self._replayed_ids: set[str] = set()
         self.moderation_head: int | None = None
@@ -245,8 +266,13 @@ class Bot:
         self._global_checks.append(func)
         return func
 
-    def background(self, coro: Coroutine[Any, Any, Any], *, name: str | None = None) -> asyncio.Task[Any]:
-        """Runs `coro` as a supervised task: held strongly, cancelled on shutdown, and a real exception stops the bot."""
+    def background(self, coro: Coroutine[Any, Any, Any], *, name: str | None = None, once: bool = False) -> asyncio.Task[Any]:
+        """Runs `coro` as a supervised task: held strongly, cancelled on shutdown, and a real exception stops the bot.
+        `once` keeps a task of that `name` that is still running and returns it, for a loop started in `on_ready`."""
+        running = next((t for t in self._background_tasks if t.get_name() == name and not t.done()), None) if once else None
+        if running is not None:
+            coro.close()
+            return running
         task = asyncio.create_task(coro, name=name)
         self._background_tasks.add(task)
         task.add_done_callback(self._on_background_done)
@@ -264,7 +290,10 @@ class Bot:
             self._periodic[name] = Periodic(func, seconds, tuple(fatal), delay_first)
 
             async def start() -> None:
-                if name in self._periodic_started or (enabled is not None and not enabled()):
+                if name in self._periodic_started:
+                    return
+                if enabled is not None and not enabled():
+                    self._say_once(logging.INFO, name, "`%s` does not run: this bot's settings leave it switched off", name)
                     return
                 if before is not None:
                     await before()
@@ -289,11 +318,17 @@ class Bot:
         self._fatal_error = err
         label = task.get_name() or "background task"
         if is_token_revoked(err):
-            print(f"{label}: token rejected - revoked?", file=sys.stderr)
+            log.critical("%s: %s", label, TOKEN_REFUSED)
         else:
             log_failure(log, err, "%s failed", label)
         if self._main_task is not None:
             self._main_task.cancel()
+
+    def _say_once(self, level: int, key: str, message: str, *args: Any) -> None:
+        """Logs a note about `key` the first time only, for something each reconnect finds again."""
+        if key not in self._said:
+            self._said.add(key)
+            log.log(level, message, *args)
 
     def setting(self, name: str, default: Any = None, *, type: type = str, required: bool = False) -> Any:
         """One config value, converted by `type`: a connector's host value first, then the environment.
@@ -521,7 +556,7 @@ class Bot:
         self._dropped_commands = set()
         try:
             await register_commands(
-                self.client, prefix=self.prefix, commands=self.unique_commands(), on_dropped=self._note_dropped_commands,
+                self.client, prefix=self.prefix, commands=self.unique_commands(), on_dropped=self._note_dropped_commands, say=self._say_once,
             )
         except RegistrationConflict as err:
             log.error("the server refused this bot's commands: %s", err.reason or err)
@@ -698,7 +733,8 @@ class Bot:
             )
             return
         self.permissions_readable = True
-        log.warning(
+        self._say_once(
+            logging.INFO, "roles",
             "cannot read roles (GET /roles needs MANAGE_ROLES); reading each member's permissions from "
             "GET /members/{id}/permissions instead",
         )
@@ -741,9 +777,8 @@ class Bot:
         except ApiError as err:
             if is_token_revoked(err):
                 raise
-            reply = f"I can't do that: {err.reason or 'missing permission'}" if is_forbidden(err) \
-                else UNEXPECTED_ERROR_REPLY
-            await self._reply_refusal(ctx, reply)
+            log_failure(log, err, "command `%s` in channel %s stopped", command.name, ctx.channel_id)
+            await self._reply_refusal(ctx, _refused_by_server(err))
             await self._dispatch_event("on_command_error", ctx, err)
         except Exception as err:
             log.error("unhandled error in command `%s`", command.name, exc_info=err)
@@ -954,6 +989,7 @@ class Bot:
         await self._register_commands()
         if self._ui:
             self._ui_registered = await register_ui(self.client, self._ui)
+        name_nameless(self.username)
         # Subscribed before the snapshot, so a change landing while the bot connects arrives as a queued frame.
         async with await Gateway.open(self.client) as gateway:
             await self.space.refresh_channels()
@@ -977,6 +1013,7 @@ class Bot:
         self._replayed_ids.clear()
         ready = asyncio.create_task(self._catch_up_then_ready(mark_ready))
         pump = asyncio.create_task(self._pump_frames(gateway))
+        healthy = asyncio.create_task(health.keep_touching())
         pending = {ready, pump}
         try:
             while pump in pending:
@@ -984,9 +1021,9 @@ class Bot:
                 for task in done:
                     task.result()
         finally:
-            for task in (ready, pump):
+            for task in (ready, pump, healthy):
                 task.cancel()
-            await asyncio.gather(ready, pump, return_exceptions=True)
+            await asyncio.gather(ready, pump, healthy, return_exceptions=True)
 
     async def _pump_frames(self, gateway: Gateway) -> None:
         async for frame in gateway.frames():
@@ -1024,26 +1061,43 @@ class Bot:
         await self.send_frame({"type": "typing", "channel_id": channel_id})
 
     async def _run_forever(self):
+        assert self.client is not None, "_run_forever needs start() to have run"
+        client = self.client
         backoff = Backoff(self.base_delay, self.max_delay, clock=self._clock, jitter=self._jitter)
+        outage = Outage(log, urllib.parse.urlsplit(client.base).netloc, self._clock)
+
+        def ready() -> None:
+            backoff.ready()
+            client.failure_level = logging.INFO
+            outage.over(self._introduction())
+
         while True:
             backoff.connecting()
+            client.failure_level = logging.DEBUG
             failure = None
             try:
-                await self._connect_once(backoff.ready)
+                await self._connect_once(ready)
             except RegistrationRejected as err:
-                print(f"the server refused this bot's registration at {err.route}: {err.reason or err.body}", file=sys.stderr)
+                log.critical("the server refused this bot's registration at %s: %s", err.route, err)
                 return 1
             except Exception as err:
                 if is_token_revoked(err):
-                    print("token rejected - revoked?", file=sys.stderr)
-                    return 1
-                if self.connector and isinstance(err, ApiError) and is_forbidden(err):
-                    print(f"the host refused this connector: {err.reason or err}; check what the Dock approved", file=sys.stderr)
+                    log.critical(TOKEN_REFUSED)
+                    return TOKEN_REFUSED_EXIT
+                if self.connector and is_forbidden(err):
+                    self._say_once(logging.ERROR, "connector", "the host refused this connector: %s; check what the Dock approved", err)
                 failure = err
             wait = backoff.next_wait()
             if failure is not None:
-                log_failure(log, failure, "connection failed, retrying in %.1fs", wait)
+                outage.failed(failure)
+                if server_restarted(failure):
+                    wait = max(wait, self._jitter(*AFTER_RESTART_SECONDS))
             await asyncio.sleep(wait)
+
+    def _introduction(self) -> str:
+        """Who this bot is, for the line of its first connection."""
+        channels = len(self.space.channels) if self.space is not None else 0
+        return f"@{self.username}: {channels} channels, {len(self._unique_commands)} commands, slim-m bots library {library_version()}"
 
     def _resolve_channels_from_env(self):
         raw = os.environ.get("SLIMM_CHANNELS", "")
@@ -1099,8 +1153,11 @@ class Bot:
             if self.store is not None:
                 await self.store.close()
 
-    def run_cli(self, *, check: Callable[[], str | None] | Iterable[Callable[[], str | None]] = ()) -> NoReturn:
-        """The `__main__` entry point: a failed pre-flight check or a config RuntimeError exits with its message."""
+    def run_cli(self, *, check: Callable[[], str | None] | Iterable[Callable[[], str | None]] = (), logs: bool = True) -> NoReturn:
+        """The `__main__` entry point: a failed pre-flight check or a config RuntimeError exits with its message.
+        Sets up the log's output unless the program did so itself or `logs` is False."""
+        if logs:
+            setup_logging()
         checks = [check] if callable(check) else list(check)
         for preflight in checks:
             problem = preflight()
@@ -1113,8 +1170,11 @@ class Bot:
         raise SystemExit(code)
 
     def run(self, *, url=None, token=None):
-        """A cancelled `start()` (SIGTERM, or a fatal background task) becomes 0 for a clean shutdown, 1 otherwise."""
+        """A cancelled `start()` (SIGTERM, or a fatal background task) becomes 0 for a clean shutdown, 1 otherwise.
+        A token the server refuses is 77, so a supervisor can tell it from a crash."""
         try:
             return asyncio.run(self.start(url=url, token=token)) or 0
         except asyncio.CancelledError:
-            return 1 if self._fatal_error is not None else 0
+            if self._fatal_error is None:
+                return 0
+            return TOKEN_REFUSED_EXIT if is_token_revoked(self._fatal_error) else 1

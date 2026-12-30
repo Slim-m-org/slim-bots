@@ -27,6 +27,7 @@ from .http import AsyncClient, delivery_id, is_refusal
 from .mentions import limit_mentions
 from .interactions import Interaction
 from .limits import Cooldown, Quota, RateLimiter, ValidationError, require_int, require_len, require_range
+from .logs import setup_logging
 from .look import PictureError
 from .models import Attachment, Channel, DmConversation, Member, Message, Role
 from .permissions import Permissions
@@ -103,6 +104,7 @@ __all__ = [
     "require_range",
     "rows",
     "scene",
+    "setup_logging",
     "socket_url",
     "ResponseTooLarge",
 ]

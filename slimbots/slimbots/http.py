@@ -23,6 +23,16 @@ MAX_RETRY_AFTER = 15.0
 DEFAULT_DOWNLOAD_BYTES = 10 * 1024 * 1024
 log = logging.getLogger(__name__)
 
+MAX_ERROR_CHARS = 200
+WEB_PAGE = "a web page instead of an answer, so not from slim-m itself"
+
+# The fixed words of slim-m's routes; any other part of a path is an id or something a member typed.
+ROUTE_WORDS = frozenset((
+    "ack", "attachments", "avatar", "banner", "canvas", "channels", "commands", "components", "ephemeral-messages", "heartbeat",
+    "interactions", "me", "members", "messages", "ops", "permissions", "pin", "pins", "polls", "reactions", "roles", "roster",
+    "rosters", "runs", "sync", "thread", "tick", "timeout", "token", "ui", "voice", "vote", "end", "watch-session", "ws-ticket",
+))
+
 
 class ApiError(Exception):
     """An HTTP error response (`status` set), or a network failure (`status` None); `retry_after` is the wait a 429 asked for."""
@@ -31,12 +41,27 @@ class ApiError(Exception):
         self.status = status
         self.body = body
         self.retry_after = retry_after
-        super().__init__(f"HTTP {status}: {body}" if status else f"network error: {body}")
+        super().__init__(f"HTTP {status}: {self._in_one_line()}" if status else f"network error: {body}")
 
     @property
     def reason(self) -> str | None:
         """The server's short `error` string, when the body is the usual `{"error": ...}` shape."""
         return self.body.get("error") if isinstance(self.body, dict) else None
+
+    @property
+    def missing(self) -> list[str]:
+        """The permissions the server says this bot lacks, such as `["KICK_MEMBERS"]`; empty when it names none."""
+        named = self.body.get("missing") if isinstance(self.body, dict) else None
+        return [str(name) for name in named] if isinstance(named, list) else []
+
+    def _in_one_line(self) -> str:
+        """The server's own sentence and the permissions it misses; a proxy's web page is named, never quoted."""
+        if self.reason:
+            return f"{self.reason} (missing: {', '.join(self.missing)})" if self.missing else str(self.reason)
+        text = " ".join(str(self.body).split())
+        if text[:MAX_ERROR_CHARS].lower().startswith(("<!doctype", "<html", "<?xml", "<head")) or "<html" in text[:MAX_ERROR_CHARS].lower():
+            return WEB_PAGE
+        return text[:MAX_ERROR_CHARS]
 
 
 class ResponseTooLarge(ApiError):
@@ -56,7 +81,8 @@ def is_forbidden(err: BaseException) -> bool:
 
 
 def is_not_found(err: BaseException) -> bool:
-    return isinstance(err, ApiError) and err.status == 404
+    """The server itself says it is gone; a proxy's bare 404 while the server restarts says nothing about that."""
+    return isinstance(err, ApiError) and err.status == 404 and err.reason is not None
 
 
 def is_rate_limited(err: BaseException) -> bool:
@@ -90,6 +116,11 @@ def is_refusal(err: BaseException) -> bool:
     return err.status is not None and 400 <= err.status < 500 and err.reason is not None
 
 
+def _is_channel_refusal(err: BaseException) -> bool:
+    """The server's own 403 or 404: the bot may not write there now, or the channel is gone."""
+    return is_forbidden(err) and is_refusal(err) or is_not_found(err)
+
+
 def delivery_id(key: str) -> str:
     """The message id for the post `key` names: sending it again after a doubtful outcome cannot post it twice."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, key))
@@ -114,6 +145,12 @@ def _error_from_response(response: httpx.Response) -> ApiError:
     except ValueError:
         detail = response.text
     return ApiError(response.status_code, detail, retry_after=_retry_after(response, detail))
+
+
+def route_of(path: str) -> str:
+    """`path` as a log may show it: `/messages/*/reactions/*`, with no id, no typed word and no query."""
+    first, *rest = path.partition("?")[0].strip("/").split("/")
+    return "/" + "/".join([first, *(part if part in ROUTE_WORDS else "*" for part in rest)])
 
 
 def _seg(value: str) -> str:
@@ -162,6 +199,8 @@ class AsyncClient:
         self.base = base.rstrip("/")
         self.token = token
         self.user_agent = user_agent
+        # The level a call that finally failed is logged at; a bot without a connection lowers it, its outage line says it already.
+        self.failure_level = logging.INFO
         self._http = httpx.AsyncClient(
             base_url=self.base,
             timeout=timeout,
@@ -202,8 +241,10 @@ class AsyncClient:
             try:
                 response = await self._send_once(method, path, body, params, headers, raw_body)
             except httpx.HTTPError as err:
+                failure = ApiError(None, str(err) or type(err).__name__)
                 if attempt >= retries or only_unprocessed:
-                    raise ApiError(None, str(err)) from err
+                    self._note_failure(method, path, failure)
+                    raise failure from err
                 wait = _backoff(attempt, base_delay, max_delay)
             else:
                 if response.status_code < 400:
@@ -213,9 +254,14 @@ class AsyncClient:
                 failure = _error_from_response(response)
                 wait = _wait_before_retry(failure, attempt, base_delay, max_delay, max_retry_after, only_unprocessed)
                 if attempt >= retries or wait is None:
+                    self._note_failure(method, path, failure)
                     raise failure
             await sleep(wait)
             attempt += 1
+
+    def _note_failure(self, method: str, path: str, failure: ApiError) -> None:
+        """One line for a call that will not be tried again, so a handler that swallows it still leaves a trace."""
+        log.log(self.failure_level, "%s %s failed: %s", method, route_of(path), failure)
 
     async def download(self, path: str, *, max_bytes: int = DEFAULT_DOWNLOAD_BYTES) -> bytes:
         """The raw body of `GET path` with `call`'s auth and base URL, within DEFAULT_TIMEOUT; `ApiError` on failure, `ResponseTooLarge` past `max_bytes`."""
@@ -237,7 +283,7 @@ class AsyncClient:
         except TimeoutError as err:
             raise ApiError(None, "the download timed out") from err
         except httpx.HTTPError as err:
-            raise ApiError(None, str(err)) from err
+            raise ApiError(None, str(err) or type(err).__name__) from err
         return b"".join(chunks)
 
     async def me(self) -> Any:
@@ -318,17 +364,29 @@ class AsyncClient:
             data = await self.call("POST", f"/channels/{_seg(channel_id)}/messages", {**plain, "content": limit_message(fallback_content, mentions)})
         return Message(data, client=self, channel_id=channel_id)
 
+    async def try_send(self, channel_id: str, content: str, **options: Any) -> bool:
+        """`send` for a post that may go missing: False, with one log line, when the bot may not write there or the channel is gone.
+        Any other fault is raised; `options` are `send`'s."""
+        try:
+            await self.send(channel_id, content, **options)
+        except ApiError as err:
+            if not _is_channel_refusal(err):
+                raise
+            log.warning("could not post in channel %s: %s", channel_id, err)
+            return False
+        return True
+
     async def deliver(self, channel_id: str, content: str, *, message_id: str, **options: Any) -> bool:
-        """`send` under a fixed id, for a post that must not be lost: False means try again later, True that it is posted or refused for good.
-        Mark the work done only on True; `options` are `send`'s."""
+        """`send` under a fixed id, for a post that must not be lost: False means try again later, True that it is posted or can never be.
+        A 403 or 404 is about the channel, so later; a 400 or 413 is about the text, so skip it. `options` are `send`'s."""
         try:
             await self.send(channel_id, content, message_id=message_id, **options)
         except ApiError as err:
             if is_token_revoked(err):
                 raise
-            refused = is_refusal(err)
-            log.warning("message %s was %s: %s", message_id, "refused" if refused else "not delivered, trying later", err)
-            return refused
+            skipped = err.status == 413 or (is_refusal(err) and not _is_channel_refusal(err))
+            log.warning("message %s was %s: %s", message_id, "refused and is skipped" if skipped else "not delivered, trying later", err)
+            return skipped
         return True
 
     async def send_ephemeral(

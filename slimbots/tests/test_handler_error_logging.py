@@ -8,10 +8,10 @@ from websockets.datastructures import Headers
 from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.http11 import Response
 
-from slimbots import ApiError
+from slimbots import ApiError, ServiceHTTPError
 from slimbots.bot import Bot
 from slimbots.lifecycle import guard_dispatch
-from slimbots.testing import FakeAsyncClient
+from slimbots.testing import FakeAsyncClient, human, wire_bot
 
 
 def _only(caplog, text):
@@ -67,14 +67,13 @@ async def test_a_button_handler_bug_keeps_its_traceback(caplog):
 
 async def test_a_connect_bug_is_logged_with_its_traceback_on_every_retry(monkeypatch, caplog):
     bot = Bot()
+    wire_bot(bot, FakeAsyncClient())
     attempts = []
 
-    async def connect_once(reset_delay):
+    async def connect_once(mark_ready):
         attempts.append(1)
-        if len(attempts) == 1:
+        if len(attempts) < 3:
             raise KeyError("me_id")
-        if len(attempts) == 2:
-            raise ApiError(None, "connection refused")
         raise asyncio.CancelledError
 
     async def no_wait(seconds):
@@ -84,9 +83,8 @@ async def test_a_connect_bug_is_logged_with_its_traceback_on_every_retry(monkeyp
     monkeypatch.setattr(asyncio, "sleep", no_wait)
     with pytest.raises(asyncio.CancelledError):
         await bot._run_forever()
-    bug, outage = [r for r in caplog.records if "connection failed" in r.getMessage()]
-    assert bug.levelno == logging.ERROR and isinstance(bug.exc_info[1], KeyError)
-    assert outage.levelno == logging.WARNING and outage.exc_info is None
+    bugs = [r for r in caplog.records if "a bug in the bot" in r.getMessage()]
+    assert [(r.levelno, type(r.exc_info[1])) for r in bugs] == [(logging.ERROR, KeyError)] * 2
 
 
 @pytest.mark.parametrize("drop", [
@@ -96,9 +94,10 @@ async def test_a_connect_bug_is_logged_with_its_traceback_on_every_retry(monkeyp
 ], ids=["closed-without-a-close-frame", "proxy-502-on-upgrade", "timeout"])
 async def test_a_dropped_socket_is_one_warning_line_not_a_bug(monkeypatch, caplog, drop):
     bot = Bot()
+    wire_bot(bot, FakeAsyncClient())
     attempts = []
 
-    async def connect_once(reset_delay):
+    async def connect_once(mark_ready):
         attempts.append(1)
         if len(attempts) == 1:
             raise drop
@@ -111,6 +110,49 @@ async def test_a_dropped_socket_is_one_warning_line_not_a_bug(monkeypatch, caplo
     monkeypatch.setattr(asyncio, "sleep", no_wait)
     with pytest.raises(asyncio.CancelledError):
         await bot._run_forever()
-    (outage,) = [r for r in caplog.records if "connection failed" in r.getMessage()]
+    (outage,) = [r for r in caplog.records if "cannot reach" in r.getMessage()]
     assert outage.levelno == logging.WARNING and outage.exc_info is None
     assert type(drop).__name__ in outage.getMessage()
+
+
+@pytest.fixture
+async def commanded():
+    bot, client = Bot(prefix="!"), FakeAsyncClient()
+    client.respond("GET", "/members", [human("u1")])
+    wire_bot(bot, client, me_id="bot-1")
+    await bot.space.refresh_members()
+    client.respond("DELETE", "/members/u2/timeout", ApiError(403, {"error": "insufficient permissions", "missing": ["KICK_MEMBERS"]}))
+
+    @bot.command()
+    async def pardon(ctx):
+        await ctx.bot.client.lift_member_timeout("u2")
+
+    async def say(text):
+        await bot.process_message({"id": "m1", "author_id": "u1", "channel_id": "c1", "content": text})
+
+    return bot, client, say
+
+
+async def test_a_command_the_server_refused_is_logged_with_the_missing_permission(commanded, caplog):
+    _, client, say = commanded
+    await say("!pardon")
+    (line,) = [r for r in caplog.records if "`pardon`" in r.getMessage()]
+    assert line.levelno == logging.WARNING and line.exc_info is None
+    assert "channel c1" in line.getMessage() and "missing: KICK_MEMBERS" in line.getMessage()
+    assert client.ephemerals[-1]["content"] == "I can't do that: my account is missing a permission (Kick members)."
+
+
+async def test_a_command_stopped_by_the_network_is_logged_too(commanded, caplog):
+    _, client, say = commanded
+    client.respond("DELETE", "/members/u2/timeout", ApiError(None, "connection reset"))
+    await say("!pardon")
+    assert "`pardon` in channel c1 stopped: ApiError: network error: connection reset" in caplog.text
+
+
+async def test_a_failure_of_another_service_is_one_line(caplog):
+    async def poll():
+        raise ServiceHTTPError("jellyfin answered HTTP 503", 503)
+
+    await guard_dispatch(poll)
+    record = _only(caplog, "unhandled error in")
+    assert record.levelno == logging.WARNING and record.exc_info is None

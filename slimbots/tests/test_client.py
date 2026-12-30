@@ -1,3 +1,5 @@
+import logging
+
 import pytest
 
 from slimbots.client import base_url_problem, socket_url
@@ -10,10 +12,11 @@ def test_https_becomes_wss():
 @pytest.mark.parametrize(
     "authority", ["localhost:8080", "127.0.0.1:8080", "[::1]:8080"]
 )
-def test_http_loopback_allowed(authority, capsys):
+def test_http_loopback_allowed(authority, caplog):
+    caplog.set_level(logging.INFO)
     url = socket_url(f"http://{authority}")
     assert url == f"ws://{authority}/ws"
-    assert "loopback only" in capsys.readouterr().err
+    assert "not encrypted" in caplog.text
 
 
 def test_http_off_loopback_refused():
