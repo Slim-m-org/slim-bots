@@ -3,6 +3,12 @@ import pytest
 from slimbots import Bot
 
 
+@pytest.fixture(autouse=True)
+def configured(monkeypatch):
+    monkeypatch.setenv("SLIMM_URL", "https://fake.invalid")
+    monkeypatch.setenv("SLIMM_BOT_TOKEN", "slimbot_fake")
+
+
 def exit_of(bot, **kwargs):
     with pytest.raises(SystemExit) as caught:
         bot.run_cli(**kwargs)
@@ -35,23 +41,11 @@ def test_a_failed_check_exits_before_the_bot_runs(monkeypatch):
     assert ran == []
 
 
-def test_checks_run_in_order_and_the_first_failure_wins(monkeypatch):
+def test_every_check_runs_and_all_that_failed_are_named(monkeypatch):
     bot = Bot()
     monkeypatch.setattr(bot, "run", lambda: 0)
-    order = []
-
-    def ok():
-        order.append("ok")
-
-    def bad():
-        order.append("bad")
-        return "bad config"
-
-    def never():
-        order.append("never")
-
-    assert exit_of(bot, check=[ok, bad, never]) == "bad config"
-    assert order == ["ok", "bad"]
+    said = exit_of(bot, check=[lambda: None, lambda: "no folder", lambda: "no key"])
+    assert said.split("\n")[1:] == ["- no folder", "- no key"]
 
 
 def test_passing_checks_let_the_bot_run(monkeypatch):

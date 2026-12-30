@@ -79,6 +79,10 @@ class Periodic:
         return self.seconds() if callable(self.seconds) else self.seconds
 
 
+# What a loop waits whose interval is set to nothing, so it cannot call a service without end.
+SHORTEST_PAUSE_SECONDS = 1.0
+
+
 async def run_periodic(name: str, spec: Periodic) -> None:
     """Runs `spec.func` forever; a failure is logged and retried next cycle unless it is a revoked token or `fatal`."""
     if spec.delay_first:
@@ -93,4 +97,5 @@ async def run_periodic(name: str, spec: Periodic) -> None:
             if is_token_revoked(err) or isinstance(err, spec.fatal):
                 raise
             log_failure(log, err, "%s failed, retrying next cycle", name)
-        await asyncio.sleep(max(spec.interval(), wait))
+        pause = max(spec.interval(), wait)
+        await asyncio.sleep(pause if pause > 0 else SHORTEST_PAUSE_SECONDS)

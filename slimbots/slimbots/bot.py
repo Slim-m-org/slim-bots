@@ -5,9 +5,11 @@ reconnect, command dispatch, and `run()`.
 from __future__ import annotations
 
 import asyncio
+import difflib
 import importlib
 import importlib.metadata
 import logging
+import math
 import os
 import random
 import sqlite3
@@ -73,6 +75,7 @@ CHANNEL_MISS_REFRESH_SECONDS = 30.0
 _VISIBILITY_FRAMES = frozenset({"overwrite.changed", "role.changed", "member.role_changed"})
 
 TRUTHY = frozenset({"1", "true", "yes", "on"})
+FALSY = frozenset({"0", "false", "no", "off"})
 
 
 def _split_list(raw: str) -> list[str]:
@@ -128,6 +131,49 @@ _CHANNEL_EVENT_FRAMES: dict[str, EventFrame] = {
 }
 
 
+# Every name `@bot.event` can be given; another one would never be called.
+KNOWN_EVENTS = frozenset(
+    {name for name, _ in [*_GLOBAL_EVENT_FRAMES.values(), *_CHANNEL_EVENT_FRAMES.values()]}
+    | {"on_connect", "on_ready", "on_frame", "on_message", "on_raw_message", "on_interaction", "on_member_join"}
+    | {"on_member_deleted", "on_command_error", "on_command_not_found"}
+)
+
+# What a setting of each type must look like, for the sentence that says it does not.
+_SETTING_WORDS: dict[Any, str] = {int: "a whole number", float: "a number", bool: "1 or 0"}
+
+
+def _from_text(raw: str, kind: type) -> Any:
+    """An environment setting as `kind`; a ValueError when it is not one."""
+    if kind is int:
+        return int(raw)
+    if kind is float:
+        value = float(raw)
+        if not math.isfinite(value):
+            raise ValueError(raw)
+        return value
+    if kind is bool:
+        word = raw.strip().lower()
+        if word not in TRUTHY | FALSY:
+            raise ValueError(raw)
+        return word in TRUTHY
+    return _split_list(raw) if kind is list else raw
+
+
+def _outside(value: Any, minimum: float | None, maximum: float | None) -> str | None:
+    """How to say that `value` breaks its limits, or None when it keeps them."""
+    if (minimum is None or value >= minimum) and (maximum is None or value <= maximum):
+        return None
+    if minimum is None or maximum is None:
+        return f"at least {minimum}" if maximum is None else f"at most {maximum}"
+    return f"{minimum} to {maximum}"
+
+
+def _start_refusal(problems: list[str]) -> str:
+    if len(problems) == 1:
+        return problems[0]
+    return "\n- ".join(["this bot cannot start until these are put right:", *problems])
+
+
 def _refused_by_server(err: ApiError) -> str:
     """What a member reads when the server refused something a command did; the permission the bot lacks, when it is named."""
     if not is_forbidden(err):
@@ -148,7 +194,7 @@ class Bot:
         require_channels: bool = False, cursor_path: str | None = None, default_data_path: str | None = None,
         store_migrate: Callable[[Any], None] | None = None, listen_voice_chats: bool = False,
         mention_commands: bool = True, max_replay_age: float | None = DEFAULT_MAX_REPLAY_AGE, ordered_events: bool = False,
-        connector: bool | None = None,
+        connector: bool | None = None, one_channel: bool = False,
     ) -> None:
         # For the bot's own lines: `bot.log.info("...")`, shown by `run_cli` with time, level and name.
         self.log = logging.getLogger("bot")
@@ -166,7 +212,8 @@ class Bot:
         self.base_delay = base_delay
         self.max_delay = max_delay
         self.channels: set[str] | None = set(channels) if channels else None
-        self.require_channels = require_channels
+        self.require_channels = require_channels or one_channel
+        self.one_channel = one_channel
         self.cursor_path = cursor_path
         self.default_data_path = default_data_path
         self.data_path = os.environ.get("SLIMM_DB_PATH") or default_data_path
@@ -327,34 +374,30 @@ class Bot:
             self._said.add(key)
             log.log(level, message, *args)
 
-    def setting(self, name: str, default: Any = None, *, type: type = str, required: bool = False) -> Any:
+    def setting(
+        self, name: str, default: Any = None, *, type: type = str, required: bool = False,
+        minimum: float | None = None, maximum: float | None = None,
+    ) -> Any:
         """One config value, converted by `type`: a connector's host value first, then the environment.
-        A missing `required` one is reported at `start()`."""
+        A missing `required` one, a word that is no `type` and a number outside its limits stop the bot at `start()`, all named at once."""
         hosted = self._host_setting(name)
-        if hosted is not None:
-            if type is dict:
-                return self._pairs_setting(name, str(hosted))
-            try:
-                return connector.from_host(hosted, type)
-            except (TypeError, ValueError):
-                self._setting_errors.append(f"{name} (the Dock's value is not a {type.__name__})")
-                return default
         raw = os.environ.get(name)
-        if not raw:
+        if hosted is None and not raw:
             if required:
-                self._setting_errors.append(name)
+                self._setting_errors.append(f"{name} is not set")
             return default
-        if type is int:
-            return int(raw)
-        if type is float:
-            return float(raw)
-        if type is bool:
-            return raw.strip().lower() in TRUTHY
-        if type is list:
-            return _split_list(raw)
         if type is dict:
-            return self._pairs_setting(name, raw)
-        return raw
+            return self._pairs_setting(name, str(raw if hosted is None else hosted))
+        try:
+            value = _from_text(str(raw), type) if hosted is None else connector.from_host(hosted, type)
+        except (TypeError, ValueError):
+            self._setting_errors.append(f"{name} must be {_SETTING_WORDS.get(type, type.__name__)}")
+            return default
+        limits = _outside(value, minimum, maximum)
+        if limits is not None:
+            self._setting_errors.append(f"{name} must be {limits}")
+            return default
+        return value
 
     def _host_setting(self, name: str) -> Any:
         """The host's value for `name`, or None; the settings are read once, with this bot's own token."""
@@ -1086,27 +1129,33 @@ class Bot:
         raw = os.environ.get("SLIMM_CHANNELS", "")
         return {c.strip() for c in raw.split(",") if c.strip()}
 
-    def _resolve_config(self, url, token):
-        """`(base, token)`, or a `RuntimeError` naming every missing piece of config at once."""
+    def _address(self, url: str | None, token: str | None) -> tuple[str, str]:
         base = url or self._url or os.environ.get("SLIMM_URL", "")
-        token = token or self._token or os.environ.get("SLIMM_BOT_TOKEN", "")
-        if self.channels is None:
-            env_channels = self._resolve_channels_from_env()
-            if env_channels:
-                self.channels = env_channels
+        return base, token or self._token or os.environ.get("SLIMM_BOT_TOKEN", "")
 
-        if base and (problem := base_url_problem(base)):
-            raise RuntimeError(f"SLIMM_URL: {problem}")
-        missing = []
+    def _config_problems(self, base: str, token: str) -> list[str]:
+        """A sentence for every setting that is missing or wrong; empty when the bot can start."""
+        if self.channels is None:
+            self.channels = self._resolve_channels_from_env() or None
+        problems = []
         if not base:
-            missing.append("SLIMM_URL")
+            problems.append("SLIMM_URL is not set")
+        elif problem := base_url_problem(base):
+            problems.append(f"SLIMM_URL: {problem}")
         if not token:
-            missing.append("SLIMM_BOT_TOKEN")
+            problems.append("SLIMM_BOT_TOKEN is not set")
         if self.require_channels and not self.channels:
-            missing.append("SLIMM_CHANNELS")
-        missing.extend(self._setting_errors)
-        if missing:
-            raise RuntimeError(f"set {', '.join(missing)}")
+            problems.append("SLIMM_CHANNELS is not set")
+        elif self.one_channel and self.channels and len(self.channels) > 1:
+            problems.append(f"SLIMM_CHANNELS must be one channel, and it names {len(self.channels)}")
+        return problems + self._setting_errors
+
+    def _resolve_config(self, url, token):
+        """`(base, token)`, or a `RuntimeError` naming every wrong or missing piece of config at once."""
+        base, token = self._address(url, token)
+        problems = self._config_problems(base, token)
+        if problems:
+            raise RuntimeError(_start_refusal(problems))
         return base, token
 
     def _open_cursor(self):
@@ -1115,8 +1164,15 @@ class Bot:
         cursor.init_table(self._cursor_conn)
         self._position = position.Position(self._cursor_conn)
 
+    def _warn_of_unknown_events(self) -> None:
+        for name in sorted(set(self._listeners) - KNOWN_EVENTS):
+            likely = difflib.get_close_matches(name, KNOWN_EVENTS, n=1)
+            hint = f"did you mean `{likely[0]}`?" if likely else "docs/framework.md lists the events"
+            log.warning("nothing ever calls `%s`; %s", name, hint)
+
     async def start(self, *, url=None, token=None):
         base, token = self._resolve_config(url, token)
+        self._warn_of_unknown_events()
         self.client = AsyncClient(base, token, self.user_agent)
         self.space = Space(self.client)
         self.authors = AuthorFilter(self.client, space=self.space)
@@ -1139,15 +1195,15 @@ class Bot:
                 await self.store.close()
 
     def run_cli(self, *, check: Callable[[], str | None] | Iterable[Callable[[], str | None]] = (), logs: bool = True) -> NoReturn:
-        """The `__main__` entry point: a failed pre-flight check or a config RuntimeError exits with its message.
+        """The `__main__` entry point: exits with one message that names every wrong setting and every `check` that found something.
         Sets up the log's output unless the program did so itself or `logs` is False."""
         if logs:
             setup_logging()
         checks = [check] if callable(check) else list(check)
-        for preflight in checks:
-            problem = preflight()
-            if problem:
-                raise SystemExit(problem)
+        problems = self._config_problems(*self._address(None, None))
+        problems += [problem for preflight in checks if (problem := preflight())]
+        if problems:
+            raise SystemExit(_start_refusal(problems))
         try:
             code = self.run() or 0
         except RuntimeError as err:
