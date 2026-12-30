@@ -54,14 +54,18 @@ CANVAS_CHANNEL = bot.setting("CANVAS_CHANNEL")
 canvas = None  # set once the canvas channel is resolved, in on_connect
 
 
+class CanvasUnavailable(RuntimeError):
+    """The canvas is off or its channel is gone, which can change while the bot runs, unlike a wrong setting."""
+
+
 def _validated_canvas_channel(id_or_name, *, source):
     channel = bot.space.get_channel(id_or_name)
     if channel is None:
-        raise RuntimeError(f"{source}={id_or_name!r} does not name a channel this bot can see")
+        raise CanvasUnavailable(f"{source}={id_or_name!r} does not name a channel this bot can see")
     if channel.kind not in ("voice", "canvas") or channel.is_thread:
         raise RuntimeError(f"{source}={id_or_name!r} names a {channel.kind} channel - the canvas needs a voice channel or a canvas channel")
     if not channel.has_canvas:
-        raise RuntimeError(f"The canvas is off in {channel.name}; turn it on in that channel's settings.")
+        raise CanvasUnavailable(f"The canvas is off in {channel.name}; turn it on in that channel's settings.")
     if bot.channels is not None and channel.id not in bot.channels:
         raise RuntimeError(f"{source}={id_or_name!r} must also be in SLIMM_CHANNELS so its canvas events reach this bot")
     return channel
@@ -273,7 +277,10 @@ def _chunks(lines):
 @bot.command(name="board", help="List, `add <text>`, `done <n>`, `move <n> <slot>`, or `clear` (asks to confirm)", usage="[add|done|move|clear|list ...]")
 async def board_cmd(ctx, sub: str = None, rest: str = None):
     channel = canvas_channel()
-    bits = await ctx.author_permissions(channel.id) if channel is not None else Permissions.NONE
+    if channel is None or not channel.has_canvas:
+        await ctx.reply("the board is not available right now: its canvas is off, or its channel is gone.")
+        return
+    bits = await ctx.author_permissions(channel.id)
     if not Permissions.contains(bits, Permissions.VIEW_CHANNEL):
         await ctx.reply("the board is on a channel you cannot see.")
         return
@@ -314,8 +321,15 @@ def _txn_deactivate_matching(conn, ids):
     conn.commit()
 
 
+def _other_canvas(frame):
+    """True for an event of another channel's canvas, which says nothing about this board."""
+    return canvas is not None and frame.get("channel_id") not in (None, canvas.channel_id)
+
+
 @bot.event
 async def on_canvas_objects_removed(frame):
+    if _other_canvas(frame):
+        return
     await bot.store.run(_txn_deactivate_matching, set(frame.get("object_ids") or []))
 
 
@@ -328,7 +342,22 @@ def _txn_deactivate_before_seq(conn, before_seq):
 
 @bot.event
 async def on_canvas_cleared(frame):
+    if _other_canvas(frame):
+        return
     await bot.store.run(_txn_deactivate_before_seq, frame.get("before_seq"))
+
+
+def _forget_member(conn, user_id):
+    """Removed notes of a deleted account go; a note still on the canvas stays, credited to nobody."""
+    conn.execute("DELETE FROM items WHERE added_by = ? AND active = 0", (user_id,))
+    conn.execute("UPDATE items SET added_by = NULL WHERE added_by = ?", (user_id,))
+    conn.commit()
+
+
+@bot.event
+async def on_member_deleted(frame):
+    _names.pop(frame["user_id"], None)
+    await bot.store.run(_forget_member, frame["user_id"])
 
 
 async def _refuse_to_start(err):
@@ -336,16 +365,35 @@ async def _refuse_to_start(err):
     raise err
 
 
-@bot.event
-async def on_connect():
+async def attach_canvas():
     global canvas
     try:
         channel = resolve_canvas_channel()
+    except CanvasUnavailable as err:
+        print(f"{err} Staying up; the board comes back when the channel does.", file=sys.stderr)
+        return
     except RuntimeError as err:
         bot.background(_refuse_to_start(err), name="canvas-board-config")
         return
     canvas = bot.canvas(channel.id)
     await reconcile()
+
+
+@bot.event
+async def on_connect():
+    await attach_canvas()
+
+
+@bot.event
+async def on_channel_updated(_event):
+    if canvas_channel() is None:
+        await attach_canvas()
+
+
+@bot.event
+async def on_channel_created(_event):
+    if canvas_channel() is None:
+        await attach_canvas()
 
 
 if __name__ == "__main__":
