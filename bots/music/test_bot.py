@@ -261,7 +261,10 @@ def test_play_with_nothing_after_it_resumes_or_says_how_to_use_it():
     assert "give a song" in replies(client)[-1] and not music.bot.voice.sessions
 
     client = setup()
-    scenario(client, "~play https://93.184.216.34/long.mp3", "~pause", "~play")
+    async def started():
+        await until(lambda: any(session.current for session in music_cog.active_sessions().values()))
+
+    scenario(client, "~play https://93.184.216.34/long.mp3", started, "~pause", "~play")
     assert "resumed." in replies(client), replies(client)
 
 
