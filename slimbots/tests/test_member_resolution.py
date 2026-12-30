@@ -3,7 +3,8 @@
 import pytest
 
 from slimbots import Bot, Member
-from slimbots.commands import BadArgument, _convert_member
+from slimbots import BadArgument
+from slimbots.arguments import _member
 from slimbots.http import ApiError
 from slimbots.space import Space
 from slimbots.testing import FakeAsyncClient, human, wire_bot
@@ -54,15 +55,15 @@ async def test_a_display_name_two_members_share_resolves_to_nobody():
 async def test_the_converter_asks_for_the_username_when_a_display_name_is_shared():
     space, _client = await a_space()
     with pytest.raises(BadArgument, match="@username"):
-        await _convert_member(a_ctx(space), "sam")
+        await _member(a_ctx(space), "sam", "who")
 
 
 async def test_an_at_mention_matches_usernames_only():
     space, client = await a_space()
-    assert (await _convert_member(a_ctx(space), "@alice")).id == "u2"
+    assert (await _member(a_ctx(space), "@alice", "who")).id == "u2"
     client.respond("GET", "/users/bobby", ApiError(404, {"error": "not_found"}))
     with pytest.raises(BadArgument, match="no member called"):
-        await _convert_member(a_ctx(space), "@bobby")
+        await _member(a_ctx(space), "@bobby", "who")
 
 
 async def test_resolve_member_reads_a_stored_id_and_never_a_name():

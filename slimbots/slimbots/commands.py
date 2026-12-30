@@ -6,10 +6,9 @@ import inspect
 import re
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Sequence
 
+from .arguments import converter_for, named_values, without_none
 from .choices import canonical_choice, option_entries, validate_choices
-from .converters import Duration, TimeOfDay
 from .exceptions import BadArgument, CheckFailure, CommandOnCooldown, MissingPermissions, MissingRequiredArgument
-from .http import ApiError, is_not_found, is_token_revoked
 from .limits import Cooldown
 from .mentions import MAX_MESSAGE_CHARS
 from .models import Member
@@ -20,7 +19,8 @@ if TYPE_CHECKING:
     from .context import Context
 
 _NO_DEFAULT = inspect.Parameter.empty
-_WORD = re.compile(r"\S+")
+# A role is written `@[Core Team]`, one word although it may hold spaces.
+_WORD = re.compile(r"(?:@\[[^\]\n]*\]|\S)+")
 _WHITESPACE = re.compile(r"\s+")
 _COOLDOWN_BUCKETS = ("user", "channel", "deployment")
 _DEPLOYMENT_COOLDOWN_KEY = "*"
@@ -41,9 +41,10 @@ def _handler_params(func: Callable[..., Any]) -> list[inspect.Parameter]:
         if isinstance(param.annotation, str):
             try:
                 param = param.replace(annotation=eval(param.annotation, namespace))  # noqa: S307
-            except Exception:  # noqa: BLE001 - an unresolvable name just means "plain token"
+            except Exception:  # noqa: BLE001 - `converter_for` says what an unresolvable name means
                 pass
-        resolved.append(param)
+        if param.kind is not param.VAR_KEYWORD:
+            resolved.append(without_none(param))
     return resolved
 
 
@@ -65,63 +66,11 @@ def _validate_cooldown_bucket(bucket: str) -> str:
 def _usage_token(param: inspect.Parameter) -> str:
     is_rest = param.annotation is str
     name = param.name
+    if param.kind is param.VAR_POSITIONAL:
+        return f"[{name}...]"
     if param.default is not _NO_DEFAULT:
         return f"[{name}]"
     return f"<{name}...>" if is_rest else f"<{name}>"
-
-
-def _convert_int(token: str, name: str) -> int:
-    try:
-        return int(token)
-    except ValueError as err:
-        raise BadArgument(f"`{name}` must be a whole number, got `{token}`") from err
-
-
-def _convert_float(token: str, name: str) -> float:
-    try:
-        return float(token)
-    except ValueError as err:
-        raise BadArgument(f"`{name}` must be a number, got `{token}`") from err
-
-
-def _convert_duration(token: str, name: str) -> int:
-    parsed = Duration.parse(token)
-    if parsed is None:
-        raise BadArgument(f"`{name}` must be a duration like `10m` or `2h30m`, got `{token}`")
-    return parsed
-
-
-def _convert_time_of_day(token: str, name: str) -> TimeOfDay:
-    parsed = TimeOfDay.parse(token)
-    if parsed is None:
-        raise BadArgument(f"`{name}` must be a time like `14:30`, got `{token}`")
-    return parsed
-
-
-async def _convert_member(ctx: Context, token: str) -> Member:
-    assert ctx.bot.space is not None
-    needle = token.lstrip("@")
-    member = await ctx.bot.space.get_member(needle, usernames_only=token.startswith("@"))
-    if member is None and not token.startswith("@") and len(ctx.bot.space.members_named(needle)) > 1:
-        raise BadArgument(f"more than one member is called `{token}` - use their @username")
-    if member is None:
-        try:
-            member = await ctx.bot.space.fetch_member(needle)
-        except ApiError as err:
-            if is_token_revoked(err):
-                raise
-            # A name is no id, so the server refuses it with a 400; anything else says nothing about the member.
-            if err.status != 400 and not is_not_found(err):
-                raise BadArgument(f"could not look up `{token}`; try again in a moment") from err
-    if member is None:
-        raise BadArgument(f"no member called `{token}` here")
-    return member
-
-
-# Every annotation `_convert` recognizes that doesn't need `ctx` - Member is the one exception, handled directly.
-_SIMPLE_CONVERTERS: dict[Any, Callable[[str, str], Any]] = {
-    int: _convert_int, float: _convert_float, Duration: _convert_duration, TimeOfDay: _convert_time_of_day,
-}
 
 
 class Command:
@@ -143,7 +92,9 @@ class Command:
         self.cooldown = Cooldown(cooldown) if cooldown else None
         self.cooldown_bucket = _validate_cooldown_bucket(cooldown_bucket)
         self.params = _handler_params(func)
-        self.choices = validate_choices(self.params, choices)
+        self._converters = [converter_for(param) for param in self.params]
+        typed = {param.name: tuple(words) for param in self.params if (words := named_values(param.annotation))}
+        self.choices = validate_choices(self.params, {**(choices or {}), **typed})
         self.suggested = validate_choices(self.params, suggest)
         self._usage = usage
 
@@ -185,14 +136,6 @@ class Command:
             raise BadArgument(f"`{name}` must be one of: {', '.join(values)}")
         return picked
 
-    async def _convert(self, ctx: Context, annotation: Any, token: str, name: str) -> Any:
-        if annotation is Member:
-            return await _convert_member(ctx, token)
-        converter = _SIMPLE_CONVERTERS.get(annotation)
-        if converter is not None:
-            return converter(token, name)
-        return token
-
     def _rest_value(self, raw_args: str, words: list[re.Match[str]], i: int, param: inspect.Parameter) -> str:
         """The rest-of-message value for the last, str-annotated param, line breaks and spacing kept; its default if nothing is left."""
         if i < len(words):
@@ -202,13 +145,16 @@ class Command:
         raise MissingRequiredArgument(param.name)
 
     async def convert_args(self, ctx: Context, raw_args: str) -> list[Any]:
-        """Converts each whitespace-split token per the signature; see docs/framework.md."""
+        """One value per parameter in order, `*names` as many as were typed; see docs/framework.md."""
         words = list(_WORD.finditer(raw_args))
         values: list[Any] = []
         i = 0
-        for idx, param in enumerate(self.params):
-            annotation = param.annotation if param.annotation is not _NO_DEFAULT else str
-            if idx == len(self.params) - 1 and annotation is str:
+        for param, convert in zip(self.params, self._converters):
+            if param.kind is param.VAR_POSITIONAL:
+                values += [await convert(ctx, self._pick(param.name, word.group()), param.name) for word in words[i:]]
+                i = len(words)
+                continue
+            if param is self.params[-1] and param.annotation in (str, _NO_DEFAULT):
                 rest = self._rest_value(raw_args, words, i, param)
                 values.append(self._pick(param.name, rest) if i < len(words) else rest)
                 i = len(words)
@@ -218,9 +164,15 @@ class Command:
                     values.append(param.default)
                     continue
                 raise MissingRequiredArgument(param.name)
-            values.append(await self._convert(ctx, annotation, self._pick(param.name, words[i].group()), param.name))
+            values.append(await convert(ctx, self._pick(param.name, words[i].group()), param.name))
             i += 1
         return values
+
+    async def call(self, ctx: Context, values: list[Any]) -> Any:
+        """Runs the handler with what `convert_args` made; the parameters after a `*` are passed by name."""
+        named = [param.name for param in self.params if param.kind is param.KEYWORD_ONLY]
+        first_named = len(values) - len(named)
+        return await self.func(ctx, *values[:first_named], **dict(zip(named, values[first_named:])))
 
     def reset_cooldown(self, ctx: Context) -> None:
         """Gives the waiting time back, for a handler that refused what was typed and did nothing."""
@@ -238,7 +190,7 @@ class Command:
         self.check_permission(ctx.author)
         args = await self.convert_args(ctx, ctx.raw_args)
         await self._wait_and_check(ctx)
-        return await self.func(ctx, *args)
+        return await self.call(ctx, args)
 
 
 def by_name(commands: Mapping[str, Command], word: str) -> Command | None:
@@ -312,7 +264,7 @@ class Group(Command):
         ctx.raw_args = remainder
         ctx.invoked_with = f"{self.name} {subcommand.name}"
         await subcommand._wait_and_check(ctx)
-        return await subcommand.func(ctx, *args)
+        return await subcommand.call(ctx, args)
 
 
 def build_help_text(bot: Bot, *, command_name: str | None = None) -> str:
