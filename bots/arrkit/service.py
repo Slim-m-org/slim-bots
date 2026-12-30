@@ -35,10 +35,10 @@ class Service:
             f"{prefix}_URL", self.url, allow_http=self.allow_http, bare_hostnames=True, opt_in=f"{prefix}_ALLOW_HTTP", key_setting=f"{prefix}_API_KEY",
         )
 
-    async def call(self, method, path, params=None, body=None):
+    async def call(self, method, path, params=None, body=None, headers=None):
         """One authenticated call returning parsed JSON; a rejected key raises `AuthError`."""
         service = JsonService(
             self.name, f"{self.url}{self.api_root}", headers={"x-api-key": self.key}, user_agent=f"slimm-bot-{self.name}/1.0",
             transport=self.transport,
         )
-        return await service.request(method, path, params=params or None, body=body)
+        return await service.request(method, path, params=params or None, body=body, headers=headers)

@@ -7,12 +7,16 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import httpx  # noqa: E402
+
 import approvals  # noqa: E402
 import seerr_cog  # noqa: E402
 import seerr_core as core  # noqa: E402
 from arrkit.testkit import Patched, labels, newest_buttons  # noqa: E402
 from test_bot import harness, request, seerr, seerr_api, setup  # noqa: E402
+from slimbots import ApiError  # noqa: E402
 from slimbots.testing import human, run_module_tests  # noqa: E402
+from slimbots.web import ServiceUnreachable  # noqa: E402
 
 RESULTS = [
     {"mediaType": "movie", "id": 10, "title": "Dune", "releaseDate": "2021-09-15", "mediaInfo": {"status": 5}},
@@ -45,11 +49,12 @@ def test_the_chooser_leaves_out_people_and_what_is_already_requested_or_availabl
 def test_choosing_a_movie_files_it_as_the_linked_seerr_user_and_a_show_asks_for_all_seasons():
     api = seerr_api()
     client = request_flow(api, ("seerrpick:sel:0", "u1"))
-    assert api.posts()[0][1:] == ("/request", None, {"mediaType": "movie", "mediaId": 11, "userId": 5})
+    assert api.posts()[0][1:] == ("/request", None, {"mediaType": "movie", "mediaId": 11})
+    assert api.headers[api.calls.index(api.posts()[0])] == {"x-api-user": "5"}
     assert "requested **Dune Part Two (2024) [movie]**" in client.edited[-1]["content"]
     show_api = seerr_api()
     request_flow(show_api, ("seerrpick:sel:1", "u1"))
-    assert show_api.posts()[0][3] == {"mediaType": "tv", "mediaId": 13, "seasons": "all", "userId": 5}
+    assert show_api.posts()[0][3] == {"mediaType": "tv", "mediaId": 13, "seasons": "all"}
 
 
 def test_seerr_refusing_the_request_is_reported_in_the_chooser():
@@ -57,6 +62,67 @@ def test_seerr_refusing_the_request_is_reported_in_the_chooser():
     api.refuse_posts = OSError("409")
     client = request_flow(api, ("seerrpick:sel:0", "u1"))
     assert "could not request **Dune Part Two (2024) [movie]**" in client.edited[-1]["content"]
+
+
+def seerr_server(seen):
+    """A pretend Seerr that keeps its own rules about whose request it is."""
+    def handle(request):
+        caller = int(request.headers.get("x-api-user", "1"))
+        if request.method == "GET":
+            return httpx.Response(200, json={"results": RESULTS})
+        seen.append(caller)
+        if caller == 7:
+            return httpx.Response(403, json={"message": "You do not have permission to make movie requests."})
+        return httpx.Response(201, json={"id": 1, "status": core.APPROVED if caller == 1 else core.PENDING})
+
+    return httpx.MockTransport(handle)
+
+
+def request_over_http(linked_as):
+    seen = []
+    client = setup()
+    asyncio.run(seerr.bot.store.run(core.set_link, "u1", linked_as, "amy"))
+    saved = core.SERVICE.url, core.SERVICE.transport
+    core.SERVICE.url, core.SERVICE.transport = "http://jellyseerr:5055", seerr_server(seen)
+    try:
+        harness.process(harness.message("!request dune"))
+        harness.press_chooser(client, ("seerrpick:sel:0", "u1"))
+    finally:
+        core.SERVICE.url, core.SERVICE.transport = saved
+    return client, seen
+
+
+def test_a_request_reaches_seerr_as_the_members_own_seerr_user():
+    _, seen = request_over_http(5)
+    assert seen == [5]
+
+
+def test_a_seerr_user_who_may_not_request_is_told_so_and_not_that_the_key_is_wrong():
+    client, _ = request_over_http(7)
+    said = client.edited[-1]["content"]
+    assert "may not request" in said and "api key" not in said, said
+
+
+def test_seerr_being_unreachable_is_said_as_such():
+    api = seerr_api()
+    api.refuse_posts = ServiceUnreachable("seerr did not answer")
+    client = request_flow(api, ("seerrpick:sel:0", "u1"))
+    assert "unavailable" in client.edited[-1]["content"]
+
+
+def test_a_member_whose_account_is_deleted_loses_their_link():
+    setup()
+    asyncio.run(seerr.bot.store.run(core.set_link, "u1", 5, "amy"))
+    handler = seerr.bot._listeners["on_member_deleted"][0]
+    asyncio.run(handler({"user_id": "u1"}))
+    assert asyncio.run(seerr.bot.store.run(core.get_link, "u1")) is None
+
+
+def test_an_account_answer_to_a_deleted_command_is_not_posted_in_the_channel():
+    client = setup()
+    client.respond("POST", "/channels/c1/ephemeral-messages", ApiError(404, {"error": "message not found"}))
+    harness.process(harness.message("!request account"))
+    assert client.sent == []
 
 
 def test_when_only_available_matches_exist_no_chooser_opens():
@@ -80,7 +146,7 @@ def test_the_default_user_stands_in_for_a_member_who_has_not_linked():
             harness.press_chooser(client, ("seerrpick:sel:0", "u1"))
     finally:
         core.SEERR_DEFAULT_USER_ID = None
-    assert api.posts()[0][3]["userId"] == 3
+    assert api.headers[api.calls.index(api.posts()[0])] == {"x-api-user": "3"}
 
 
 def approval_setup(admin_ids=("u1",), with_roles=True):

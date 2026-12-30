@@ -25,7 +25,9 @@ Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 - `!request account` shows which Seerr user you are linked to.
 - `!request link @member <seerr username>` and `!request unlink @member` manage links, and only a member holding the approver permission (below) can use them.
 
-A request is filed as the member's linked Seerr user, so Seerr's own quotas and auto-approve rules apply to them.
+A request is filed as the member's linked Seerr user, so Seerr's own permissions, quotas and auto-approve rules apply to them.
+The bot sends it as that user (the `X-API-User` header), so their own approval rules apply.
+A deleted account's link is removed.
 An approver may link any Seerr account, an admin one included, which is how the owner gets their requests auto-approved.
 Members cannot link themselves, so nobody can file requests as someone else.
 One Seerr user links to at most one member.
