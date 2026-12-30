@@ -3,11 +3,61 @@
 All notable changes to `slim-m` (the `slimbots` package) are recorded here.
 This project does not yet follow strict semantic versioning - it is pre-1.0, and a minor version can carry a breaking change, called out below.
 
+## 0.32.0
+
+### Look at these before you update
+
+- An optional text at the end, `text: str | None = None`, takes the rest of the line like any last `str`. It used to take one word.
+- `setting(type=bool)` knows `1`, `true`, `yes`, `on` and `0`, `false`, `no`, `off`. Any other word now stops the bot with a message; it used to count as off.
+- A parameter type that one typed word cannot become (`list[str]`, `int | str`) raises a `TypeError` when the command is declared. Such a parameter used to get the plain text.
+- `client.deliver` answers False, try again later, when the bot may not write in the channel or the channel is gone (403, 404), and gives up only on a text the server refuses (400, 413). A post for a channel that is gone for good is tried for as long as your bot asks.
+- A 404 counts as "not found" only when the server itself wrote it, as `{"error": ...}`. A proxy's page is an outage. Tests that stub `ApiError(404, "not found")` need `ApiError(404, {"error": "not found"})`.
+- `ctx.reply_ephemeral(..., public_fallback=True)` speaks in the channel only on a server that has no private replies. An outage raises.
+- A button, menu entry or call control whose handler fails answers the member with a sentence. A handler that raised on purpose to show the app's own failure mark no longer does.
+- A bot whose token is refused ends with exit code 77 instead of 1.
+
+### New
+
+- `bot.run_cli()` prints a log: time, level, bot and message on one line, the same line over and over only as a count, and no keys. `SLIMM_LOG_LEVEL` sets how much, `bot.log` is the logger for your own lines. A program that has set up logging itself is left alone.
+- A lost connection is one line and its return another, with how long it took, and the first connection says who the bot is and how many channels it reads.
+- `SLIMM_HEALTH_FILE` names a file a connected bot keeps touching, and `python -m slimbots.health` answers whether it still does, for a container's health check.
+- Every wrong or missing setting is named in one message when the bot starts, with what your `check=` functions found. `bot.setting` takes `minimum=` and `maximum=`, and `Bot(one_channel=True)` refuses a list of channels.
+- Commands take `Member | None`, `Optional[...]`, `bool`, an `Enum`, a `Literal`, `Channel`, `Role`, any function that takes the word, `*, reason: str` and `*names: Member`. `Duration` reads `1w`.
+- `ctx.send` and `ctx.reply` take `components=` and `attachment_ids=`.
+- Polls: `ctx.send_poll`, `client.send_poll`, `Message.poll` and `Message.end_poll`.
+- `client.history` reads older messages, `Message.reaction_users` says who reacted, `Message.clear_reactions` takes reactions off, and `Canvas.edit` changes a note where it stands.
+- Events: `on_voice_join`, `on_voice_leave`, `on_screen_share` and `on_canvas_object_edited`; `on_poll_voted` carries `ended_at`. A handler with a misspelled event name is named at start with the likely right one.
+- `client.try_send` posts something that may go missing: False when the bot may not write there, instead of an error.
+- `interaction.author_can(permission)` asks what the member who pressed may do.
+- `bot.background(..., once=True)` keeps a running task of that name, for a loop started in `on_ready`.
+- `slimbots.text.pages` splits a long text between lines. `!help` uses it, and `!help remind in` shows the subcommand.
+
+### Fixed
+
+- `watch_empty` counts people only, so two bots no longer keep each other in a call for good. Somebody who appears offline still counts.
+- Joining a call the bot is already in returns the session it has. A second join used to throw out the first.
+- `Store.run` is one transaction: all the function wrote is saved when it returns, nothing when it raises. Functions that call `commit()` or `BEGIN` themselves work as before.
+- Saving the place in the channels no longer holds up the bot while the disk is slow or the file is locked. Old state files go on working.
+- A first start asks for the newest message of all channels in one request instead of one per channel.
+- A text over 4000 characters is cut, with a line in the log, instead of failing. An embed over 6000 characters loses its last fields, and a long embed no longer fails over its own plain text copy.
+- When the bot's own account lacks a permission, the reply names it.
+- A web page in place of an answer is named in the log, never quoted.
+- After a restart of the server, bots come back 1 to 10 seconds apart instead of all at once.
+- `@bot.every(0)` waits a second between runs instead of none.
+- The examples on the PyPI page run; three of them did not.
+
 ## 0.31.0
 
 - A bot uploads an `icon.png` that lies beside the script you start, when its account has no picture. **If you already keep an `icon.png` there for something else** (a website's own, say, or in a folder two scripts share), it becomes the bot's picture: move the file, or set `SLIMM_BOT_AVATAR=off`.
 - A picture somebody else set or removed is left alone, and so is one your own code set. A newer `icon.png` replaces only the one the bot put there itself.
 - It needs the bot's state file (the one with its cursor). Where that cannot be written nothing is uploaded, and where it is lost between restarts a removed picture comes back once.
+
+## 0.30.0
+
+- What a bot sends mentions nobody by itself: a name, a title or whatever a member typed stays plain words. Name whom you mean with `mentions=[member.mention()]` on `ctx.send`, `ctx.reply`, `client.send` and `edit_message`.
+- `client.deliver`, `delivery_id` and `is_refusal` carry a post over an outage without posting it twice.
+- Command names match in any case, and a mistyped command starts no waiting time; `ctx.command.reset_cooldown(ctx)` gives it back.
+- From 0.29.0: `bot.set_avatar`, `set_banner`, `clear_avatar` and `clear_banner`, and `SLIMM_BOT_AVATAR` and `SLIMM_BOT_BANNER`, which upload a picture when the bot connects.
 
 ## 0.28.0
 
