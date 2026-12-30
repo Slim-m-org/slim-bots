@@ -52,8 +52,48 @@ Adversarial pass, told to break it, at least:
   The `publish` workflow runs the whole `test` workflow first.
   It refuses a tag that is not `v` plus the version in `pyproject.toml`, and a commit that is not on `main`.
 - Each bot's `requirements.txt` pins `slim-m>=` the release that provides every library feature it uses.
-- Prod: bump the image pin so it installs the new release, and add or update the bot's compose entry (each entry hardcodes its `bot.py` path).
+- The same workflow then builds and signs the images (see Images below), so a release is one press.
+- Raise `version` in `bots/catalogue.json` with the library's minor, and the tag in the README's example.
+- Deploy: set the new version in the compose file that runs the bots, pull, and start them again.
 - Check the deployed bot answers once after the rollout; a merged change is not a deployed one.
+
+## Images
+
+Every bot folder with a `bot.py` gets the image `ghcr.io/slim-m-org/slim-bots/<bot>:<version>` for amd64 and arm64, without being listed anywhere; `NO_IMAGE` in `scripts/bot_images.py` names the few that get none.
+All of them come from [`docker/bot.Dockerfile`](../docker/bot.Dockerfile), and a bot's own files are the last layer, so a machine with several bots stores the rest once.
+
+- A bot that needs more than the library is built on another stage: `pictures` (Pillow, OpenCV, anthropic), `call` (livekit), `film` (livekit and ffmpeg) or `arr` (arrkit).
+  Name it in `STAGES`; `scripts/tests/test_bot_images.py` fails when `requirements.txt` asks for a package the stage lacks.
+- The packages come from locked lists with hashes: `docker/base.lock.txt`, `docker/voice.lock.txt` and `bot-templates-requirements.lock.txt`.
+  The command that writes each one again stands at its top.
+- The bot runs as uid 10001 and may write only to `/data` and `/tmp`; its database is `/data/<bot>.db`.
+  Settings for a file of your own, such as a picture, need a mounted path.
+- `docker ps` says `unhealthy` when a bot has not been connected for 90 seconds.
+
+To build and try one on your own machine:
+
+```bash
+python3 scripts/bot_images.py --only greeter > bake.json
+docker buildx bake -f bake.json --load
+docker run --rm --read-only --tmpfs /tmp --cap-drop ALL -v greeter:/data \
+  -e SLIMM_URL=https://your.space -e SLIMM_BOT_TOKEN=slimbot_... slim-bots/greeter:dev
+```
+
+The `images` workflow builds two of them on a pull request that touches the image files, on both architectures, and pushes nothing.
+`publish` calls it for a release once the library is on PyPI: each architecture is built on a machine of its own kind, the two are joined under `:<version>` and signed, and `:<major.minor>` moves last, when every bot is done.
+Run it by hand with a tag to publish that release's images again.
+
+## The list the app offers
+
+[`bots/catalogue.json`](../bots/catalogue.json) names the bots the slim-m app offers under Space settings, Bots.
+A new bot goes into it, or into `LEFT_OUT` in `scripts/check_catalogue.py` with the reason why a form and a token are not enough to set it up.
+
+- `permissions`: the least the bot needs, ticked for the person in the app.
+- `settings`: `required` ones are asked for in the app, so everything the bot cannot start without, or is of no use without.
+  `secret` hides what is typed, `example` is shown in the empty field, and `"kind": "channel"` makes it a channel to pick instead of an id to type.
+- `next`: the one thing to do once it runs.
+
+Name, summary, label and next are at most 12 words each, because the app shows them in one line.
 
 ## What CI checks for you
 
@@ -68,6 +108,8 @@ Passes 1 and 3 to 6 are not machine-checked; the PR template is the only enforce
 
 - `bot-templates`: each bot's own `test_bot.py` and its other `test_*.py`, with no server involved.
 - `bot-checklist`: `scripts/check_bot_pr.py` on the bots the PR changed, the tests for the checker, the smoke harness and `bots/_template`, and `scripts/check_hygiene.py`, which fails on an em dash, an emoji, or a plain comment longer than one line anywhere in the repo.
+  It also runs `scripts/check_catalogue.py`.
+- `images`, only when the image files changed: builds greeter and jellyfin on amd64 and arm64 and starts both.
 - `slimbots` and `typecheck`: the library's suite, docstring length and pyright.
 - `python-floor`: compiles the library, every bot and the scripts under Python 3.11, the oldest version slimbots supports, since the other jobs run 3.12.
 

@@ -172,6 +172,8 @@ jobs:
         run: python -m pytest -q scripts/tests
       - name: Check repo hygiene (em dash, emoji, one-line comments)
         run: python scripts/check_hygiene.py
+      - name: Check the list of bots the app offers
+        run: python scripts/check_catalogue.py
       - name: Check the bots this PR changes
         if: github.event_name == 'pull_request'
         env:

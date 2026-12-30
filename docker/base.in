@@ -1,0 +1,5 @@
+# What every bot image has, at the versions the test job installs; compile into docker/base.lock.txt.
+-c ../bot-templates-requirements.lock.txt
+websockets
+httpx
+tzdata
