@@ -109,10 +109,11 @@ def forget(conn, member):
     conn.commit()
 
 
-def text_for(prefix, title, media, kind):
-    link = f"\n{PUBLIC_URL}/{media}" if PUBLIC_URL else ""
+def text_for(title, media, kind):
+    # In angle brackets, since a preview could only show Seerr's sign-in page.
+    link = f"\n<{PUBLIC_URL}/{media}>" if PUBLIC_URL else ""
     state = "partly available to watch" if kind == "partial" else "ready to watch"
-    return f"**{title}** is {state}.{link}\nTo stop these messages, type `{prefix}request notify off` here."
+    return f"**{title}** is {state}.{link}"
 
 
 async def flush(bot):
@@ -123,7 +124,7 @@ async def flush(bot):
             try:
                 dm = await bot.client.open_dm(member)
                 message_id = str(uuid.uuid5(core.NAMESPACE, f"ready|{member}|{media}|{kind}"))
-                await bot.client.send(dm.channel_id, text_for(bot.prefix, title, media, kind), message_id=message_id)
+                await bot.client.send(dm.channel_id, text_for(title, media, kind), message_id=message_id)
             except ApiError as err:
                 if is_token_revoked(err):
                     raise

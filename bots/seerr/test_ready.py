@@ -57,7 +57,7 @@ def test_each_linked_requester_is_told_once_and_the_channel_post_stays():
     poll(*both)
     poll(*both)
     assert [channel for channel, _ in dms(client)] == ["dm-u1", "dm-u2"]
-    assert dms(client)[0][1].startswith("**Title 100 (2021)** is ready to watch.\nTo stop")
+    assert dms(client)[0][1] == "**Title 100 (2021)** is ready to watch."
     assert len([p for p in posts(client) if p.startswith("Available:")]) == 1
 
 
@@ -140,7 +140,7 @@ def test_a_public_address_is_linked_and_the_internal_one_never():
     with Patched(ready_dms, "PUBLIC_URL", "https://seerr.example.com"):
         poll(requested(1, kind="tv"))
     said = dms(client)[0][1]
-    assert "https://seerr.example.com/tv/100" in said and "jellyseerr" not in said
+    assert "<https://seerr.example.com/tv/100>" in said and "jellyseerr" not in said
 
 
 def test_an_outage_retries_the_message_without_repeating_the_post():

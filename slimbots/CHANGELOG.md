@@ -3,6 +3,12 @@
 All notable changes to `slim-m` (the `slimbots` package) are recorded here.
 This project does not yet follow strict semantic versioning - it is pre-1.0, and a minor version can carry a breaking change, called out below.
 
+## 0.33.1
+
+### The bots of this repo
+
+- seerr: the "ready to watch" message is only the title and the link. How to turn the messages off is said once, when you link your account.
+
 ## 0.33.0
 
 ### Look at these before you update
