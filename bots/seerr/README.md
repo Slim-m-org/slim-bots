@@ -15,7 +15,7 @@ python3 bot.py
 Shared code lives in `../arrkit`; a copy of this bot needs it alongside.
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 `SLIMM_CHANNELS` names exactly one channel: announcements land there and the commands are answered there.
-`!request` and `!requests` also work in the private chat with the bot, for members who can view that channel.
+`!request` and `!requests` also work in the private chat with the bot, for members who can write in that channel.
 Linking or unlinking another member stays in the channel.
 
 ## Commands

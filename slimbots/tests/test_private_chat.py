@@ -1,5 +1,7 @@
 """A bot limited by its channels: what it does with its own commands typed in a private chat or another channel."""
 
+import asyncio
+
 from slimbots import ApiError, Bot, Permissions
 from slimbots.authors import AuthorFilter
 from slimbots.models import Channel
@@ -92,7 +94,7 @@ async def test_somebody_who_cannot_see_the_bots_channel_gets_nothing_run(monkeyp
 async def test_help_in_the_private_chat_lists_what_works_there(monkeypatch):
     bot, client, _ = await make_bot(monkeypatch)
     await say(bot, "!help", "dm1")
-    ((_, text),) = whispered(client)
+    ((_, text),) = said(client)
     assert "`!mine`" in text and "!shared" not in text
     assert text.endswith("The other commands work in #requests.")
 
@@ -172,3 +174,72 @@ def test_a_private_command_cannot_ask_for_a_permission():
 
 async def _nothing(ctx):
     return None
+
+
+async def test_help_is_answered_in_the_private_chat_even_when_another_bot_holds_the_name(monkeypatch):
+    bot, client, _ = await make_bot(monkeypatch)
+    bot._note_dropped_commands(["help", "mine"])
+    await say(bot, "!help", "dm1")
+    assert [channel for channel, _ in said(client)] == ["dm1"]
+    await say(bot, "!mine", "other", "m2")
+    assert whispered(client) == [] and len(said(client)) == 1
+
+
+async def test_a_bare_help_in_another_channel_is_left_alone(monkeypatch):
+    bot, client, _ = await make_bot(monkeypatch)
+    await say(bot, "!help", "other")
+    assert said(client) == [] and whispered(client) == []
+    await say(bot, "@seerr help", "other", "m2")
+    assert [channel for channel, _ in said(client)] == ["dm1"]
+
+
+async def test_somebody_who_may_only_read_the_bots_channel_gets_nothing_run(monkeypatch):
+    bot, client, ran = await make_bot(monkeypatch)
+    client.respond("GET", "/members/u1/permissions?channel_id=home", {"permissions": Permissions.VIEW_CHANNEL, "channel_id": "home"})
+    await say(bot, "!mine", "dm1")
+    await say(bot, "!mine", "other")
+    assert ran == []
+
+
+async def test_rights_in_a_private_chat_are_those_of_a_channel_of_the_bot(monkeypatch):
+    bot, client, _ = await make_bot(monkeypatch, channels=("home", "second"))
+    client.respond("GET", "/members/u1/permissions?channel_id=second", {"permissions": 0, "channel_id": "second"})
+    asked = []
+
+    @bot.command(name="may", dm=True)
+    async def may(ctx):
+        asked.append((ctx.permission_channel, await ctx.author_can(Permissions.SEND_MESSAGES)))
+
+    await say(bot, "!may", "dm1")
+    assert asked == [("home", True)]
+
+
+async def test_a_question_is_heard_and_a_button_works_in_a_thread_and_a_private_chat(monkeypatch):
+    bot, client, _ = await make_bot(monkeypatch)
+    answers = []
+
+    @bot.command(name="sure", dm=True)
+    async def sure(ctx):
+        answers.append(await ctx.confirm("Sure?", timeout=1))
+
+    for number, channel in enumerate(("thread", "dm1")):
+        asked = asyncio.create_task(say(bot, "!sure", channel, f"ask{number}"))
+        while len(client.sent) <= number:
+            await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        await say(bot, "yes", channel, f"yes{number}")
+        await asked
+    assert answers == [True, True]
+    assert await bot._accepts_press("thread", "x") and await bot._accepts_press("dm1", "x")
+    assert not await bot._accepts_press("other", "x")
+
+
+async def test_a_failed_registration_keeps_what_is_known_of_other_bots_names(monkeypatch):
+    bot, client, _ = await make_bot(monkeypatch)
+    bot._note_dropped_commands(["mine"])
+    client.respond("PUT", "/bots/commands", ApiError(500, {"error": "internal"}))
+    try:
+        await bot._register_commands()
+    except ApiError:
+        pass
+    assert bot._dropped_commands == {"mine"}

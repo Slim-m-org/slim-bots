@@ -50,7 +50,7 @@ def test_a_reminder_typed_in_another_channel_is_set_and_delivered_in_the_private
     client = setup()
     client.respond("GET", "/dms", [])
     client.respond("POST", "/dms/u1", {"channel_id": "dm-u1"})
-    client.respond("GET", "/members/u1/permissions?channel_id=c1", {"user_id": "u1", "permissions": 1, "channel_id": "c1"})
+    client.respond("GET", "/members/u1/permissions?channel_id=c1", {"user_id": "u1", "permissions": 6, "channel_id": "c1"})
     client.respond("GET", "/channels/c9/thread-parent", {"parent_channel_id": None})
 
     async def run():

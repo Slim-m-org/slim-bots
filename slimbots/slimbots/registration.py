@@ -137,7 +137,7 @@ async def register_commands(
         try:
             await put(registration_body(prefix, commands, channels))
         except ApiError as err:
-            if err.status != 400 or channels is None:
+            if err.status not in (400, 413) or channels is None:
                 raise
             # A server that will not take where the bot answers still gets its commands.
             log.warning("the server refused the channel list, publishing the commands without it: %s", err.reason or err)

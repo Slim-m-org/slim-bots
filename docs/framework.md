@@ -274,11 +274,11 @@ The default `help` header names the bot and shows both forms.
 A bot limited by `channels` still meets its own commands typed elsewhere.
 `@bot.command(dm=True)` marks a command that concerns only the caller: it runs in the one to one chat with the bot, and typed in another channel it is answered in that chat.
 A subcommand follows its group unless it says otherwise or takes `requires=`.
-`dm=True` and `requires=` cannot be combined, and only a member who can view one of the bot's channels may run such a command.
+`dm=True` and `requires=` cannot be combined, and only a member who can write in one of the bot's channels may run such a command.
 Every other command of the bot gets a short pointer to its channels, seen only by the person who typed it.
+A bare `!help` in another channel gets nothing, since every bot has one; `@username help` is answered.
 In a private chat `ctx.is_dm` is true and `ctx.author_can` asks about the bot's channel; answer `await ctx.use_in_channel()` for a form of a command that belongs there.
 Reply to `ctx.reply_to_id`, not `ctx.message["id"]`, since a command moved to the private chat has no message there.
-`ctx.confirm()` hears nothing in a private chat, so a `dm=True` command should not ask.
 The bot publishes `channels` with its commands, so the app lists them only where it answers.
 A thread of one of its channels counts as that channel.
 

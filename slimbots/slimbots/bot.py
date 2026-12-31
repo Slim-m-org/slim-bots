@@ -24,7 +24,7 @@ from .authors import AuthorFilter
 from .canvas import Canvas
 from .client import base_url_problem
 from .commands import Command, Group, by_name, help_pages, split_first_word
-from .context import Context
+from .context import MESSAGE_ELSEWHERE, Context
 from .exceptions import CommandError, CommandNotFound, MissingPermissions
 from .gateway import Gateway
 from .interactions import ButtonHandler, ButtonRoutes, dispatch_press, dispatch_ui
@@ -596,13 +596,15 @@ class Bot:
         # A connector's commands are declared in its manifest, so it publishes none of its own.
         if self.connector:
             return
-        self._dropped_commands = set()
         self._registered_channels = self.places.answering()
+        dropped: list[str] = []
         try:
             await register_commands(
-                self.client, prefix=self.prefix, commands=self.unique_commands(), on_dropped=self._note_dropped_commands, say=self._say_once,
+                self.client, prefix=self.prefix, commands=self.unique_commands(), on_dropped=dropped.extend, say=self._say_once,
                 channels=self._registered_channels,
             )
+            # Only after an answer: a failed try must not make this bot answer to names another bot holds.
+            self._note_dropped_commands(dropped)
         except RegistrationConflict as err:
             log.error("the server refused this bot's commands: %s", err.reason or err)
 
@@ -681,8 +683,10 @@ class Bot:
         return False
 
     async def _accepts_press(self, channel_id: str | None, kind: str) -> bool:
-        """A button is only where this bot posted it, which includes a private chat it answered a command in."""
-        return await self._accepts_channel(channel_id, kind) or bool(channel_id and await self.places.is_private(channel_id))
+        """A button is only where this bot posted it, which includes a private chat or a thread it answered a command in."""
+        if await self._accepts_channel(channel_id, kind):
+            return True
+        return bool(channel_id) and (await self.places.is_private(channel_id) or await self.places.is_own_thread(channel_id))
 
     async def _refresh_on_unknown_channel(self, channel_id: str | None) -> bool:
         """Refreshes `space.channels` for an id it lacks, at most once per id per window; True when it refreshed."""
@@ -900,6 +904,7 @@ class Bot:
         if not await self._accepts_channel(channel_id, "message.created"):
             if channel_id:
                 message = frame.get("message") or {}
+                self._spawn_event(MESSAGE_ELSEWHERE, message)
                 self.background(guard_dispatch(self.places.command_elsewhere, message, channel_id), name=f"elsewhere-{channel_id}")
             return
         message = frame.get("message") or {}

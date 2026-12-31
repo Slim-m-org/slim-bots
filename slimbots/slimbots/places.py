@@ -55,6 +55,10 @@ class Places:
             log.warning("could not tell whether %s is a private chat: %s", channel_id, err)
         return channel_id in self._private
 
+    async def is_own_thread(self, channel_id: str) -> bool:
+        """Whether `channel_id` is a thread of a channel this bot answers in."""
+        return await self._parent_of(channel_id) in (self.answering() or ())
+
     async def _parent_of(self, channel_id: str) -> str | None:
         """The channel a thread hangs off, None for anything else."""
         if channel_id not in self._parents:
@@ -70,11 +74,12 @@ class Places:
         assert self._bot.client is not None
         return await self._bot.client.call("GET", path)
 
-    async def _seen_by(self, member_id: str) -> list[str]:
-        """The configured channels this member can view."""
+    async def _open_to(self, member_id: str) -> list[str]:
+        """The configured channels this member could type a command in: a private chat gives nobody more than that."""
+        needed = Permissions.VIEW_CHANNEL | Permissions.SEND_MESSAGES
         seen = []
         for channel_id in sorted(self._bot.channels or ()):
-            if Permissions.contains(await permissions_of(self._bot, member_id, channel_id), Permissions.VIEW_CHANNEL):
+            if Permissions.contains(await permissions_of(self._bot, member_id, channel_id), needed):
                 seen.append(channel_id)
         return seen
 
@@ -82,7 +87,7 @@ class Places:
         """`#a or #b` for the channels this member can use the bot in, None when none can be named."""
         assert self._bot.space is not None
         known = self._bot.space.channels
-        names = [f"#{known[c].name}" for c in await self._seen_by(member_id) if c in known][:MAX_NAMED]
+        names = [f"#{known[c].name}" for c in await self._open_to(member_id) if c in known][:MAX_NAMED]
         if not names:
             return None
         return " or ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
@@ -107,12 +112,17 @@ class Places:
             return
         word, raw_args = split_first_word(invocation)
         command = bot.get_command(word)
-        if command is None or bot._is_dropped_by_prefix(message, word) or await bot.authors.is_automated(author_id):
+        if command is None or await bot.authors.is_automated(author_id):
             return
         private = await self.is_private(channel_id)
-        if not private and await self._parent_of(channel_id) in (self.answering() or ()):
-            await bot.process_message(message)
-            return
+        if not private:
+            if await self.is_own_thread(channel_id):
+                await bot.process_message(message)
+                return
+            # Every bot has a `help`, so a bare one is nobody's in particular; `@name help` still is.
+            shared = command.name == "help" and content.startswith(bot.prefix)
+            if shared or bot._is_dropped_by_prefix(message, word):
+                return
         author = await bot._resolve_author(author_id)
         if author is None:
             return
@@ -123,14 +133,20 @@ class Places:
         ctx.is_dm = private
         await (self._in_private(ctx, command) if private else self._in_another_channel(ctx, command))
 
+    async def _may_run_privately(self, ctx: Context, command: Command) -> bool:
+        if not command.runs_in_private(ctx.raw_args):
+            return False
+        ctx.home = next(iter(await self._open_to(ctx.author.id)), None)
+        return ctx.home is not None
+
     async def _in_private(self, ctx: Context, command: Command) -> None:
-        if command.runs_in_private(ctx.raw_args) and await self._seen_by(ctx.author.id):
+        if await self._may_run_privately(ctx, command):
             await self._bot._invoke(ctx, command)
         else:
             await ctx.use_in_channel()
 
     async def _in_another_channel(self, ctx: Context, command: Command) -> None:
-        if command.runs_in_private(ctx.raw_args) and await self._seen_by(ctx.author.id):
+        if await self._may_run_privately(ctx, command):
             typed_in = ctx.channel_id
             if await self._move(ctx):
                 await self._bot._invoke(ctx, command)

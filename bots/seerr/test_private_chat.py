@@ -12,7 +12,7 @@ import seerr_cog
 def typed(text):
     client = harness.setup()
     client.respond("GET", "/dms", [{"channel_id": "dm-u1"}])
-    client.respond("GET", "/members/u1/permissions?channel_id=c1", {"user_id": "u1", "permissions": 1, "channel_id": "c1"})
+    client.respond("GET", "/members/u1/permissions?channel_id=c1", {"user_id": "u1", "permissions": 6, "channel_id": "c1"})
     seerr_cog.GUARD.cooldown._last.clear()
     message = {**harness.message(text), "channel_id": "dm-u1"}
 

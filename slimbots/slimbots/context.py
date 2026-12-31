@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+# Internal event: a message outside the bot's channels, which `ctx.confirm()` hears in a private chat or a thread.
+MESSAGE_ELSEWHERE = "_message_elsewhere"
 TYPING_REFRESH_SECONDS = 4  # comfortably under slim-m's 6-second typing TTL
 
 
@@ -86,6 +88,8 @@ class Context:
         # Set only for a bot limited to some channels: a one to one chat, and a command moved there from elsewhere.
         self.is_dm = False
         self.moved = False
+        # The channel whose rights count in a private chat.
+        self.home: str | None = None
 
     @property
     def reply_to_id(self) -> str | None:
@@ -95,7 +99,7 @@ class Context:
     @property
     def permission_channel(self) -> str | None:
         """Where the author's rights are checked: a private chat grants none, so there it is the bot's own channel."""
-        return (self.is_dm and self.bot.channel) or self.channel_id
+        return (self.is_dm and (self.home or self.bot.channel)) or self.channel_id
 
     async def use_in_channel(self) -> None:
         """Answers a command that was typed in the private chat and belongs in a channel."""
@@ -187,8 +191,9 @@ class Context:
         assert self.channel_id is not None, "reply_ephemeral() needs this message's channel_id, which was missing"
         message_id = self.message.get("id")
         assert message_id is not None, "reply_ephemeral() answers a message, and this one has no id"
-        if self.moved:
-            return await self.send(content, embed=embed, attachment_ids=attachment_ids)
+        if self.is_dm:
+            # Nobody else reads it there, and the server refuses this kind for a name another bot holds.
+            return await self.reply(content, embed=embed, attachment_ids=attachment_ids)
         try:
             return await self.bot.client.send_ephemeral(
                 self.channel_id, message_id, content,
@@ -224,8 +229,9 @@ class Context:
             same_place = message.get("channel_id") == self.channel_id and message.get("author_id") == self.author.id
             return same_place and (message.get("content") or "").strip().lower() in ("yes", "no", "y", "n")
 
+        event = "on_raw_message" if self.bot._listens_in(self.channel_id) else MESSAGE_ELSEWHERE
         try:
-            message = await self.bot.wait_for("on_raw_message", check=is_a_yes_or_no_reply, timeout=timeout)
+            message = await self.bot.wait_for(event, check=is_a_yes_or_no_reply, timeout=timeout)
         except asyncio.TimeoutError:
             return False
         return message.get("content", "").strip().lower() in ("yes", "y")
