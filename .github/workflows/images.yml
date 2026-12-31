@@ -124,7 +124,12 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: |
           python3 scripts/bot_images.py --registry "$REGISTRY" --version "$VERSION" > bake.json
-          docker buildx bake -f bake.json --metadata-file "metadata-${ARCH}.json"
+          # GHCR loses a layer of a big push now and then; what is built stays in the cache.
+          for wait in 20 60 0; do
+            docker buildx bake -f bake.json --metadata-file "metadata-${ARCH}.json" && break
+            [ "$wait" != 0 ] || exit 1
+            sleep "$wait"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: image-digests-${{ matrix.arch }}
@@ -172,7 +177,14 @@ jobs:
               refs+=("${image}@$(jq -er --arg bot "$bot" '.[$bot]["containerimage.digest"]' "digests/metadata-${arch}.json")")
             done
             docker buildx imagetools create -t "${image}:${VERSION}" "${refs[@]}"
-            digest="$(docker buildx imagetools inspect "${image}:${VERSION}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            # GHCR may not know a tag yet that it took a moment ago.
+            digest=""
+            for wait in 5 15 30 60 0; do
+              digest="$(docker buildx imagetools inspect "${image}:${VERSION}" --format '{{json .Manifest.Digest}}' | tr -d '"')" && [ -n "$digest" ] && break
+              digest=""
+              sleep "$wait"
+            done
+            [ -n "$digest" ] || { echo "::error::${image}:${VERSION} did not appear"; exit 1; }
             cosign sign --yes "${image}@${digest}"
           done
 
