@@ -7,8 +7,8 @@ This project does not yet follow strict semantic versioning - it is pre-1.0, and
 
 ### The bots of this repo
 
-- seerr sends each linked requester a private message when a title is ready to watch, once per title; `!request notify off` turns it off. `SEERR_PUBLIC_URL` adds a link.
-- seerr lets members link themselves with Jellyfin Quick Connect (`!request link`) when `JELLYFIN_URL` is set, and remove their own link with `!request unlink`.
+- seerr sends each linked requester a private message when a title is ready to watch, and one when a show is partly available; `!request notify off` turns it off. `SEERR_PUBLIC_URL` adds a link.
+- seerr lets members link themselves with Jellyfin Quick Connect (`!request link`) when `JELLYFIN_URL` is set, and remove their own link with `!request unlink`. A Seerr account that can manage requests still needs an approver.
 
 ## 0.32.0
 

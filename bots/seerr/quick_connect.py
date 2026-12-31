@@ -2,13 +2,13 @@
 The secret and the access token live only in these calls; neither is stored or logged."""
 
 import asyncio
-import uuid
 
 from slimbots import ApiError
 from slimbots.http import is_token_revoked
 from slimbots.urlpolicy import service_url_problem
 from slimbots.web import JsonService, ServiceAuthError, ServiceError, ServiceHTTPError, ServiceUnreachable
 
+import approvals
 import seerr_core as core
 
 POLL_SECONDS = 3
@@ -16,7 +16,7 @@ WAIT_SECONDS = 300
 URL = ""
 ALLOW_HTTP = False
 TRANSPORT = None
-_waiting = set()
+_waiting = {}  # member id -> the object that marks their current wait
 
 
 def configure(bot):
@@ -55,12 +55,17 @@ async def _tell(bot, member, text):
     return True
 
 
+def cancel(member):
+    """Ends a member's wait, so a code entered later links nothing."""
+    _waiting.pop(member, None)
+
+
 async def start(ctx):
     bot, member = ctx.bot, ctx.author.id
     if member in _waiting:
         await ctx.reply("a link is already waiting for you; enter the code from my private message.")
         return
-    _waiting.add(member)
+    wait = _waiting[member] = object()
     started = False
     try:
         try:
@@ -79,26 +84,38 @@ async def start(ctx):
         if not await _tell(bot, member, text):
             await ctx.reply("I could not send you a private message, so no code was given out. Check that you have not blocked me.")
             return
-        await ctx.reply("I sent you a code in a private message.")
-        bot.background(_finish(bot, member, secret), name=f"quickconnect-{member}")
+        bot.background(_finish(ctx, wait, secret), name=f"quickconnect-{member}")
         started = True
+        await ctx.reply("I sent you a code in a private message.")
     finally:
         if not started:
-            _waiting.discard(member)
+            _release(member, wait)
 
 
-async def _finish(bot, member, secret):
+def _release(member, wait):
+    if _waiting.get(member) is wait:
+        del _waiting[member]
+
+
+async def _finish(ctx, wait, secret):
+    member = ctx.author.id
     try:
-        await _tell(bot, member, await _link_when_approved(bot, member, secret))
+        text = await _link_when_approved(ctx, wait, secret)
+        if text:
+            await _tell(ctx.bot, member, text)
     finally:
-        _waiting.discard(member)
+        _release(member, wait)
 
 
-async def _link_when_approved(bot, member, secret):
-    """Waits for the code to be entered and links; returns what to tell the member."""
+async def _link_when_approved(ctx, wait, secret):
+    """Waits for the code to be entered and links; returns what to tell the member, None when the wait was cancelled."""
+    bot, member = ctx.bot, ctx.author.id
     again = f"type `{bot.prefix}request link` for a new code."
     try:
-        if not await _approved(secret):
+        approved = await _approved(member, wait, secret)
+        if _waiting.get(member) is not wait:
+            return None
+        if not approved:
             return f"the code was not entered in time; {again}"
         jellyfin_id = await _identify(bot, secret)
     except (ServiceError, KeyError, TypeError, AttributeError) as err:
@@ -106,11 +123,15 @@ async def _link_when_approved(bot, member, secret):
         return f"Jellyfin did not complete the link; {again}"
     try:
         user = await _seerr_user(jellyfin_id)
-    except ServiceError:
+    except (ServiceError, TypeError, AttributeError):
         return f"Seerr is unavailable right now; {again}"
     if user is None:
         return "Seerr has no user for your Jellyfin account. Sign in to Seerr with it once, then try again."
     name = core.display_name(user)
+    if core.is_privileged(user) and await approvals.approver_refusal(ctx, "link this account"):
+        return f'the Seerr user "{name}" can manage requests, so only an approver can link it. Ask one to link you.'
+    if _waiting.get(member) is not wait:
+        return None
     if not await bot.store.run(core.claim_link, member, user["id"], name):
         return f'the Seerr user "{name}" is already linked to someone else. Ask an approver to sort it out.'
     return (
@@ -119,12 +140,14 @@ async def _link_when_approved(bot, member, secret):
     )
 
 
-async def _approved(secret):
-    """True once the member entered the code; a dropped connection is waited out, an expired code is not."""
+async def _approved(member, wait, secret):
+    """True once the member entered the code, False when it ran out or the wait was cancelled; a dropped connection is waited out, an expired code is not."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + WAIT_SECONDS
     while loop.time() < deadline:
         await asyncio.sleep(POLL_SECONDS)
+        if _waiting.get(member) is not wait:
+            return False
         try:
             state = await _jellyfin("GET", "/QuickConnect/Connect", params={"secret": secret})
         except ServiceUnreachable:
@@ -153,6 +176,5 @@ def _plain_id(value):
 
 
 async def _seerr_user(jellyfin_id):
-    users = (await core.api("GET", "/user", {"take": core.USER_SCAN_LIMIT}) or {}).get("results", [])
     wanted = _plain_id(jellyfin_id)
-    return next((u for u in users if wanted and _plain_id(u.get("jellyfinUserId")) == wanted), None)
+    return next((u for u in await core.all_users() if wanted and _plain_id(u.get("jellyfinUserId")) == wanted), None)

@@ -58,11 +58,47 @@ def test_each_linked_requester_is_told_once_and_the_channel_post_stays():
     assert len([p for p in posts(client) if p.startswith("Available:")]) == 1
 
 
-def test_a_show_partly_there_then_whole_is_told_once():
+def first_lines(client):
+    return [text.split("\n")[0] for _, text in dms(client)]
+
+
+def test_a_show_partly_there_then_whole_is_told_once_for_each():
     client = started(("u1", AMY))
-    poll(requested(1, media_status=4, kind="tv"))
-    poll(requested(1, media_status=5, kind="tv"))
-    assert len(dms(client)) == 1
+    for status in (4, 4, 5, 5):
+        poll(requested(1, media_status=status, kind="tv"))
+    assert first_lines(client) == ["**Title 100 (2021)** is partly available to watch.", "**Title 100 (2021)** is ready to watch."]
+    assert len({m["id"] for m in client.sent if m["channel_id"] == "dm-u1"}) == 2
+
+
+def test_a_show_whole_at_once_is_told_once_even_when_a_new_season_makes_it_partial():
+    client = started(("u1", AMY))
+    for status in (5, 4, 5):
+        poll(requested(1, media_status=status, kind="tv"))
+    assert first_lines(client) == ["**Title 100 (2021)** is ready to watch."]
+
+
+def test_a_database_from_before_the_messages_sends_nothing_for_what_was_announced():
+    client = started(("u1", AMY))
+
+    def as_before(conn):
+        core.mark_announced(conn, ["r|1|new", "r|1|approved", "m|tv|100|partial", "r|2|new", "r|2|approved", "m|movie|7|available"])
+        conn.execute("DROP TABLE ready_messages")
+        conn.execute("DROP TABLE messages_off")
+        core.init_db(conn)
+
+    asyncio.run(seerr.bot.store.run(as_before))
+    poll(requested(1, media_status=4, kind="tv"), requested(2, tmdb=7))
+    assert client.sent == []
+    poll(requested(1, media_status=5, kind="tv"), requested(2, tmdb=7))
+    assert first_lines(client) == ["**Title 100 (2021)** is ready to watch."]
+
+
+def test_a_title_stays_on_one_line():
+    started(("u1", AMY))
+    store = seerr.bot.store
+    asyncio.run(store.run(ready_dms.enqueue, [requested(1)], lambda *_: {"title": "a\n\n# b" + "c" * 900, "year": ""}))
+    ((_, _, kind, title),) = asyncio.run(store.run(ready_dms.pending))
+    assert kind == "available" and title.startswith("a # b") and len(title) == ready_dms.TITLE_MAX
 
 
 def test_a_public_address_is_linked_and_the_internal_one_never():

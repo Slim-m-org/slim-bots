@@ -43,15 +43,18 @@ Enter it in Jellyfin (user menu, Quick Connect) within 5 minutes.
 The bot learns your Jellyfin user id, signs that session out at once, and links the Seerr user with the same Jellyfin id.
 It stores and logs neither the secret nor the access token.
 A Seerr user already linked to another member is refused, and an approver has to sort it out.
+A Seerr account that can manage requests, users or settings is linked only by an approver, or by its owner when they are an approver themselves.
+`!request unlink`, or a restart of the bot, ends a wait; ask for a new code.
 Quick Connect must be turned on in Jellyfin, and you must have signed in to Seerr with that account before.
 Only enter a code you asked for yourself: whoever asked for a code is the one who gets linked.
 
 ## Private messages
 
-When a requested title becomes available, or a show partly available, every linked requester gets one private message, once per title.
+When a requested title becomes available, every linked requester gets one private message.
+A show that becomes partly available first gets a message for that too, so at most two per title.
 It is sent apart from the channel post and retried at the next poll when the server limits it.
 A message the server refuses, such as to a member who blocked the bot, is dropped with a log line.
-A first start sends none.
+A first start sends none, and neither does an update for titles already announced in the channel.
 
 ## Approve and decline
 

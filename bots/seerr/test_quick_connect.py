@@ -6,9 +6,9 @@ import json
 import logging
 
 import httpx
-from slimbots import ApiError
+from slimbots import ApiError, Permissions
 from slimbots.testing import run_module_tests
-from test_bot import core, harness, seerr, seerr_api
+from test_bot import core, harness, may, seerr, seerr_api
 
 import quick_connect
 import seerr_cog
@@ -19,8 +19,9 @@ JELLYFIN_ID = "0a1b2c3d4e5f60718293a4b5c6d7e8f9"
 
 
 class Jellyfin:
-    def __init__(self, *, approved=True, down=False, off=False):
+    def __init__(self, *, approved=True, down=False, off=False, on_connect=None):
         self.approved, self.down, self.off = approved, down, off
+        self.on_connect = on_connect
         self.seen = []
 
     def __call__(self, asked):
@@ -32,6 +33,8 @@ class Jellyfin:
             return httpx.Response(401) if self.off else httpx.Response(200, json={"Code": "123456", "Secret": SECRET})
         if path == "/QuickConnect/Connect":
             assert asked.url.params["secret"] == SECRET
+            if self.on_connect:
+                self.on_connect()
             return httpx.Response(200, json={"Authenticated": self.approved})
         if path == "/Users/AuthenticateWithQuickConnect":
             assert json.loads(asked.content) == {"Secret": SECRET}
@@ -41,15 +44,15 @@ class Jellyfin:
         return httpx.Response(204)
 
 
-def link(jellyfin, *, author="u1", setup=None, say="!request link"):
+def link(jellyfin, *, author="u1", setup=None, say="!request link", permissions=32, users=()):
     client = harness.setup()
     client.respond("POST", "/dms/u1", {"channel_id": "dm-u1"})
     client.respond("GET", "/members/u1/permissions?channel_id=c1", {"user_id": "u1", "permissions": 0, "channel_id": "c1"})
     if setup:
         setup(client)
     api = seerr_api()
-    api.users = [{"id": 7, "displayName": "Amy J", "jellyfinUserId": JELLYFIN_ID}]
-    api.routes["/user"] = lambda _params: {"results": api.users}
+    api.users = [*users, {"id": 7, "displayName": "Amy J", "jellyfinUserId": JELLYFIN_ID, "permissions": permissions}]
+    api.routes["/user"] = lambda params: {"results": api.users[params["skip"]:params["skip"] + params["take"]]}
     seerr_cog.GUARD.cooldown._last.clear()
 
     async def run():
@@ -109,7 +112,7 @@ def test_neither_secret_nor_token_reaches_a_message_or_a_log_line():
 def test_a_code_nobody_enters_times_out():
     client = link(Jellyfin(approved=False))
     assert linked() is None and "not entered in time" in said(client, "dm-u1")[-1]
-    assert quick_connect._waiting == set()
+    assert quick_connect._waiting == {}
 
 
 def test_an_account_somebody_else_holds_is_refused():
@@ -121,10 +124,48 @@ def test_an_account_somebody_else_holds_is_refused():
     assert "already linked to someone else" in said(client, "dm-u1")[-1]
 
 
+def test_a_seerr_account_that_manages_requests_needs_an_approver():
+    for permissions in (2, 16, 32 | 16, None):
+        client = link(Jellyfin(), permissions=permissions)
+        assert linked() is None and "only an approver can link it" in said(client, "dm-u1")[-1]
+
+
+def test_an_approver_links_their_own_managing_account():
+    link(Jellyfin(), permissions=2, setup=lambda client: may(client, "u1", Permissions.MANAGE_SERVER))
+    assert linked() == (7, "Amy J")
+
+
+def test_a_wait_that_was_cancelled_links_nothing():
+    client = link(Jellyfin(on_connect=lambda: quick_connect.cancel("u1")))
+    assert linked() is None and len(said(client, "dm-u1")) == 1
+
+
+def test_a_deleted_member_or_an_unlink_cancels_the_wait():
+    harness.setup()
+    quick_connect._waiting["u1"] = object()
+    asyncio.run(seerr.on_member_deleted({"user_id": "u1"}))
+    assert quick_connect._waiting == {}
+    quick_connect._waiting["u1"] = object()
+    harness.process(harness.message("!request unlink"))
+    assert quick_connect._waiting == {}
+
+
+def test_a_second_link_while_one_waits_gets_no_second_code():
+    jellyfin, wait = Jellyfin(), object()
+    client = link(jellyfin, setup=lambda _c: quick_connect._waiting.update(u1=wait))
+    assert jellyfin.seen == [] and "already waiting" in said(client, "c1")[-1]
+    assert quick_connect._waiting.pop("u1") is wait
+
+
+def test_a_user_past_the_first_page_is_found():
+    link(Jellyfin(), users=[{"id": 1000 + n, "permissions": 32} for n in range(250)])
+    assert linked() == (7, "Amy J")
+
+
 def test_an_unreachable_jellyfin_or_one_without_quick_connect_is_said():
     assert "unavailable" in said(link(Jellyfin(down=True)), "c1")[-1]
     assert "turned off" in said(link(Jellyfin(off=True)), "c1")[-1]
-    assert quick_connect._waiting == set()
+    assert quick_connect._waiting == {}
 
 
 def test_a_member_who_cannot_be_messaged_gets_no_code():

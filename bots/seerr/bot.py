@@ -25,6 +25,7 @@ bot.button(prefix=approvals.ID_PREFIX)(approvals.on_decision_press)
 
 @bot.event
 async def on_member_deleted(frame):
+    quick_connect.cancel(frame["user_id"])
     await bot.store.run(seerr_core.remove_link, frame["user_id"])
     await bot.store.run(ready_dms.forget, frame["user_id"])
 

@@ -132,16 +132,16 @@ async def run_link(ctx, rest):
     if user is False:
         await ctx.reply(f'there is no seerr user called "{name}".')
         return
-    taken_by = await ctx.bot.store.run(core.owner_of, user["id"])
-    if taken_by not in (None, member.id):
+    quick_connect.cancel(member.id)
+    if not await ctx.bot.store.run(core.claim_link, member.id, user["id"], core.display_name(user)):
         await ctx.reply(f'"{core.display_name(user)}" is already linked to someone else.')
         return
-    await ctx.bot.store.run(core.set_link, member.id, user["id"], core.display_name(user))
     await ctx.reply(f'linked {member.mention()} to the seerr user "{core.display_name(user)}"; their requests are filed as that user.', mentions=[member.mention()])
 
 
 async def run_unlink(ctx, rest):
     if not (rest or "").strip():
+        quick_connect.cancel(ctx.author.id)
         removed = await ctx.bot.store.run(core.remove_link, ctx.author.id)
         await ctx.reply("unlinked your account." if removed else "you were not linked to a seerr user.")
         return
@@ -149,6 +149,7 @@ async def run_unlink(ctx, rest):
     if target is None:
         return
     member, _ = target
+    quick_connect.cancel(member.id)
     removed = await ctx.bot.store.run(core.remove_link, member.id)
     text = f"unlinked {member.mention()}." if removed else f"{member.mention()} was not linked to a seerr user."
     await ctx.reply(text, mentions=[member.mention()])
