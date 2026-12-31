@@ -14,10 +14,13 @@ WATCH_WINDOW = 100
 MAX_QUERY_LENGTH = 100
 MAX_RESULTS = 8
 PENDING_LIMIT = 10
-USER_SCAN_LIMIT = 200
+USER_PAGE = 200
+USER_SCAN_LIMIT = 5000
 
 PENDING, APPROVED, DECLINED = 1, 2, 3
 MEDIA_PARTIAL, MEDIA_AVAILABLE = 4, 5
+# Seerr's permission bits: ADMIN, MANAGE_SETTINGS, MANAGE_USERS, MANAGE_REQUESTS.
+PRIVILEGED = 2 | 4 | 8 | 16
 UNAVAILABLE_FOR_REQUEST = (2, 3, 5)
 
 SEERR_APPROVER_PERMISSION = "MANAGE_SERVER"
@@ -27,13 +30,18 @@ LINKS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS user_links (
     slimm_user_id TEXT PRIMARY KEY, seerr_user_id INTEGER NOT NULL, seerr_name TEXT NOT NULL, linked_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ready_messages (
+    slimm_user_id TEXT NOT NULL, media TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (slimm_user_id, media, kind)
+);
+CREATE TABLE IF NOT EXISTS messages_off (slimm_user_id TEXT PRIMARY KEY);
 """
 
 
 def help_text(prefix):
     return (
         f"commands: `{prefix}request <title>` (pick from buttons), `{prefix}requests` (pending), "
-        f"`{prefix}request account`; approvers also `{prefix}request link @member <seerr username>` and `{prefix}request unlink @member`."
+        f"`{prefix}request link`, `{prefix}request unlink`, `{prefix}request notify on|off`, `{prefix}request account`; approvers also `{prefix}request link @member <seerr username>` and `{prefix}request unlink @member`."
     )
 
 
@@ -90,6 +98,14 @@ def set_link(conn, slimm_user_id, seerr_user_id, seerr_name):
     conn.commit()
 
 
+def claim_link(conn, slimm_user_id, seerr_user_id, seerr_name):
+    """Links unless the Seerr user belongs to someone else; one store call, so two members cannot both take it."""
+    if owner_of(conn, seerr_user_id) not in (None, slimm_user_id):
+        return False
+    set_link(conn, slimm_user_id, seerr_user_id, seerr_name)
+    return True
+
+
 def remove_link(conn, slimm_user_id):
     """True when the member had a link to drop."""
     removed = conn.execute("DELETE FROM user_links WHERE slimm_user_id = ?", (slimm_user_id,)).rowcount
@@ -101,11 +117,27 @@ def user_names(user):
     return {n.lower() for n in (user.get("displayName"), user.get("username"), user.get("jellyfinUsername"), user.get("plexUsername")) if n}
 
 
+async def all_users():
+    """Every Seerr user, a page at a time."""
+    users = []
+    for skip in range(0, USER_SCAN_LIMIT, USER_PAGE):
+        page = (await api("GET", "/user", {"take": USER_PAGE, "skip": skip}) or {}).get("results", [])
+        users += page
+        if len(page) < USER_PAGE:
+            break
+    return users
+
+
+def is_privileged(user):
+    """Whether this Seerr user may manage requests or more; one whose permissions Seerr does not state counts as such."""
+    permissions = user.get("permissions")
+    return not isinstance(permissions, int) or bool(permissions & PRIVILEGED)
+
+
 async def find_user(name):
     """The Seerr user whose display, jellyfin or plex name is `name` (case-insensitive), else False: None means Seerr did not answer."""
     wanted = name.strip().lower()
-    users = (await api("GET", "/user", {"take": USER_SCAN_LIMIT}) or {}).get("results", [])
-    return next((u for u in users if wanted in user_names(u)), False)
+    return next((u for u in await all_users() if wanted in user_names(u)), False)
 
 
 def display_name(user):

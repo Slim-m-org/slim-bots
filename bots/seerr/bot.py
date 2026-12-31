@@ -11,17 +11,23 @@ from arrkit import poller  # noqa: E402
 from slimbots import Bot, Permissions  # noqa: E402
 
 import approvals  # noqa: E402
+import quick_connect  # noqa: E402
+import ready_dms  # noqa: E402
 import seerr_core  # noqa: E402
 
 bot = Bot(prefix="!", one_channel=True, default_data_path="seerr.db", store_migrate=seerr_core.init_db)
 seerr_core.configure(bot)
+ready_dms.configure(bot)
+quick_connect.configure(bot)
 bot.load_extension("seerr_cog")
 bot.button(prefix=approvals.ID_PREFIX)(approvals.on_decision_press)
 
 
 @bot.event
 async def on_member_deleted(frame):
+    quick_connect.cancel(frame["user_id"])
     await bot.store.run(seerr_core.remove_link, frame["user_id"])
+    await bot.store.run(ready_dms.forget, frame["user_id"])
 
 
 async def send_post(post):
@@ -38,17 +44,26 @@ async def poll_once():
         return
     wanted = await bot.store.run(seerr_core.fresh_media, requests)
     infos = {pair: await seerr_core.media_details(*pair) for pair in wanted}
-    for post in await bot.store.run(seerr_core.plan_posts, requests, lambda kind, tmdb_id: infos[(kind, tmdb_id)]):
+    def details(kind, tmdb_id):
+        return infos[(kind, tmdb_id)]
+
+    await bot.store.run(ready_dms.enqueue, requests, details)
+    for post in await bot.store.run(seerr_core.plan_posts, requests, details):
         if not await send_post(post):
-            return
+            break
         await bot.store.run(seerr_core.mark_announced, post["keys"])
+    await ready_dms.flush(bot)
 
 
 poller.install(bot, poll_once, seerr_core.SERVICE)
 
 
+def setting_problem():
+    return seerr_core.permission_problem(Permissions) or ready_dms.url_problem() or quick_connect.url_problem()
+
+
 def main():
-    poller.main(bot, seerr_core.SERVICE, lambda: seerr_core.permission_problem(Permissions))
+    poller.main(bot, seerr_core.SERVICE, setting_problem)
 
 
 if __name__ == "__main__":

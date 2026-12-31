@@ -200,7 +200,10 @@
         {"name": "SLIMM_CHANNELS", "label": "Channel for requests", "required": true, "secret": false, "example": "", "kind": "channel"},
         {"name": "SEERR_URL", "label": "Address of your Seerr", "required": true, "secret": false, "example": "https://seerr.example.com"},
         {"name": "SEERR_API_KEY", "label": "Seerr API key", "required": true, "secret": true, "example": ""},
-        {"name": "SEERR_ALLOW_HTTP", "label": "1 for an http address at home", "required": false, "secret": false, "example": "1"}
+        {"name": "SEERR_ALLOW_HTTP", "label": "1 for an http address at home", "required": false, "secret": false, "example": "1"},
+        {"name": "SEERR_PUBLIC_URL", "label": "Seerr address members can open", "required": false, "secret": false, "example": "https://seerr.example.com"},
+        {"name": "JELLYFIN_URL", "label": "Jellyfin, so members can link themselves", "required": false, "secret": false, "example": "https://jellyfin.example.com"},
+        {"name": "JELLYFIN_ALLOW_HTTP", "label": "1 for an http Jellyfin at home", "required": false, "secret": false, "example": "1"}
       ],
       "next": "Type !request link, a member and their Seerr name."
     },
