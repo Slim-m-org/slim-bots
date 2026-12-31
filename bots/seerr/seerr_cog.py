@@ -6,6 +6,8 @@ from slimbots.limits import require_len
 from slimbots.web import ServiceUnreachable
 
 import approvals
+import quick_connect
+import ready_dms
 import seerr_core as core
 
 GUARD = Guard(core.SERVICE)
@@ -19,10 +21,15 @@ async def seerr_user_for(bot, slimm_user_id):
     return link[0] if link else core.SEERR_DEFAULT_USER_ID
 
 
+def not_linked(prefix, again=""):
+    how = f"type `{prefix}request link` to link your account." if quick_connect.URL else "ask a member who can approve requests to link you."
+    return f"you are not linked to a seerr user{again} - {how}"
+
+
 async def run_request(ctx, title):
     title = require_len(title.strip(), max_len=core.MAX_QUERY_LENGTH, min_len=1, field="a title")
     if await seerr_user_for(ctx.bot, ctx.author.id) is None:
-        await ctx.reply("you are not linked to a seerr user yet - ask a member who can approve requests to link you.")
+        await ctx.reply(not_linked(ctx.bot.prefix, " yet"))
         return
     if await GUARD.throttled(ctx):
         return
@@ -51,7 +58,7 @@ def _skipped_note(count):
 async def _file_request(bot, slimm_user_id, item):
     user_id = await seerr_user_for(bot, slimm_user_id)
     if user_id is None:
-        return "you are not linked to a seerr user any more - ask a member who can approve requests to link you."
+        return not_linked(bot.prefix, " any more")
     try:
         await core.create_request(item, user_id)
     except core.AuthError as err:
@@ -108,6 +115,10 @@ async def _approver_and_target(ctx, rest):
 
 
 async def run_link(ctx, rest):
+    if not (rest or "").strip() and quick_connect.URL:
+        if not await GUARD.throttled(ctx):
+            await quick_connect.start(ctx)
+        return
     target = await _approver_and_target(ctx, rest)
     if target is None:
         return
@@ -130,6 +141,10 @@ async def run_link(ctx, rest):
 
 
 async def run_unlink(ctx, rest):
+    if not (rest or "").strip():
+        removed = await ctx.bot.store.run(core.remove_link, ctx.author.id)
+        await ctx.reply("unlinked your account." if removed else "you were not linked to a seerr user.")
+        return
     target = await _approver_and_target(ctx, rest)
     if target is None:
         return
@@ -139,12 +154,24 @@ async def run_unlink(ctx, rest):
     await ctx.reply(text, mentions=[member.mention()])
 
 
+async def run_notify(ctx, rest):
+    word = (rest or "").strip().lower()
+    if word not in ("on", "off"):
+        await ctx.reply(f"use `{ctx.bot.prefix}request notify on` or `{ctx.bot.prefix}request notify off`.")
+        return
+    await ctx.bot.store.run(ready_dms.set_wanted, ctx.author.id, word == "on")
+    await ctx.reply(f"private messages about your ready requests are {word}.")
+
+
 async def run_account(ctx):
     link = await ctx.bot.store.run(core.get_link, ctx.author.id)
     if link:
-        text = f'you are linked to the seerr user "{link[1]}".'
+        state = "on" if await ctx.bot.store.run(ready_dms.wants_messages, ctx.author.id) else "off"
+        text = f'you are linked to the seerr user "{link[1]}". Private messages about ready requests are {state}.'
     elif core.SEERR_DEFAULT_USER_ID is not None:
         text = "you are not linked, so your requests are filed as the shared default seerr user."
+    elif quick_connect.URL:
+        text = f"you are not linked. Type `{ctx.bot.prefix}request link` to link your account."
     else:
         text = "you are not linked. Ask a member who can approve requests to link you."
     await ctx.reply_ephemeral(text, public_fallback=f"see `{ctx.bot.prefix}request help`.")
@@ -153,13 +180,15 @@ async def run_account(ctx):
 def setup(bot):
     CHOOSER.register(bot)
 
-    @bot.command(name="request", help="`<title>`, `link @member <seerr username>`, `unlink @member`, `account` or `help`", usage="<title>|link @member <seerr user>|unlink @member|account|help")
+    @bot.command(name="request", help="`<title>`, `link`, `unlink`, `notify on|off`, `account` or `help`", usage="<title>|link|unlink|notify on|off|account|help")
     async def request_cmd(ctx, sub: str = "help", rest: str = None):
         word = sub.lower()
         if word == "link":
             await run_link(ctx, rest)
         elif word == "unlink":
             await run_unlink(ctx, rest)
+        elif word == "notify":
+            await run_notify(ctx, rest)
         elif word == "account":
             await run_account(ctx)
         elif word == "help":

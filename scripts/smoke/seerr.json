@@ -4,6 +4,10 @@
   "steps": [
     {"say": "!request help", "expect_contains": ["commands"], "timeout": 15},
     {"say": "!request account", "expect_contains": ["not linked"], "timeout": 15},
+    {"say": "!request unlink", "expect_contains": ["not linked"], "timeout": 15},
+    {"say": "!request notify off", "expect_contains": ["are off"], "timeout": 15},
+    {"say": "!request notify maybe", "expect_contains": ["notify on"], "timeout": 15},
+    {"say": "!request link", "expect_contains": ["name a member"], "timeout": 15},
     {"say": "!request dune", "expect_contains": ["ask a member who can approve"], "timeout": 15},
     {"say": "!requests", "expect_contains": ["unavailable"], "timeout": 15}
   ]

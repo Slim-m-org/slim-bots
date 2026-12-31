@@ -22,16 +22,36 @@ Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
   Only the member who ran the command can press its buttons, and the chooser expires after five minutes.
   A show is requested with all seasons.
 - `!requests` lists the requests waiting for approval.
-- `!request account` shows which Seerr user you are linked to.
+- `!request link` links your own account with Jellyfin Quick Connect, when `JELLYFIN_URL` is set.
+- `!request unlink` removes your own link.
+- `!request notify on` and `!request notify off` turn the private "ready to watch" message on or off; it is on by default.
+- `!request account` shows which Seerr user you are linked to and whether private messages are on.
 - `!request link @member <seerr username>` and `!request unlink @member` manage links, and only a member holding the approver permission (below) can use them.
 
 A request is filed as the member's linked Seerr user, so Seerr's own permissions, quotas and auto-approve rules apply to them.
 The bot sends it as that user (the `X-API-User` header), so their own approval rules apply.
 A deleted account's link is removed.
 An approver may link any Seerr account, an admin one included, which is how the owner gets their requests auto-approved.
-Members cannot link themselves, so nobody can file requests as someone else.
+Without `JELLYFIN_URL` members cannot link themselves, so nobody can file requests as someone else.
 One Seerr user links to at most one member.
-An unlinked member is told to ask an approver, unless `SEERR_DEFAULT_USER_ID` names a Seerr user to file their requests as.
+An unlinked member is told to type `!request link` when `JELLYFIN_URL` is set and to ask an approver otherwise, unless `SEERR_DEFAULT_USER_ID` names a Seerr user to file their requests as.
+
+## Linking yourself
+
+`!request link` asks Jellyfin for a Quick Connect code and sends it to you in a private message.
+Enter it in Jellyfin (user menu, Quick Connect) within 5 minutes.
+The bot learns your Jellyfin user id, signs that session out at once, and links the Seerr user with the same Jellyfin id.
+It stores and logs neither the secret nor the access token.
+A Seerr user already linked to another member is refused, and an approver has to sort it out.
+Quick Connect must be turned on in Jellyfin, and you must have signed in to Seerr with that account before.
+Only enter a code you asked for yourself: whoever asked for a code is the one who gets linked.
+
+## Private messages
+
+When a requested title becomes available, or a show partly available, every linked requester gets one private message, once per title.
+It is sent apart from the channel post and retried at the next poll when the server limits it.
+A message the server refuses, such as to a member who blocked the bot, is dropped with a log line.
+A first start sends none.
 
 ## Approve and decline
 
@@ -64,3 +84,6 @@ A poll where a send fails retries next cycle; what already landed is remembered.
 | `SEERR_ALLOW_HTTP` | `1` allows a plaintext `http` URL to a host on your own network (every address it resolves to is private); a public host still needs https. Default off. |
 | `SEERR_APPROVER_PERMISSION` | The slim-m permission that may approve and decline, default `MANAGE_SERVER`. |
 | `SEERR_DEFAULT_USER_ID` | Optional Seerr user id to request as for members who have not linked. |
+| `SEERR_PUBLIC_URL` | Optional address of Seerr that members can open; private messages then link to the title. `SEERR_URL` is never shown. |
+| `JELLYFIN_URL` | Optional Jellyfin base URL for `!request link`, with the same plaintext rules as `SEERR_URL`. No Jellyfin API key is needed. |
+| `JELLYFIN_ALLOW_HTTP` | `1` allows a plaintext `http` `JELLYFIN_URL` on your own network. Default off. |
