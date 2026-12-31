@@ -16,8 +16,9 @@ MAX_RESULTS = 8
 PENDING_LIMIT = 10
 USER_PAGE = 200
 USER_SCAN_LIMIT = 5000
+REQUEST_SCAN_LIMIT = 10000
 
-PENDING, APPROVED, DECLINED = 1, 2, 3
+PENDING, APPROVED, DECLINED, COMPLETED = 1, 2, 3, 5
 MEDIA_PARTIAL, MEDIA_AVAILABLE = 4, 5
 # Seerr's permission bits: ADMIN, MANAGE_SETTINGS, MANAGE_USERS, MANAGE_REQUESTS.
 PRIVILEGED = 2 | 4 | 8 | 16
@@ -150,6 +151,17 @@ async def fetch_recent_requests():
     return (await api("GET", "/request", params) or {}).get("results", [])
 
 
+async def all_requests():
+    """Every request, a page at a time."""
+    requests = []
+    for skip in range(0, REQUEST_SCAN_LIMIT, WATCH_WINDOW):
+        page = (await api("GET", "/request", {"take": WATCH_WINDOW, "skip": skip, "filter": "all"}) or {}).get("results", [])
+        requests += page
+        if len(page) < WATCH_WINDOW:
+            break
+    return requests
+
+
 async def media_details(media_type, tmdb_id):
     """Title, year and tmdb link for a request's media, or a placeholder when Seerr cannot say."""
     try:
@@ -189,11 +201,22 @@ def request_events(request):
     return events
 
 
+def completed_key(request):
+    """The dedupe key of a request whose every part has arrived, else None.
+    A title that was already there stays in one state while a new season arrives, so only the request itself tells."""
+    return f"r|{request['id']}|completed" if request.get("status") == COMPLETED else None
+
+
+def is_newly_completed(conn, request):
+    key = completed_key(request)
+    return key is not None and not is_announced(conn, key)
+
+
 def fresh_media(conn, requests):
     """The distinct `(media_type, tmdb_id)` pairs whose requests have something unannounced, so they are fetched once."""
     wanted = {}
     for request in requests:
-        if any(not is_announced(conn, key) for _kind, key in request_events(request)):
+        if is_newly_completed(conn, request) or any(not is_announced(conn, key) for _kind, key in request_events(request)):
             media = request.get("media") or {}
             wanted[(media.get("mediaType"), media.get("tmdbId"))] = None
     return list(wanted)

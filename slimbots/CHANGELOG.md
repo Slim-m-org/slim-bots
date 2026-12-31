@@ -3,6 +3,29 @@
 All notable changes to `slim-m` (the `slimbots` package) are recorded here.
 This project does not yet follow strict semantic versioning - it is pre-1.0, and a minor version can carry a breaking change, called out below.
 
+## 0.33.0
+
+### Look at these before you update
+
+- A bot limited by `SLIMM_CHANNELS` no longer stays silent when one of its own commands is typed elsewhere. In the private chat with the bot, and in a channel it can read but does not answer in, it says where to use the command, to that person only. A bare `!help` elsewhere still gets nothing, since every bot has one.
+- Commands in a thread of one of the bot's channels now run.
+- A bot that may not send in its channel answers the member privately.
+- `ctx.author_can` and `ctx.author_permissions` ask about the bot's own channel when the command came from the private chat.
+
+### New
+
+- `@bot.command(dm=True)` marks a command that concerns only the caller. It runs in the private chat, and typed elsewhere it answers there. Only somebody who can write in one of the bot's channels may use it, and it cannot take `requires=`.
+- `help` in the private chat lists those commands. `ctx.reply_ephemeral` is an ordinary message there.
+- The bot tells the server where it answers, so the app lists its commands only there. An older server ignores this.
+- `ctx.is_dm`, `ctx.reply_to_id` and `ctx.use_in_channel()`.
+
+### The bots of this repo
+
+- seerr: `!request` (search, `link`, `unlink`, `notify`, `account`) and `!requests` work in the private chat. The Quick Connect code is in a code block.
+- seerr: the private message also comes for a new season of a show that was already there, and for a title requested again. The first poll after the update marks what is already complete, so nothing old is sent.
+- reminders: `!remind`, `!reminders` and `!timezone` work in the private chat, and a reminder set there arrives there.
+- casino: `!balance` and `!daily`; deals: `!pricewatch`.
+
 ## 0.32.1
 
 ### The bots of this repo

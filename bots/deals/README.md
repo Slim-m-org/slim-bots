@@ -19,6 +19,8 @@ It does not use `SLIMM_CHANNELS`: it posts where `!deals setup` was run.
 
 ## Commands
 
+`!pricewatch` also works in the private chat with the bot; alerts are still posted in the channel.
+
 | Command | Who | What it does |
 | --- | --- | --- |
 | `!deals setup` | Manage Server | make this channel the deals channel; the first check runs within a minute |

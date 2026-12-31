@@ -99,3 +99,5 @@ older server gets instead.
   `every <duration>` instead, bounded below by `MIN_RECUR_SECONDS`.
 - **Answering outside `SLIMM_CHANNELS`.** Every channel the bot's own role
   can see is not automatically one it answers in.
+
+`!remind`, `!reminders` and `!timezone` also work in the private chat with the bot; a reminder set there arrives there, and is listed there.

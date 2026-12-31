@@ -42,6 +42,7 @@ async def poll_once():
     requests = await seerr_core.fetch_recent_requests()
     if await bot.store.run(seerr_core.bootstrap, requests):
         return
+    await ready_dms.catch_up(bot)
     wanted = await bot.store.run(seerr_core.fresh_media, requests)
     infos = {pair: await seerr_core.media_details(*pair) for pair in wanted}
     def details(kind, tmdb_id):

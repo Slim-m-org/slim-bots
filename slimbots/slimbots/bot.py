@@ -24,7 +24,7 @@ from .authors import AuthorFilter
 from .canvas import Canvas
 from .client import base_url_problem
 from .commands import Command, Group, by_name, help_pages, split_first_word
-from .context import Context
+from .context import MESSAGE_ELSEWHERE, Context
 from .exceptions import CommandError, CommandNotFound, MissingPermissions
 from .gateway import Gateway
 from .interactions import ButtonHandler, ButtonRoutes, dispatch_press, dispatch_ui
@@ -34,6 +34,7 @@ from .logs import name_nameless, remember_secrets, setup_logging
 from .models import Member
 from .outage import Outage, server_restarted
 from .reconnect import Backoff
+from .places import Places, help_footer
 from .registration import RegistrationConflict, RegistrationRejected, register_commands
 from .runs import RunHandler, RunRoutes, dispatch_run
 from .ui import UiEntry, UiHandler, UiOption, UiRoutes, register_ui
@@ -249,6 +250,8 @@ class Bot:
         self._wall_clock: Callable[[], float] = time.time
         self._jitter: Callable[[float, float], float] = random.uniform
         self._channel_miss_at: dict[str, float] = {}
+        self.places = Places(self)
+        self._registered_channels: list[str] | None = None
         self.store: Store | None = None
         self._extensions: dict[str, ModuleType] = {}
         self.voice = Voice(self)
@@ -420,13 +423,13 @@ class Bot:
         self, name: str | None = None, *, aliases: tuple[str, ...] = (), help: str | None = None, usage: str | None = None,
         cooldown: float | None = None, cooldown_bucket: str = "user", requires: int | None = None, requires_message: str | None = None,
         check: Callable[[Context], Any] | None = None, choices: Mapping[str, Sequence[str]] | None = None,
-        suggest: Mapping[str, Sequence[str]] | None = None,
+        suggest: Mapping[str, Sequence[str]] | None = None, dm: bool = False,
     ) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
         def decorator(func: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
             self.add_command(Command(
                 func, name=name or func.__name__, aliases=aliases, help=help, usage=usage,
                 cooldown=cooldown, cooldown_bucket=cooldown_bucket, requires=requires, requires_message=requires_message, check=check,
-                choices=choices, suggest=suggest,
+                choices=choices, suggest=suggest, dm=dm,
             ))
             return func
         return decorator
@@ -435,12 +438,13 @@ class Bot:
         self, name: str | None = None, *, aliases: tuple[str, ...] = (), help: str | None = None,
         cooldown: float | None = None, cooldown_bucket: str = "user", requires: int | None = None, requires_message: str | None = None,
         check: Callable[[Context], Any] | None = None, suggest: Mapping[str, Sequence[str]] | None = None,
+        dm: bool = False,
     ) -> Callable[[Callable[..., Awaitable[Any]]], Group]:
         def decorator(func: Callable[..., Awaitable[Any]]) -> Group:
             grp = Group(
                 func, name=name or func.__name__, aliases=aliases, help=help,
                 cooldown=cooldown, cooldown_bucket=cooldown_bucket, requires=requires, requires_message=requires_message, check=check,
-                suggest=suggest,
+                suggest=suggest, dm=dm,
             )
             self.add_command(grp)
             return grp
@@ -552,9 +556,10 @@ class Bot:
             self._listeners[event].remove(listener)
 
     def _register_default_help(self) -> None:
-        @self.command(name="help", help="Show this list, or one command's usage")
+        @self.command(name="help", help="Show this list, or one command's usage", dm=True)
         async def help_command(ctx: Context, command_name: str | None = None) -> None:
-            for page in help_pages(self, command_name=command_name):
+            footer = await help_footer(self, ctx.author) if ctx.is_dm and not command_name else None
+            for page in help_pages(self, command_name=command_name, private=ctx.is_dm, footer=footer):
                 await ctx.reply_ephemeral(page, public_fallback=True)
 
     async def _dispatch_event(self, name: str, *args: Any) -> None:
@@ -591,13 +596,22 @@ class Bot:
         # A connector's commands are declared in its manifest, so it publishes none of its own.
         if self.connector:
             return
-        self._dropped_commands = set()
+        self._registered_channels = self.places.answering()
+        dropped: list[str] = []
         try:
             await register_commands(
-                self.client, prefix=self.prefix, commands=self.unique_commands(), on_dropped=self._note_dropped_commands, say=self._say_once,
+                self.client, prefix=self.prefix, commands=self.unique_commands(), on_dropped=dropped.extend, say=self._say_once,
+                channels=self._registered_channels,
             )
+            # Only after an answer: a failed try must not make this bot answer to names another bot holds.
+            self._note_dropped_commands(dropped)
         except RegistrationConflict as err:
             log.error("the server refused this bot's commands: %s", err.reason or err)
+
+    async def _sync_command_channels(self) -> None:
+        """Publishes the commands again once the channels this bot answers in are not the ones it named."""
+        if self._gateway is not None and self.places.answering() != self._registered_channels:
+            await guard_dispatch(self._register_commands)
 
     def _note_dropped_commands(self, names: list[str]) -> None:
         self._dropped_commands = {name.lower() for name in names}
@@ -667,6 +681,12 @@ class Bot:
             return True
         log.debug("dropped %s frame: not listening in channel %s", kind, channel_id)
         return False
+
+    async def _accepts_press(self, channel_id: str | None, kind: str) -> bool:
+        """A button is only where this bot posted it, which includes a private chat or a thread it answered a command in."""
+        if await self._accepts_channel(channel_id, kind):
+            return True
+        return bool(channel_id) and (await self.places.is_private(channel_id) or await self.places.is_own_thread(channel_id))
 
     async def _refresh_on_unknown_channel(self, channel_id: str | None) -> bool:
         """Refreshes `space.channels` for an id it lacks, at most once per id per window; True when it refreshed."""
@@ -857,11 +877,12 @@ class Bot:
         await self._track_roles(kind, frame)
         await self._track_members(kind, frame)
         self._track_calls(kind, frame)
+        await self._sync_command_channels()
         if kind == "message.created":
             await self._route_message(frame)
         elif kind == "interaction.created":
             # A call control is used on a call, and the server offers a message menu in every channel the bot can view, so scope never gates either.
-            if frame.get("kind") in ("call_control", "message_menu") or await self._accepts_channel(frame.get("channel_id"), kind):
+            if frame.get("kind") in ("call_control", "message_menu") or await self._accepts_press(frame.get("channel_id"), kind):
                 is_button = frame.get("kind", "button") == "button"
                 dispatch = dispatch_press(self, self._buttons, frame) if is_button else dispatch_ui(self, self._ui, frame)
                 self.background(dispatch, name=f"press-{frame.get('interaction_id', '?')}")
@@ -881,6 +902,10 @@ class Bot:
     async def _route_message(self, frame: dict[str, Any]) -> None:
         channel_id = frame.get("channel_id")
         if not await self._accepts_channel(channel_id, "message.created"):
+            if channel_id:
+                message = frame.get("message") or {}
+                self._spawn_event(MESSAGE_ELSEWHERE, message)
+                self.background(guard_dispatch(self.places.command_elsewhere, message, channel_id), name=f"elsewhere-{channel_id}")
             return
         message = frame.get("message") or {}
         if message.get("id") in self._replayed_ids:
@@ -1016,6 +1041,9 @@ class Bot:
         # Subscribed before the snapshot, so a change landing while the bot connects arrives as a queued frame.
         async with await Gateway.open(self.client) as gateway:
             await self.space.refresh_channels()
+            # A bot that also answers in call channels only knows them now.
+            if self.places.answering() != self._registered_channels:
+                await self._register_commands()
             self.permissions_readable = None
             await self._load_roles()
             await self.space.refresh_members()

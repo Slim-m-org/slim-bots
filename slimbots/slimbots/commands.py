@@ -81,7 +81,12 @@ class Command:
         help: str | None = None, usage: str | None = None, cooldown: float | None = None,
         cooldown_bucket: str = "user", requires: int | None = None, requires_message: str | None = None, check: Callable[[Context], Any] | None = None,
         choices: Mapping[str, Sequence[str]] | None = None, suggest: Mapping[str, Sequence[str]] | None = None,
+        dm: bool = False,
     ) -> None:
+        if dm and requires is not None:
+            raise ValueError(f"command `{name}` cannot take both `dm=True` and `requires=`: a private chat grants no rights")
+        # It concerns only the caller, so a bot limited to some channels also runs it in a private chat.
+        self.dm = dm
         self.func = func
         self.name = name
         self.aliases = list(aliases)
@@ -109,6 +114,10 @@ class Command:
     @property
     def names(self) -> list[str]:
         return [self.name, *self.aliases]
+
+    def runs_in_private(self, raw_args: str) -> bool:
+        """Whether these words may run in the one to one chat with a bot that is limited to some channels."""
+        return self.dm
 
     def check_permission(self, member: Member) -> None:
         if self.requires is not None and not member.has_permission(self.requires):
@@ -213,11 +222,11 @@ class Group(Command):
         self, func: Callable[..., Awaitable[Any]], *, name: str, aliases: tuple[str, ...] = (),
         help: str | None = None, cooldown: float | None = None, cooldown_bucket: str = "user",
         requires: int | None = None, requires_message: str | None = None, check: Callable[[Context], Any] | None = None,
-        suggest: Mapping[str, Sequence[str]] | None = None,
+        suggest: Mapping[str, Sequence[str]] | None = None, dm: bool = False,
     ) -> None:
         super().__init__(
             func, name=name, aliases=aliases, help=help, cooldown=cooldown, cooldown_bucket=cooldown_bucket,
-            requires=requires, requires_message=requires_message, check=check, suggest=suggest,
+            requires=requires, requires_message=requires_message, check=check, suggest=suggest, dm=dm,
         )
         self.subcommands: dict[str, Command] = {}
         self._unique_subcommands: list[Command] = []
@@ -227,12 +236,16 @@ class Group(Command):
         usage: str | None = None, cooldown: float | None = None, cooldown_bucket: str = "user",
         requires: int | None = None, requires_message: str | None = None, check: Callable[[Context], Any] | None = None,
         choices: Mapping[str, Sequence[str]] | None = None, suggest: Mapping[str, Sequence[str]] | None = None,
+        dm: bool | None = None,
     ) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
+        """`dm` left unset follows the group, except that a subcommand with `requires=` stays in the channel."""
+        in_private = self.dm and requires is None if dm is None else dm
+
         def decorator(func: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
             sub = Command(
                 func, name=name or func.__name__, aliases=aliases, help=help, usage=usage,
                 cooldown=cooldown, cooldown_bucket=cooldown_bucket, requires=requires, requires_message=requires_message, check=check,
-                choices=choices, suggest=suggest,
+                choices=choices, suggest=suggest, dm=in_private,
             )
             for sub_name in sub.names:
                 if by_name(self.subcommands, sub_name) is not None:
@@ -244,6 +257,11 @@ class Group(Command):
 
     def unique_subcommands(self) -> list[Command]:
         return list(self._unique_subcommands)
+
+    def runs_in_private(self, raw_args: str) -> bool:
+        name_token, _ = split_first_word(raw_args)
+        subcommand = by_name(self.subcommands, name_token) if name_token else None
+        return self.dm if subcommand is None else subcommand.dm
 
     @property
     def usage(self) -> str:
@@ -267,21 +285,25 @@ class Group(Command):
         return await subcommand.call(ctx, args)
 
 
-def build_help_text(bot: Bot, *, command_name: str | None = None) -> str:
+def build_help_text(bot: Bot, *, command_name: str | None = None, private: bool = False) -> str:
     """The auto-generated `help` command's reply: one command or subcommand, or the full list."""
     if command_name:
         return _describe(bot, command_name)
     lines = [_help_header(bot)]
     for command in bot.unique_commands():
+        if private and not command.runs_in_private(""):
+            continue
         usage = f" {command.usage}" if command.usage else ""
         summary = f" - {command.help}" if command.help else ""
         lines.append(f"`{bot.prefix}{command.name}{usage}`{summary}")
     return "\n".join(lines)
 
 
-def help_pages(bot: Bot, *, command_name: str | None = None) -> list[str]:
+def help_pages(bot: Bot, *, command_name: str | None = None, private: bool = False, footer: str | None = None) -> list[str]:
     """`build_help_text` in as many messages as one command may be answered with in private."""
-    text = build_help_text(bot, command_name=command_name)
+    text = build_help_text(bot, command_name=command_name, private=private)
+    if footer:
+        text = f"{text}\n{footer}"
     said = pages(text)
     if len(said) <= MAX_PRIVATE_ANSWERS:
         return said

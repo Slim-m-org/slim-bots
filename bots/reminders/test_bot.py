@@ -46,6 +46,24 @@ def test_remind_in_creates_a_reminder_and_acks():
     assert rows[0][2] == "water the plants"
 
 
+def test_a_reminder_typed_in_another_channel_is_set_and_delivered_in_the_private_chat():
+    client = setup()
+    client.respond("GET", "/dms", [])
+    client.respond("POST", "/dms/u1", {"channel_id": "dm-u1"})
+    client.respond("GET", "/members/u1/permissions?channel_id=c1", {"user_id": "u1", "permissions": 6, "channel_id": "c1"})
+    client.respond("GET", "/channels/c9/thread-parent", {"parent_channel_id": None})
+
+    async def run():
+        await reminders.bot.places.command_elsewhere({**message("!remind in 2h tea"), "channel_id": "c9"}, "c9")
+        due = reminders.bot.store.connection.execute(
+            "SELECT id, channel_id, request_message_id, text, due_at, recur_kind, recur_interval_seconds, "
+            "recur_weekday, recur_hour, recur_minute, recur_tz FROM reminders").fetchone()
+        await reminders.deliver_reminder(tuple(due))
+
+    asyncio.run(run())
+    assert [(m["channel_id"], m.get("reply_to_id")) for m in client.sent] == [("dm-u1", None), ("dm-u1", None)]
+
+
 def test_remind_in_bad_duration_is_refused_without_creating_one():
     client = setup()
     process(client, message("!remind in banana water the plants"))

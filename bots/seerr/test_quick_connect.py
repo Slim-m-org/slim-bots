@@ -84,7 +84,7 @@ def test_a_member_links_themselves_and_the_session_is_closed():
     jellyfin = Jellyfin()
     client = link(jellyfin)
     assert linked() == (7, "Amy J")
-    assert "123456" in said(client, "dm-u1")[0] and 'linked to the Seerr user "Amy J"' in said(client, "dm-u1")[1]
+    assert "123456" in said(client, "dm-u1")[0] and 'Linked to the Seerr user "Amy J"' in said(client, "dm-u1")[1]
     assert "123456" not in " ".join(said(client, "c1"))
     method, path, header = jellyfin.seen[-1]
     assert (method, path) == ("POST", "/Sessions/Logout") and f'Token="{TOKEN}"' in header

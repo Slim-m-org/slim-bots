@@ -15,6 +15,8 @@ python3 bot.py
 Shared code lives in `../arrkit`; a copy of this bot needs it alongside.
 Built on the `slimbots` `Bot` framework - see `../../docs/framework.md`.
 `SLIMM_CHANNELS` names exactly one channel: announcements land there and the commands are answered there.
+`!request` and `!requests` also work in the private chat with the bot, for members who can write in that channel.
+Linking or unlinking another member stays in the channel.
 
 ## Commands
 
@@ -51,7 +53,9 @@ Only enter a code you asked for yourself: whoever asked for a code is the one wh
 ## Private messages
 
 When a requested title becomes available, every linked requester gets one private message.
-A show that becomes partly available first gets a message for that too, so at most two per title.
+A show that becomes partly available first gets a message for that too.
+A season requested for a show that is already there gets its own message once it has arrived.
+It makes no difference whether the request was made in Seerr itself or with the bot.
 It is sent apart from the channel post and retried at the next poll when the server limits it.
 A message the server refuses, such as to a member who blocked the bot, is dropped with a log line.
 A first start sends none, and neither does an update for titles already announced in the channel.

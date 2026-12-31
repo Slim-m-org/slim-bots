@@ -16,6 +16,8 @@ State (balances, cursors, in-progress blackjack hands) lives in a sqlite file ne
 
 ## Commands
 
+`!balance` and `!daily` also work in the private chat with the bot.
+
 - `!daily` - claim your daily chips.
 - `!balance` (`!bal`) - see your balance.
 - `!give <amount> <username>` - send chips to someone, resolved through `bot.space` as a `Member`.

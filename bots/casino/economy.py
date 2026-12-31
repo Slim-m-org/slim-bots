@@ -72,13 +72,13 @@ def _fetch_leaderboard(conn):
 
 
 def setup(bot):
-    @bot.command(aliases=["bal"], help="See your balance")
+    @bot.command(aliases=["bal"], help="See your balance", dm=True)
     async def balance(ctx):
         bal = await bot.store.run(casino_core.get_balance, ctx.author.id)
         embed = style.info(ctx.author.display_name).add_field("chips", str(bal))
         await ctx.reply(embed=embed)
 
-    @bot.command(help="Claim your daily chips")
+    @bot.command(help="Claim your daily chips", dm=True)
     async def daily(ctx):
         result = await bot.store.run(_txn_daily, ctx.message["id"], ctx.author.id)
         if result is None:

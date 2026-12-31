@@ -14,6 +14,7 @@ REQUIRED_FILES = ("test_bot.py", "README.md", "requirements.txt")
 
 # Feature pattern in bot source -> first slim-m release that provides it (see slimbots/CHANGELOG.md).
 FEATURES: tuple[tuple[str, str, tuple[int, ...]], ...] = (
+    (r"(?s)\.(?:command|group)\(.{0,400}?\bdm\s*=|\.reply_to_id\b|\.is_dm\b|\.use_in_channel\(", "dm= commands, ctx.is_dm, ctx.reply_to_id and ctx.use_in_channel", (0, 33, 0)),
     (r"\.try_send\(|\bbot\.log\b|\bbot\.connected\b|\bone_channel\s*=|\bonce\s*=", "client.try_send, bot.log, bot.connected, one_channel= and once=", (0, 32, 0)),
     (r"\bsetting\([^)]*\b(?:minimum|maximum)\s*=", "limits on a setting (minimum=, maximum=)", (0, 32, 0)),
     (
