@@ -13,8 +13,8 @@ from arrkit.testkit import Patched
 AMY, BOB = 9, 10
 
 
-def requested(rid, seerr_user=AMY, media_status=5, **kwargs):
-    made = request(rid, status=2, media_status=media_status, **kwargs)
+def requested(rid, seerr_user=AMY, media_status=5, status=2, **kwargs):
+    made = request(rid, status=status, media_status=media_status, **kwargs)
     made["requestedBy"]["id"] = seerr_user
     return made
 
@@ -29,14 +29,17 @@ def started(*linked, fake=None):
     return client
 
 
-def poll(*requests):
+def poll(*requests, before=()):
     async def fetch():
         return list(requests)
+
+    async def everything():
+        return list(before)
 
     async def details(media_type, tmdb_id):
         return {"title": f"Title {tmdb_id}", "year": "2021"}
 
-    with Patched(core, "fetch_recent_requests", fetch), Patched(core, "media_details", details):
+    with Patched(core, "fetch_recent_requests", fetch), Patched(core, "all_requests", everything), Patched(core, "media_details", details):
         asyncio.run(seerr.poll_once())
 
 
@@ -91,6 +94,37 @@ def test_a_database_from_before_the_messages_sends_nothing_for_what_was_announce
     assert client.sent == []
     poll(requested(1, media_status=5, kind="tv"), requested(2, tmdb=7))
     assert first_lines(client) == ["**Title 100 (2021)** is ready to watch."]
+
+
+def with_seasons(made, *numbers):
+    made["seasons"] = [{"seasonNumber": n} for n in numbers]
+    return made
+
+
+def test_a_new_season_of_a_show_already_partly_there_is_told_to_who_asked_for_it():
+    client = started(("u1", AMY), ("u2", BOB))
+    poll(requested(1, media_status=4, kind="tv"))
+    client.sent.clear()
+    for status in (2, 5, 5):
+        poll(requested(1, media_status=4, kind="tv"), with_seasons(requested(2, BOB, media_status=4, kind="tv", status=status), 3))
+    assert [(channel, text.split("\n")[0]) for channel, text in dms(client)] == [("dm-u2", "**Title 100 (2021), season 3** is ready to watch.")]
+
+
+def test_a_title_and_its_request_completed_one_poll_apart_are_one_message():
+    client = started(("u1", AMY))
+    for status in (2, 5, 5):
+        poll(with_seasons(requested(1, status=status, kind="tv"), 1))
+    assert first_lines(client) == ["**Title 100 (2021)** is ready to watch."]
+
+
+def test_an_update_sends_nothing_for_requests_completed_before_it():
+    client = started(("u1", AMY))
+    asyncio.run(seerr.bot.store.run(core.mark_announced, ["m|movie|7|available", "r|1|new", "r|2|new"]))
+    old, new = requested(1, tmdb=7, status=5), requested(2, tmdb=7, status=2)
+    poll(old, new, before=[old, new])
+    assert dms(client) == []
+    poll(old, requested(2, tmdb=7, status=5), before=[])
+    assert first_lines(client) == ["**Title 7 (2021)** is ready to watch."]
 
 
 def test_a_title_stays_on_one_line():

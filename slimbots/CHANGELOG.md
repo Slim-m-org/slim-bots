@@ -22,6 +22,7 @@ This project does not yet follow strict semantic versioning - it is pre-1.0, and
 ### The bots of this repo
 
 - seerr: `!request` (search, `link`, `unlink`, `notify`, `account`) and `!requests` work in the private chat. The Quick Connect code is in a code block.
+- seerr: the private message also comes for a new season of a show that was already there, and for a title requested again. The first poll after the update marks what is already complete, so nothing old is sent.
 - reminders: `!remind`, `!reminders` and `!timezone` work in the private chat, and a reminder set there arrives there.
 - casino: `!balance` and `!daily`; deals: `!pricewatch`.
 

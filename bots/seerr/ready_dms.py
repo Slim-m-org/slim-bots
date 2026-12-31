@@ -11,6 +11,7 @@ import seerr_core as core
 
 PUBLIC_URL = ""
 TITLE_MAX = 200
+CAUGHT_UP = "bootstrap|completed"
 
 
 def configure(bot):
@@ -25,28 +26,60 @@ def url_problem():
     return "SEERR_PUBLIC_URL must be an http(s) address members can open, without credentials"
 
 
+async def catch_up(bot):
+    """Marks every request completed before the bot watched for that, so an update sends nothing old."""
+    if not await bot.store.run(core.is_announced, CAUGHT_UP):
+        keys = [core.completed_key(request) for request in await core.all_requests()]
+        await bot.store.run(core.mark_announced, [key for key in keys if key] + [CAUGHT_UP])
+
+
 def enqueue(conn, requests, details):
-    """Queues one message per linked requester for each new state, partly or fully available; run before the post marks it."""
+    """Queues one message per linked requester for each new state; run before the post marks it."""
     for request in requests:
-        media = request.get("media") or {}
-        ready = [(kind, key) for kind, key in core.request_events(request) if kind in ("available", "partial")]
-        if not ready or core.is_announced(conn, ready[0][1]):
-            continue
-        kind, key = ready[0]
-        # A new season turns a whole show partly available again; its requesters already know it is there.
-        if kind == "partial" and core.is_announced(conn, key.replace("|partial", "|available")):
-            continue
-        member = core.owner_of(conn, (request.get("requestedBy") or {}).get("id"))
-        if member is None or not wants_messages(conn, member):
-            continue
-        info = details(media.get("mediaType"), media.get("tmdbId"))
-        year = f" ({info['year']})" if info["year"] else ""
-        title = clip(strip_hidden(one_line(info["title"])), TITLE_MAX)
-        conn.execute(
-            "INSERT OR IGNORE INTO ready_messages (slimm_user_id, media, kind, title) VALUES (?, ?, ?, ?)",
-            (member, f"{media.get('mediaType')}/{media.get('tmdbId')}", kind, f"{title}{year}"),
-        )
+        kind = _new_state(conn, request)
+        if kind is not None:
+            member = core.owner_of(conn, (request.get("requestedBy") or {}).get("id"))
+            if member is not None and wants_messages(conn, member):
+                _queue(conn, member, request, kind, details)
+        # Seerr completes a request shortly after its title turns available, which would be a second message.
+        if core.is_newly_completed(conn, request) or kind == "available":
+            core.mark_announced(conn, [f"r|{request['id']}|completed"])
     conn.commit()
+
+
+def _new_state(conn, request):
+    """What to tell the requester now: available, completed|<request>, partial or None."""
+    states = {kind: key for kind, key in core.request_events(request) if kind in ("available", "partial")}
+    if "available" in states and not core.is_announced(conn, states["available"]):
+        return "available"
+    if core.is_newly_completed(conn, request):
+        return f"completed|{request['id']}"
+    if "partial" not in states or core.is_announced(conn, states["partial"]):
+        return None
+    # A new season turns a whole show partly available again; its requesters already know it is there.
+    return None if core.is_announced(conn, states["partial"].replace("|partial", "|available")) else "partial"
+
+
+def _queue(conn, member, request, kind, details):
+    media = request.get("media") or {}
+    info = details(media.get("mediaType"), media.get("tmdbId"))
+    year = f" ({info['year']})" if info["year"] else ""
+    title = clip(strip_hidden(one_line(info["title"])), TITLE_MAX)
+    seasons = _seasons(request) if kind.startswith("completed") else ""
+    conn.execute(
+        "INSERT OR IGNORE INTO ready_messages (slimm_user_id, media, kind, title) VALUES (?, ?, ?, ?)",
+        (member, f"{media.get('mediaType')}/{media.get('tmdbId')}", kind, f"{title}{year}{seasons}"),
+    )
+
+
+def _seasons(request):
+    """", season 3" or ", seasons 2 and 3"; a longer list is left out."""
+    numbers = sorted({s.get("seasonNumber") for s in request.get("seasons") or [] if isinstance(s.get("seasonNumber"), int)})
+    if not numbers or len(numbers) > 3:
+        return ""
+    if len(numbers) == 1:
+        return f", season {numbers[0]}"
+    return f", seasons {', '.join(map(str, numbers[:-1]))} and {numbers[-1]}"
 
 
 def pending(conn):
