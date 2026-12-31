@@ -268,11 +268,11 @@ async def _duration_allowed(ctx, seconds):
 
 
 async def _create_and_ack(ctx, due_at, text, recur=None):
-    message = await bot.store.run(_txn_create_reminder, ctx.channel_id, ctx.author.id, ctx.message["id"], due_at, text, recur)
+    message = await bot.store.run(_txn_create_reminder, ctx.channel_id, ctx.author.id, ctx.reply_to_id or "", due_at, text, recur)
     await ctx.reply_ephemeral(message, public_fallback=True)
 
 
-@bot.group(name="remind", help="`in <duration> <text>`, `at <HH:MM> <text>`, or `every <spec> [at HH:MM] <text>`")
+@bot.group(name="remind", help="`in <duration> <text>`, `at <HH:MM> <text>`, or `every <spec> [at HH:MM] <text>`", dm=True)
 async def remind(ctx, rest: str = ""):
     p = bot.prefix
     await ctx.reply_ephemeral(style.usage_text(f"{p}remind in 2h <text>", f"{p}remind at 15:30 <text>", f"{p}remind every monday <text>"), public_fallback=True)
@@ -345,7 +345,7 @@ def _txn_list_pending(conn, channel_id, user_id):
     return rows, get_timezone(conn, user_id)
 
 
-@bot.group(name="reminders", help="List your pending reminders, or manage one by its listed number")
+@bot.group(name="reminders", help="List your pending reminders, or manage one by its listed number", dm=True)
 async def reminders_group(ctx, rest: str = ""):
     rest = rest.strip()
     if not rest:
@@ -417,7 +417,7 @@ async def on_channel_deleted(event):
     await bot.store.run(cancel_all_for_channel, event.channel_id)
 
 
-@bot.command(name="timezone", help="Show or set the timezone `at`/`every ... at` and the listing are shown in", usage="[IANA name]")
+@bot.command(name="timezone", help="Show or set the timezone `at`/`every ... at` and the listing are shown in", usage="[IANA name]", dm=True)
 async def timezone_cmd(ctx, tz_name: str = None):
     if tz_name is None:
         current = await bot.store.run(get_timezone, ctx.author.id)
@@ -449,7 +449,7 @@ async def deliver_reminder(row):
     embed = style.card("info", title="Reminder", footer_text=format_recurrence(recur_kind, interval_seconds, weekday, hour, minute).strip() or None)
     await bot.client.send(
         channel_id, f"reminder: {render_reminder_text(text)}", message_id=firing_id(reminder_id, due_at),
-        reply_to_id=request_message_id, **style.send_kwargs(embed, f"reminder: {render_reminder_text(text)}"),
+        reply_to_id=request_message_id or None, **style.send_kwargs(embed, f"reminder: {render_reminder_text(text)}"),
     )
     await finish_firing(row)
 

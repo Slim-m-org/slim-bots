@@ -375,10 +375,10 @@ async def offer_choices(ctx, target, target_cents, games):
         return await start_watch(ctx.author.id, game.app_id, target_cents)
 
     pick = Pick(ctx.author.id, ctx.author.display_name, ctx.channel_id, list(games), clean(target)[:60], on_choose)
-    await CHOOSER.open(bot, pick, reply_to_id=ctx.message.get("id"))
+    await CHOOSER.open(bot, pick, reply_to_id=ctx.reply_to_id)
 
 
-@bot.group(name="pricewatch", help="`<game name, Steam link or app id> <target price>`, `list`, `remove <id>`", cooldown=3)
+@bot.group(name="pricewatch", help="`<game name, Steam link or app id> <target price>`, `list`, `remove <id>`", cooldown=3, dm=True)
 async def watch_group(ctx, rest: str = ""):
     target, price = (["", ""] + rest.rsplit(None, 1))[-2:]
     if not target.strip() or not price.strip():

@@ -48,7 +48,7 @@ async def run_request(ctx, title):
         return await _file_request(ctx.bot, ctx.author.id, item)
 
     pick = Pick(ctx.author.id, ctx.author.display_name, ctx.channel_id, open_items, title, on_choose, note=_skipped_note(len(found) - len(open_items)))
-    await CHOOSER.open(ctx.bot, pick, reply_to_id=ctx.message.get("id"))
+    await CHOOSER.open(ctx.bot, pick, reply_to_id=ctx.reply_to_id)
 
 
 def _skipped_note(count):
@@ -102,6 +102,9 @@ async def run_pending(ctx):
 
 async def _approver_and_target(ctx, rest):
     """The member a link command names and the text after them, or None after saying what was wrong."""
+    if ctx.is_dm:
+        await ctx.use_in_channel()
+        return None
     refusal = await approvals.approver_refusal(ctx, "link or unlink members")
     if refusal:
         await ctx.reply_ephemeral(refusal, public_fallback="only approvers can do that.")
@@ -181,7 +184,7 @@ async def run_account(ctx):
 def setup(bot):
     CHOOSER.register(bot)
 
-    @bot.command(name="request", help="`<title>`, `link`, `unlink`, `notify on|off`, `account` or `help`", usage="<title>|link|unlink|notify on|off|account|help")
+    @bot.command(name="request", help="`<title>`, `link`, `unlink`, `notify on|off`, `account` or `help`", usage="<title>|link|unlink|notify on|off|account|help", dm=True)
     async def request_cmd(ctx, sub: str = "help", rest: str = None):
         word = sub.lower()
         if word == "link":
@@ -197,6 +200,6 @@ def setup(bot):
         else:
             await run_request(ctx, sub if rest is None else f"{sub} {rest}")
 
-    @bot.command(name="requests", help="Requests waiting for approval")
+    @bot.command(name="requests", help="Requests waiting for approval", dm=True)
     async def requests_cmd(ctx):
         await run_pending(ctx)

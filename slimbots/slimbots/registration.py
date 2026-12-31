@@ -43,7 +43,7 @@ COMMANDS_PATH = "/bots/commands"
 MAX_USAGE_LEN = 80
 
 
-def registration_body(prefix: str, commands: list[Command]) -> dict[str, Any]:
+def registration_body(prefix: str, commands: list[Command], channels: list[str] | None = None) -> dict[str, Any]:
     """Every registered name and alias as its own composer entry; a group still counts as just one.
     A name the server would refuse is left out with a warning, so one bad alias cannot stop the whole registration."""
     entries: list[dict[str, Any]] = []
@@ -57,13 +57,20 @@ def registration_body(prefix: str, commands: list[Command]) -> dict[str, Any]:
                 left_out.append(name)
                 continue
             seen.add(name.lower())
-            entries.append(_entry(command, name))
+            entry = _entry(command, name)
+            # Only a bot limited to some channels keeps a command out of its private chat.
+            if channels is not None and not command.runs_in_private(""):
+                entry["dm"] = False
+            entries.append(entry)
     if left_out:
         log.warning(
             "the server lists %d command names per bot; these are not registered and cannot get a private answer: %s",
             MAX_REGISTERED_COMMANDS, ", ".join(left_out),
         )
-    return {"prefix": prefix, "commands": entries}
+    body: dict[str, Any] = {"prefix": prefix, "commands": entries}
+    if channels is not None:
+        body["channels"] = channels
+    return body
 
 
 def _registrable(name: str, seen: set[str]) -> bool:
@@ -107,7 +114,7 @@ def _say(level: int, key: str, message: str, *args: Any) -> None:
 
 async def register_commands(
     client: AsyncClient, *, prefix: str, commands: list[Command], on_dropped: Callable[[list[str]], None] | None = None,
-    say: Callable[..., None] = _say,
+    say: Callable[..., None] = _say, channels: list[str] | None = None,
 ) -> bool:
     """PUT /bots/commands with the bot's whole set; returns False, quietly, against a server too old to have the route.
     Names the server gave to another bot are logged and passed to `on_dropped` (decision 0069)."""
@@ -123,8 +130,18 @@ async def register_commands(
         if on_dropped is not None:
             on_dropped(dropped)
 
+    async def put(body: dict[str, Any]) -> None:
+        await client.call("PUT", COMMANDS_PATH, body, on_headers=note_headers)
+
     try:
-        await client.call("PUT", COMMANDS_PATH, registration_body(prefix, commands), on_headers=note_headers)
+        try:
+            await put(registration_body(prefix, commands, channels))
+        except ApiError as err:
+            if err.status != 400 or channels is None:
+                raise
+            # A server that will not take where the bot answers still gets its commands.
+            log.warning("the server refused the channel list, publishing the commands without it: %s", err.reason or err)
+            await put(registration_body(prefix, commands))
         return True
     except ApiError as err:
         if err.status in (404, 405):

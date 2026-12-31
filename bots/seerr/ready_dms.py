@@ -79,7 +79,7 @@ def forget(conn, member):
 def text_for(prefix, title, media, kind):
     link = f"\n{PUBLIC_URL}/{media}" if PUBLIC_URL else ""
     state = "partly available to watch" if kind == "partial" else "ready to watch"
-    return f"**{title}** is {state}.{link}\nTo stop these messages, type `{prefix}request notify off` in the request channel."
+    return f"**{title}** is {state}.{link}\nTo stop these messages, type `{prefix}request notify off` here."
 
 
 async def flush(bot):

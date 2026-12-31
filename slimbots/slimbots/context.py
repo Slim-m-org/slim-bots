@@ -83,6 +83,24 @@ class Context:
         self.command = command
         self.invoked_with = invoked_with
         self.raw_args = raw_args
+        # Set only for a bot limited to some channels: a one to one chat, and a command moved there from elsewhere.
+        self.is_dm = False
+        self.moved = False
+
+    @property
+    def reply_to_id(self) -> str | None:
+        """The message a reply hangs off; None once the command was moved to the private chat, where that message is not."""
+        return None if self.moved else self.message.get("id")
+
+    @property
+    def permission_channel(self) -> str | None:
+        """Where the author's rights are checked: a private chat grants none, so there it is the bot's own channel."""
+        return (self.is_dm and self.bot.channel) or self.channel_id
+
+    async def use_in_channel(self) -> None:
+        """Answers a command that was typed in the private chat and belongs in a channel."""
+        where = await self.bot.places.where(self.author.id)
+        await self.send(f"Use this in {where}." if where else "This command only works in a channel.")
 
     @property
     def replayed(self) -> bool:
@@ -112,10 +130,15 @@ class Context:
         target = channel_id or self.channel_id
         assert target is not None, "send() needs a channel_id - this message's own channel_id was missing"
         body_content, embeds, fallback = self._prepare(content, embed)
-        return await self.bot.client.send(
-            target, body_content, embeds=embeds, fallback_content=fallback, mentions=mentions,
-            components=components, attachment_ids=attachment_ids,
+        options: dict[str, Any] = dict(
+            embeds=embeds, fallback_content=fallback, mentions=mentions, components=components, attachment_ids=attachment_ids,
         )
+        try:
+            return await self.bot.client.send(target, body_content, **options)
+        except ApiError as err:
+            if target != self.channel_id or not await self._muted(err):
+                raise
+            return await self._send_private(body_content, options)
 
     async def reply(
         self, content: str | None = None, *, embed: Embed | None = None, repost_of_author_id: str | None = None,
@@ -125,10 +148,29 @@ class Context:
         assert self.bot.client is not None
         assert self.channel_id is not None, "reply() needs a channel_id - this message's own channel_id was missing"
         body_content, embeds, fallback = self._prepare(content, embed)
-        return await self.bot.client.send(
-            self.channel_id, body_content, reply_to_id=self.message.get("id"), embeds=embeds, fallback_content=fallback,
-            repost_of_author_id=repost_of_author_id, mentions=mentions, components=components, attachment_ids=attachment_ids,
+        options: dict[str, Any] = dict(
+            embeds=embeds, fallback_content=fallback, repost_of_author_id=repost_of_author_id, mentions=mentions,
+            components=components, attachment_ids=attachment_ids,
         )
+        try:
+            return await self.bot.client.send(self.channel_id, body_content, reply_to_id=self.reply_to_id, **options)
+        except ApiError as err:
+            if not await self._muted(err):
+                raise
+            return await self._send_private(body_content, options)
+
+    async def _muted(self, err: ApiError) -> bool:
+        """Whether `err` is this channel refusing the bot's own words for want of the right to send."""
+        from .places import cannot_send
+
+        if self.is_dm or self.channel_id is None or not is_forbidden(err):
+            return False
+        return await cannot_send(self.bot, self.channel_id)
+
+    async def _send_private(self, content: str, options: dict[str, Any]) -> Message:
+        assert self.bot.client is not None
+        dm = await self.bot.client.open_dm(self.author.id)
+        return await self.bot.client.send(dm.channel_id, content, **options)
 
     async def send_poll(self, question: str, options: Iterable[str], **settings: Any) -> Message:
         """Posts a poll in this channel; `settings` are those of `AsyncClient.send_poll`, such as `closes_in=3600`."""
@@ -145,12 +187,17 @@ class Context:
         assert self.channel_id is not None, "reply_ephemeral() needs this message's channel_id, which was missing"
         message_id = self.message.get("id")
         assert message_id is not None, "reply_ephemeral() answers a message, and this one has no id"
+        if self.moved:
+            return await self.send(content, embed=embed, attachment_ids=attachment_ids)
         try:
             return await self.bot.client.send_ephemeral(
                 self.channel_id, message_id, content,
                 attachment_ids=attachment_ids, embeds=[embed.to_wire()] if embed else None,
             )
         except ApiError as err:
+            if await self._muted(err):
+                body, embeds, fallback = self._prepare(content, embed)
+                return await self._send_private(body, dict(embeds=embeds, fallback_content=fallback, attachment_ids=attachment_ids))
             if isinstance(public_fallback, str) and (_predates_ephemeral(err) or (is_forbidden(err) and is_refusal(err))):
                 return await self.reply(public_fallback)
             if public_fallback is True and _predates_ephemeral(err):
@@ -159,7 +206,7 @@ class Context:
 
     async def author_permissions(self, channel_id: str | None = None) -> int:
         """The author's effective bits in `channel_id` (default: this command's channel), zero when they cannot be read."""
-        return await permissions_of(self.bot, self.author.id, channel_id or self.channel_id)
+        return await permissions_of(self.bot, self.author.id, channel_id or self.permission_channel)
 
     async def author_can(self, permission: int, channel_id: str | None = None) -> bool:
         """Whether the author holds `permission` in `channel_id` (default: this command's channel); False when it cannot be checked."""

@@ -78,7 +78,7 @@ async def start(ctx):
             await ctx.reply("Jellyfin is unavailable right now; try again later.")
             return
         text = (
-            f"Your Quick Connect code is **{code}**.\nIn Jellyfin, open the user menu, choose Quick Connect and enter it within 5 minutes.\n"
+            f"Your Quick Connect code:\n```\n{code}\n```\nIn Jellyfin, open the user menu, choose Quick Connect and enter it within 5 minutes.\n"
             "Do not give this code to anyone, and only enter a code you asked for yourself."
         )
         if not await _tell(bot, member, text):
@@ -135,7 +135,7 @@ async def _link_when_approved(ctx, wait, secret):
     if not await bot.store.run(core.claim_link, member, user["id"], name):
         return f'the Seerr user "{name}" is already linked to someone else. Ask an approver to sort it out.'
     return (
-        f'linked to the Seerr user "{name}". You get a private message when your requests are ready; '
+        f'Linked to the Seerr user "{name}". You get a private message when your requests are ready; '
         f"`{bot.prefix}request notify off` turns that off."
     )
 
